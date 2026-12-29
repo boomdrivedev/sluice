@@ -29,7 +29,12 @@
 //! `sluice host` judges a write by the value the branch's ref holds on this
 //! host, never by a fetch of its remote: for a branch kept on a remote that
 //! ref is sluice's copy, which only sluice's rounds level
-//! (`the-protection-refuses-a-change-of-a-guarded-refs-value`). A write is of
+//! (`the-protection-refuses-a-change-of-a-guarded-refs-value`). A branch in
+//! the host's own files is the ref itself, so its deletion, a rename's among
+//! them, is refused, whether a submission needs it or not; a copy's is only
+//! while one does
+//! (`the-protection-refuses-a-deletion-of-a-branch-in-the-hosts-own-files@4316dea4e7dd`).
+//! A write is of
 //! each branch whose ref it moves: where the file system that keeps the refs
 //! joins two spellings of a name, the name that git gives is judged as the
 //! branch it is there. Judging fetches nothing: git's own packing, which
@@ -313,12 +318,21 @@ fn refusal(r: &Refused, by: &str) -> String {
             ));
         }
         None => {
-            let ids: Vec<String> = r.needing.iter().map(|i| format!("#{i}")).collect();
-            said.push_str(&format!(
-                "  `{by}` would delete it at {}; it still holds {}: withdraw or land them first\n",
-                r.from.short(),
-                ids.join(", ")
-            ));
+            said.push_str(&format!("  `{by}` would delete it at {}", r.from.short()));
+            if !r.needing.is_empty() {
+                let ids: Vec<String> = r.needing.iter().map(|i| format!("#{i}")).collect();
+                said.push_str(&format!(
+                    "; it still holds {}: withdraw or land them first",
+                    ids.join(", ")
+                ));
+            }
+            said.push('\n');
+            if !r.copy {
+                said.push_str(&format!(
+                    "  sluice alone deletes {branch}, once its work has landed into another \
+                     branch: `sluice branch delete {branch} --into <branch>`\n"
+                ));
+            }
         }
     }
     if let Some(spelled) = &r.spelled {
@@ -731,9 +745,11 @@ fn asked_within(
 
 /// Judge the transaction `text`, in git's `prepared` state, that `asker` asks
 /// about:
-/// refuse any update to a protected branch that is not a creation or
-/// leaves its value on this host as it was
-/// (`the-protection-refuses-a-change-of-a-guarded-refs-value`), as
+/// refuse any update to a protected branch that is not a creation, leaves
+/// its value on this host as it was
+/// (`the-protection-refuses-a-change-of-a-guarded-refs-value`) or deletes a
+/// copy that no submission needs
+/// (`the-protection-refuses-a-deletion-of-a-branch-in-the-hosts-own-files`), as
 /// `sluice host` judges what the hook sends. Returns the exit: 0 allows, 1
 /// refuses. A transaction it cannot read for a reason of its own passes,
 /// said once, but at a sandboxed run's door or for want of a descriptor
@@ -918,11 +934,16 @@ fn judge(
                 if itself && pruned(Path::new(&repository()?), name, &cur)? {
                     continue;
                 }
-                let needing = s.needing(branch)?;
-                if needing.is_empty() {
-                    continue;
+                match s.needing(branch) {
+                    // sluice makes a copy again, so one that nothing needs
+                    // may go.
+                    Ok(needing) if copy && needing.is_empty() => continue,
+                    Ok(needing) => needing,
+                    // The ref is the branch itself, refused whatever its
+                    // records hold: they are read for the words alone.
+                    Err(_) if !copy => Vec::new(),
+                    Err(e) => return Err(e),
                 }
-                needing
             } else {
                 Vec::new()
             };
@@ -1257,9 +1278,9 @@ mod tests {
                         "{said}"
                     );
                     assert!(write(name, tip.as_str()).is_empty(), "{name} stays");
-                    // The packed value stays when the other name goes, and a
-                    // branch that no submission needs may go.
-                    assert!(write(name, ZERO).is_empty(), "{name}, packed {packed}");
+                    // The packed value stays when the other name goes.
+                    let gone = write(name, ZERO);
+                    assert_eq!(gone.len(), usize::from(!packed), "{name}, packed {packed}");
                 }
             }
             assert!(write("refs/heads/Bolt/new", head.as_str()).is_empty());
@@ -1271,8 +1292,8 @@ mod tests {
     }
 
     /// A deletion by another spelling takes the loose ref alone, so it is a
-    /// move to the packed value where there is one, and otherwise a deletion,
-    /// refused while a submission needs the branch.
+    /// move to the packed value where there is one, and otherwise a deletion
+    /// of the branch.
     #[test]
     fn a_deletion_by_another_spelling_is_judged_by_what_it_leaves() {
         crate::in_kit(|kit, _| {
@@ -1281,7 +1302,10 @@ mod tests {
             f.world.joins(Spelling::Letters);
             let common = Common::new(kit.state(), "protect-letters-delete");
             let delete = update(ZERO, ZERO, "refs/heads/Bolt/x");
-            assert!(judging(&f, &common.0, &delete).is_empty(), "none needs it");
+            let refused = judging(&f, &common.0, &delete);
+            assert_eq!(refused.len(), 1, "none needs it");
+            assert_eq!(refused[0].branch, "bolt/x");
+            assert_eq!((&refused[0].to, &refused[0].needing[..]), (&None, &[][..]));
             let request = SubmitRequest {
                 head: SubmitHead::Worktree("unit/a".into()),
                 branch: "bolt/x".into(),
@@ -1444,13 +1468,15 @@ mod tests {
         })
     }
 
-    /// A deletion is refused while a submission still needs the branch,
-    /// naming it, and passes once none does; git's own packing, which
+    /// `the-protection-refuses-a-deletion-of-a-branch-in-the-hosts-own-files`:
+    /// a deletion of a branch in the host's own files is refused, saying who
+    /// deletes it and how, and naming each submission that still needs it;
+    /// git's own packing, which
     /// writes the branch into `packed-refs` at its value and prunes its
     /// loose file, passes all the same, and one beside a lock on
     /// `packed-refs`, as every other deletion takes, does not.
     #[test]
-    fn a_branch_still_needed_is_not_deleted_but_git_may_pack_it() {
+    fn a_branch_in_the_hosts_own_files_is_not_deleted_but_git_may_pack_it() {
         crate::in_kit(|kit, _| {
             use sluice_core::{Requester, SubmitHead, SubmitRequest};
             let (f, tip, _) = protected();
@@ -1499,7 +1525,82 @@ mod tests {
 
             s.withdraw(id, &Requester::Operator).unwrap().unwrap();
             s.step("bolt/x").unwrap();
+            let refused = judging(&f, &common.0, &delete);
+            assert_eq!(refused.len(), 1);
+            assert!(refused[0].needing.is_empty() && !refused[0].copy);
+            assert_eq!(
+                refusal(&refused[0], "git branch -D bolt/x"),
+                format!(
+                    "error: bolt/x is protected by sluice; submit the change to sluice instead\n\
+                     \x20 `git branch -D bolt/x` would delete it at {}\n\
+                     \x20 sluice alone deletes bolt/x, once its work has landed into another \
+                     branch: `sluice branch delete bolt/x --into <branch>`\n\
+                     \x20 the worktree may hold the attempted change: git merge --abort or git reset --hard",
+                    tip.short()
+                )
+            );
+        })
+    }
+
+    /// `the-protection-refuses-a-deletion-of-a-branch-in-the-hosts-own-files`:
+    /// this host's copy of a branch on a remote may go once no submission
+    /// needs it, and its refusal until then names no deletion of sluice's.
+    #[test]
+    fn a_copy_that_no_submission_needs_may_go() {
+        crate::in_kit(|kit, _| {
+            use sluice_core::{Requester, SubmitHead, SubmitRequest};
+            let (f, tip, _) = protected();
+            f.world.on_remote("bolt/x");
+            f.world.set_copy("bolt/x", Some(&tip));
+            let common = Common::new(kit.state(), "protect-delete-copy");
+            let delete = update(tip.as_str(), ZERO, "refs/heads/bolt/x");
             assert!(judging(&f, &common.0, &delete).is_empty());
+            let s = f.sluice();
+            let request = SubmitRequest {
+                head: SubmitHead::Worktree("unit/a".into()),
+                branch: "bolt/x".into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            };
+            let id = s.submit(&request).unwrap().expect("accepted").id;
+            let refused = judging(&f, &common.0, &delete);
+            assert_eq!(refused.len(), 1);
+            assert!(refused[0].copy);
+            assert_eq!(refused[0].needing, [id]);
+            let said = refusal(&refused[0], "git branch -D bolt/x");
+            assert!(!said.contains("sluice branch delete"), "{said}");
+            s.withdraw(id, &Requester::Operator).unwrap().unwrap();
+            s.step("bolt/x").unwrap();
+            assert!(judging(&f, &common.0, &delete).is_empty());
+        })
+    }
+
+    /// A rename is a deletion of the one name and a making of the other: it
+    /// passes for a branch that sluice does not land on, as one that a tool
+    /// moves aside or tidies away, and is refused for one that it does.
+    #[test]
+    fn a_branch_that_sluice_does_not_land_on_is_deleted_and_renamed() {
+        crate::in_kit(|kit, _| {
+            let (f, tip, head) = protected();
+            f.world.set_branch("fix/a", &head);
+            let common = Common::new(kit.state(), "protect-rename");
+            let delete = |at: &Rev, name: &str| update(at.as_str(), ZERO, name);
+            let make = |at: &Rev, name: &str| update(ZERO, at.as_str(), name);
+            for text in [
+                delete(&head, "refs/heads/fix/a"),
+                make(&head, "refs/heads/fix/a-2"),
+            ] {
+                assert!(judging(&f, &common.0, &text).is_empty(), "{text}");
+            }
+            let refused = judging(&f, &common.0, &delete(&tip, "refs/heads/bolt/x"));
+            assert_eq!(refused.len(), 1);
+            assert_eq!(
+                (refused[0].branch.as_str(), &refused[0].to),
+                ("bolt/x", &None)
+            );
         })
     }
 

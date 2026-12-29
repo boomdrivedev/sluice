@@ -108,6 +108,11 @@ refused, and git's error starts with sluice's lines naming the command,
 the revision the branch holds and the one the write would set. Bring
 the worktree level with `git merge --abort` or `git reset --hard`.
 
+A branch with no remote is this host's alone, so the hook refuses git's
+deletion or rename of it too, and names the command that deletes it once
+its work has landed: [`sluice branch delete`](/reference/commands/#sluice-branch).
+This host's copy of a remote's branch can go once no submission needs it.
+
 Only the one that ran the command is told the command. sluice's records
 hold what its host process found itself: the branch, the two commits, the
 kind of the policy's rule that refused, and whether git wrote, in a sandboxed run

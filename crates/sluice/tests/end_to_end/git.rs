@@ -1477,6 +1477,66 @@ fn a_protected_branch_in_other_letters_against_real_git() {
     });
 }
 
+/// Who deletes a branch over real git
+/// (`the-protection-refuses-a-deletion-of-a-branch-in-the-hosts-own-files`):
+/// git's deletion and git's rename of a branch in the host's own files are
+/// refused, the branch loose and packed; git's packing passes; a branch that
+/// sluice does not land on is renamed and deleted, as flume does with a
+/// place's; and `sluice branch set-aside` and `sluice branch delete` do both
+/// to a branch that sluice lands on.
+#[test]
+fn sluice_alone_deletes_a_protected_branch_against_real_git() {
+    support::in_kit(|kit| {
+        let repo = guarded(&kit, "protect-delete");
+        stops_host_of(&repo, "no-state");
+        let ran = |args: &[&str]| {
+            let out = sluice_in(&repo, sluice_bin(), "no-state", args);
+            assert!(out.status.success(), "sluice {args:?}: {}", text(&out));
+        };
+        let there = |name: &str| {
+            let name = format!("refs/heads/{name}");
+            let out = repo.git_raw(&["show-ref", "--verify", "--quiet", &name]);
+            out.status.success()
+        };
+        repo.git(&["branch", "bolt/y", "main"]);
+        ran(&["protect"]);
+        let tip = repo.rev("bolt/x");
+        for pack in [false, true] {
+            if pack {
+                repo.git(&["pack-refs", "--all", "--prune"]);
+                assert!(!repo.dir().join(".git/refs/heads/bolt/x").exists());
+            }
+            for args in [
+                &["branch", "-D", "bolt/x"][..],
+                &["update-ref", "-d", "refs/heads/bolt/x"],
+                &["branch", "-m", "bolt/x", "unit/moved"],
+            ] {
+                let out = git_in(&repo, repo.dir(), args);
+                let t = text(&out);
+                assert!(!out.status.success(), "git {args:?}: {t}");
+                assert!(t.contains("bolt/x is protected by sluice"), "{t}");
+                assert!(
+                    t.contains("`sluice branch delete bolt/x --into <branch>`"),
+                    "{t}"
+                );
+                assert_eq!(repo.rev("bolt/x"), tip, "git {args:?}, packed {pack}");
+                assert!(!there("unit/moved"), "git {args:?}, packed {pack}");
+            }
+        }
+
+        repo.git(&["branch", "fix/a", "unit/a"]);
+        repo.git(&["branch", "-m", "fix/a", "fix/a-2"]);
+        assert!(!there("fix/a") && there("fix/a-2"));
+        repo.git(&["branch", "-D", "fix/a-2"]);
+        assert!(!there("fix/a-2"));
+
+        ran(&["branch", "set-aside", "bolt/y"]);
+        assert!(!there("bolt/y") && there("ended/bolt/y"));
+        ran(&["branch", "delete", "bolt/x", "--into", "main"]);
+        assert!(!there("bolt/x"));
+    });
+}
+
 /// `from` at `to` too, an executable at a path of its own: a hard link,
 /// or, where the two folders are on different file systems, a copy
 /// written, synced and closed before anything runs it.

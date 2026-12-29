@@ -14,8 +14,8 @@ value that branch's ref holds on the host before the write and the
 value it would hold after. On a branch whose policy names a remote, it
 SHALL fetch nothing and SHALL NOT compare the write with the remote's
 revision. A write that leaves every protected branch at the value it
-held SHALL pass; one that changes a protected branch's value, or
-deletes it while anything still needs it, SHALL be refused (1, 124).
+held SHALL pass; one that changes a protected branch's value SHALL be
+refused (1, 124).
 
 #### Scenario: A reset to where the copy stands passes
 - **WHEN** `bolt/x` names `remote = "origin"`, the host's `bolt/x` is at `2111d21` while origin's is at `8079db3`, and someone runs `git reset --hard` in a worktree that has checked out `bolt/x`
@@ -32,6 +32,48 @@ deletes it while anything still needs it, SHALL be refused (1, 124).
 #### Scenario: A branch with no remote is judged the same way
 - **WHEN** `bolt/x` has no `remote` and someone runs `git reset --hard` in a worktree on it, then `git reset --hard unit/a` there
 - **THEN** the first passes, the second is refused, and `bolt/x` is where it was
+
+### Requirement: sluice alone deletes a branch in the host's own files
+
+The protection SHALL refuse a deletion of a protected branch whose policy
+names no remote, whether a submission needs the branch or not. It SHALL
+refuse one of the host's copy of a branch on a remote only while a
+submission still needs the branch. git's packing SHALL pass, and so SHALL
+`sluice branch delete` and `sluice branch set-aside`, and a deletion or a
+rename of a branch that sluice does not land on
+(`the-protection-refuses-a-deletion-of-a-branch-in-the-hosts-own-files@4316dea4e7dd`).
+
+#### Scenario: A branch that no submission needs
+
+- **WHEN** `bolt/x` has no `remote` and nothing in its queue, and someone
+  runs `git branch -D bolt/x`, `git update-ref -d refs/heads/bolt/x` or
+  `git branch -m bolt/x unit/moved`
+- **THEN** git fails, `bolt/x` is where it was, loose or packed, and the
+  refusal says that sluice alone deletes it, once its work has landed into
+  another branch, by `sluice branch delete bolt/x --into <branch>`
+  (`sluice_alone_deletes_a_protected_branch_against_real_git` in
+  `crates/sluice/tests/end_to_end/git.rs`)
+
+#### Scenario: sluice deletes the branch, or moves it aside
+
+- **WHEN** the protection is installed, and someone runs `sluice branch
+  delete bolt/x --into main` once `main` holds its work, or `sluice branch
+  set-aside bolt/y`
+- **THEN** `bolt/x` is gone, and `bolt/y` is `ended/bolt/y` (the same test)
+
+#### Scenario: A branch that sluice does not land on
+
+- **WHEN** a tool renames `fix/a`, which no `[branches]` table names, and
+  then deletes it, as flume does with a place's branch
+- **THEN** both pass (the same test)
+
+#### Scenario: A copy that no submission needs
+
+- **WHEN** `bolt/x` names `remote = "origin"`, and someone deletes the
+  host's copy of it
+- **THEN** it is refused while a submission needs `bolt/x`, and passes once
+  none does (`a_copy_that_no_submission_needs_may_go` in
+  `crates/sluice/src/protect.rs`)
 
 ### Requirement: A write is judged as one of the branch whose ref it moves
 
