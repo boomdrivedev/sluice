@@ -212,6 +212,10 @@ minutes, or that would write more than 2 GiB of files SHALL be a failed
 push. A host SHALL record the run as lost, `push failed`, with what the
 command said, and sign nothing of it. It SHALL count toward the runs in a
 row and blame nobody. In a pool the job SHALL fail and its claim lapse.
+The runner can still hold the answers of a run that was lost so. A run that
+finds them there SHALL count none of them, since no record holds the run
+that they are of, and SHALL not count toward the runs in a row. A follow-up
+run SHALL then hold those checks with no saved answer.
 
 #### Scenario: The registry refuses
 
@@ -223,8 +227,15 @@ row and blame nobody. In a pool the job SHALL fail and its claim lapse.
 
 - **WHEN** the push fails for `main + #1`'s run and for each follow-up,
   three runs in a row
-- **THEN** no fourth run starts, `#1` fails, and it is told each check
+- **THEN** no further run starts, `#1` fails, and it is told each check
   with the push's words
+
+#### Scenario: The runner still holds the lost run's answers
+
+- **WHEN** the push of a run failed, and the follow-up run answers each
+  check from what the runner saved
+- **THEN** no answer of it counts, it pushes nothing, and the next run
+  holds those checks with no saved answer
 
 #### Scenario: More than 2 GiB
 

@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use sluice_conformance::{policy, Harness, Rig};
 use sluice_core::policy::POLICY_PATH;
-use sluice_core::records::State;
+use sluice_core::records::{ResultKind, State};
 use sluice_core::Peer;
+use sluice_events::v8::RunFinishedCheckResultsItemOutcomeForGate as ForGate;
 use sluice_events::Event;
 use sluice_fakes::RunPush;
 
@@ -187,7 +188,9 @@ fn a_signature_whose_push_did_not_end_is_thrown_away() {
 /// satisfies: `a-run-takes-the-same-steps-on-every-machine@3b672e481dce`,
 /// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: a push
 /// that fails leaves the run with no outcome and no signed result, in the
-/// command's words, and the checks run again. Three in a row fail the
+/// command's words, and the checks run again. The runner still holds the
+/// answers of the run that was lost, and a run that finds them there alone
+/// pushes nothing and counts none of them. Three failed pushes fail the
 /// combination, whose submission is blamed with those words.
 #[test]
 fn a_failed_push_gives_a_run_no_outcome() {
@@ -201,7 +204,8 @@ fn a_failed_push_gives_a_run_no_outcome() {
         lost_with.iter().all(|w| w.contains("quota exceeded")),
         "{lost_with:?}"
     );
-    assert_eq!((h.w().run_pushes().len(), signed(&h)), (3, 0));
+    assert_eq!(h.w().run_pushes().len(), 3);
+    nothing_counts(&h);
     let sub = h.sub(one);
     let why = |f: &sluice_core::records::FailedTask| {
         f.not_run
@@ -220,6 +224,32 @@ fn a_failed_push_gives_a_run_no_outcome() {
     assert_eq!(said(&h).last(), Some(&Some(true)));
 
     these_push_nothing();
+}
+
+/// No run that was lost has a signed result, and no other run has an answer
+/// that counts: each is a replay of a run that no record holds.
+fn nothing_counts(h: &Harness) {
+    let events = h.w().events();
+    let lost = |id: &str| {
+        let of = |e: &Event| matches!(e, Event::RunLost(e) if e.run_id == id);
+        events.iter().any(of)
+    };
+    for e in &events {
+        match e {
+            Event::RunResultSigned(e) => assert!(!lost(&e.run_id), "{e:?}"),
+            Event::RunFinished(e) => {
+                let keyed = e.check_results.iter().filter(|c| c.cache_key.is_some());
+                let of: Vec<_> = keyed.map(|c| &c.outcome_for_gate).collect();
+                assert!(!of.is_empty(), "{e:?}");
+                assert!(of.iter().all(|o| matches!(o, ForGate::NoResult)), "{e:?}");
+            }
+            _ => {}
+        }
+    }
+    let results = h.results();
+    let replayed =
+        |r: &sluice_core::records::ResultLine| r.kind == ResultKind::Replayed && r.made.is_none();
+    assert!(results.iter().all(replayed), "{results:?}");
 }
 
 /// A run with no files, a run of a branch that names no push, and one whose
