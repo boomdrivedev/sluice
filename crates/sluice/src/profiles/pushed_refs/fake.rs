@@ -31,6 +31,7 @@ use sluice_seams::Rev;
 use super::{Call, PushedRefs, Reach, Reached, Transport, Tried};
 use crate::profiles::lead_ref::Step;
 use crate::profiles::local_refs::LocalRefs;
+use crate::profiles::repository_address::{Settings, SshHost, Way};
 use crate::scratch_repo::ScratchRepo;
 use crate::Locked as _;
 
@@ -49,6 +50,46 @@ pub(crate) struct Remotes {
     refusing: Mutex<BTreeMap<String, String>>,
     /// The address each call reached, beside its command line.
     reached: Mutex<Vec<String>>,
+    /// What ssh says of each host that a test names: the host and port, or
+    /// that it cannot say.
+    hosts: Mutex<BTreeMap<String, Option<(String, u16)>>>,
+}
+
+/// git's settings of the repository at `git_dir`, read with gix, so no git
+/// runs: the end-to-end set checks the real way against git.
+pub(crate) fn settings(git_dir: &Path) -> Result<Settings> {
+    let repo = gix::open(git_dir).map_err(|e| anyhow!("opening {}: {e}", git_dir.display()))?;
+    let config = repo.config_snapshot();
+    let mut settings = Settings::default();
+    for section in config.plumbing().sections() {
+        let header = section.header();
+        let path = section.meta().path.as_ref();
+        let from = path.map_or(String::new(), |path| format!("file:{}", path.display()));
+        let mut read = BTreeSet::new();
+        for name in section.value_names() {
+            if !read.insert(name.to_string().to_lowercase()) {
+                continue;
+            }
+            let key = match header.subsection_name() {
+                Some(subsection) => format!("{}.{subsection}.{name}", header.name()),
+                None => format!("{}.{name}", header.name()),
+            };
+            for value in section.values(&name) {
+                settings.add(&key, &value.to_string(), &from);
+            }
+        }
+    }
+    Ok(settings)
+}
+
+/// What ssh prints for `host` where its settings say nothing of it.
+pub(crate) fn plain(host: &SshHost) -> String {
+    let port = host
+        .arguments()
+        .windows(2)
+        .find_map(|two| (two[0] == "-p").then(|| two[1].clone()));
+    let port = port.unwrap_or_else(|| "22".into());
+    format!("user git\nhostname {}\nport {port}\n", host.host)
 }
 
 impl Remotes {
@@ -85,6 +126,22 @@ impl Remotes {
         self.refusing.locked().insert(address.into(), words.into());
     }
 
+    /// ssh says that `alias` is `host` at `port` from now on.
+    pub fn alias(&self, alias: &str, host: &str, port: u16) {
+        let said = Some((host.to_string(), port));
+        self.hosts.locked().insert(alias.into(), said);
+    }
+
+    /// ssh cannot say which host `alias` is from now on.
+    pub fn no_ssh(&self, alias: &str) {
+        self.hosts.locked().insert(alias.into(), None);
+    }
+
+    /// The address that the last call reached.
+    pub fn last_reached(&self) -> String {
+        self.reached.locked().last().cloned().unwrap_or_default()
+    }
+
     /// How many calls so far to `address` began with `verb`.
     pub fn made_to(&self, address: &str, verb: &str) -> usize {
         let calls = self.calls.locked();
@@ -108,10 +165,7 @@ impl Remotes {
 impl Transport for Remotes {
     fn call(&self, reach: &Reach<'_>, call: &Call<'_>) -> Result<Tried> {
         let local = LocalRefs::open(reach.git_dir)?;
-        let url = match local.remotes()?.iter().any(|r| r == reach.remote) {
-            true => local.remote_url(reach.remote)?,
-            false => reach.remote.to_string(),
-        };
+        let url = reach.way.url().to_string();
         {
             let mut calls = self.calls.locked();
             calls.push(call.line(reach.remote));
@@ -152,11 +206,23 @@ impl Transport for Remotes {
         })
     }
 
-    /// No configuration of the fake's rewrites an address.
+    /// No credential of the fake's is in an address that settings rewrote.
     fn reached(&self, _: &Path, url: &str) -> Reached {
         Reached {
             url: url.into(),
             header: false,
+        }
+    }
+
+    fn settings(&self, git_dir: &Path) -> Result<Settings> {
+        settings(git_dir)
+    }
+
+    fn ssh(&self, _: &Settings, host: &SshHost) -> Result<String> {
+        match self.hosts.locked().get(&host.host) {
+            Some(Some((is, port))) => Ok(format!("user git\nhostname {is}\nport {port}\n")),
+            Some(None) => Err(anyhow!("ssh is not there")),
+            None => Ok(plain(host)),
         }
     }
 }
@@ -517,6 +583,9 @@ fn descends(repo: &gix::Repository, tip: ObjectId, old: ObjectId) -> Result<bool
 pub(crate) struct World {
     pub remotes: Arc<Remotes>,
     pub origin: ScratchRepo,
+    /// The address that its clones have `origin` at: its path, or the one
+    /// that a test names ([`World::at`]).
+    address: String,
     name: String,
     state: PathBuf,
     programs: crate::programs::Programs,
@@ -531,11 +600,29 @@ impl World {
         origin.set_ref("refs/heads/main", &main);
         World {
             remotes: Remotes::new(),
+            address: origin.path().display().to_string(),
             origin,
             name: name.into(),
             state: kit.state().to_path_buf(),
             programs: crate::kit_programs(kit),
         }
+    }
+
+    /// The same world, its `origin` served at `address`, as at a forge's: each
+    /// clone made after has it there.
+    pub fn at(self, address: &str) -> World {
+        self.remotes.serve(address, self.origin.path());
+        World {
+            address: address.into(),
+            ..self
+        }
+    }
+
+    /// A way to `origin` that no count holds.
+    fn uncounted(&self) -> Remotes {
+        let way = Remotes::default();
+        way.serve(&self.address, self.origin.path());
+        way
     }
 
     /// The programs of the kit's scripted child call, which a profile of
@@ -552,9 +639,9 @@ impl World {
         let repo = ScratchRepo::new(&self.state, &format!("{}-{host}", self.name));
         repo.config(&format!(
             "[remote \"origin\"]\n\turl = {}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
-            self.origin.path().display()
+            self.address
         ));
-        self.fetch_through(&Remotes::default(), &repo, &[TRACKING]);
+        self.fetch_through(&self.uncounted(), &repo, &[TRACKING]);
         let main = LocalRefs::open(repo.path())
             .unwrap()
             .read_ref("refs/remotes/origin/main")
@@ -568,7 +655,7 @@ impl World {
     /// A fetch of `refspecs` from `origin` into `repo`, as a person's own
     /// `git fetch` makes it, not counted among the way's calls.
     pub fn fetch(&self, repo: &ScratchRepo, refspecs: &[&str]) {
-        self.fetch_through(&Remotes::default(), repo, refspecs);
+        self.fetch_through(&self.uncounted(), repo, refspecs);
     }
 
     fn fetch_through(&self, way: &Remotes, repo: &ScratchRepo, refspecs: &[&str]) {
@@ -576,7 +663,8 @@ impl World {
             refspecs,
             prune: false,
         };
-        let tried = way.call(&reach(repo), &call).unwrap();
+        let to = way_of(repo, &call);
+        let tried = way.call(&reach(repo, &to), &call).unwrap();
         assert!(tried.out.status.success(), "{:?}", tried.out);
     }
 
@@ -589,7 +677,8 @@ impl World {
             refspec: &refspec,
             lease: None,
         };
-        let tried = Remotes::default().call(&reach(repo), &call).unwrap();
+        let to = way_of(repo, &call);
+        let tried = self.uncounted().call(&reach(repo, &to), &call).unwrap();
         assert!(tried.out.status.success(), "{:?}", tried.out);
     }
 
@@ -658,12 +747,19 @@ pub(crate) fn commit_over(repo: &ScratchRepo, parent: &Rev, files: &[(&str, &str
     repo.commit(&[parent], &all)
 }
 
+/// The way of `call` from `repo` to its `origin`.
+fn way_of(repo: &ScratchRepo, call: &Call<'_>) -> Way {
+    let settings = settings(&repo.git_dir()).unwrap();
+    Way::of(&settings, "origin", call.does(), None).unwrap()
+}
+
 /// A try from `repo` to its `origin`, on the host's own credentials.
-fn reach(repo: &ScratchRepo) -> Reach<'_> {
+fn reach<'a>(repo: &'a ScratchRepo, way: &'a Way) -> Reach<'a> {
     Reach {
         git_dir: repo.path(),
         common_dir: repo.path(),
         remote: "origin",
+        way,
         speaker: None,
         held: None,
         limit: std::time::Duration::from_secs(600),

@@ -225,6 +225,10 @@ pub(crate) struct Fetcher {
     /// a hold of its remote host names.
     repository: PathBuf,
     remote: String,
+    /// Whether signed results count on a branch of the remote.
+    signed: AtomicBool,
+    /// Why the copy is not known to be of the remote's own repository.
+    elsewhere: Mutex<Option<String>>,
 }
 
 /// What a fetcher knows of its calls.
@@ -361,6 +365,34 @@ impl Fetcher {
             record: Mutex::default(),
             repository: PathBuf::new(),
             remote: String::new(),
+            signed: AtomicBool::new(false),
+            elsewhere: Mutex::default(),
+        }
+    }
+
+    /// Whether signed results count on a branch of the remote, as a read of
+    /// them in this process has marked: then no push of sluice's goes to
+    /// another repository.
+    pub(crate) fn is_signed(&self) -> bool {
+        self.signed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn mark_signed(&self) {
+        self.signed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Why the copy is of another repository than the remote's, where a
+    /// fetch since the last whole one went to one.
+    pub(crate) fn elsewhere(&self) -> Option<String> {
+        self.elsewhere.locked().clone()
+    }
+
+    /// Keeps where a fetch went: `why` where it was to another repository,
+    /// and otherwise nothing where it was a `whole` one, which replaces every
+    /// ref of the copy.
+    pub(crate) fn went(&self, why: Option<String>, whole: bool) {
+        if why.is_some() || whole {
+            *self.elsewhere.locked() = why;
         }
     }
 

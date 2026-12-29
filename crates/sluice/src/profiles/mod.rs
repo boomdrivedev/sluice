@@ -19,6 +19,7 @@ pub mod no_records;
 pub mod places;
 pub mod pushed_refs;
 pub mod refusals;
+pub mod repository_address;
 pub mod worktrunk;
 
 use std::io::{ErrorKind, Write};
@@ -401,10 +402,12 @@ impl Bound {
                 // With sluice's app, GitHub Actions is a pool this host can
                 // start runs on; the binding hands it over.
                 match &app_for_pool {
-                    Some(app) => checks.with_pool(
-                        "github",
-                        Box::new(github::actions::Actions::new(app.clone(), dir)),
-                    ),
+                    Some(app) => {
+                        let reads = git.clone();
+                        let address = Arc::new(move |remote: &str| reads.address_on(remote));
+                        let pool = github::actions::Actions::new(app.clone(), dir, address);
+                        checks.with_pool("github", Box::new(pool))
+                    }
                     None => checks,
                 }
             },

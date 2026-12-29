@@ -355,14 +355,18 @@ by Timber's rule: `https://<host>/<path>`, the host in lowercase, with no user,
 password, query, end `/` or end `.git`. The sign job makes it of
 `GITHUB_SERVER_URL` and `GITHUB_REPOSITORY`, and never of its inputs. A host
 that signs with its own key makes it of the branch's remote, as git's
-configuration writes it. A repository whose remote gives no address, such as a
-path, has `null` there, and no signer leaves the field out.
+configuration writes it, and signs nothing where git's settings send a fetch or
+a push to another repository. An SSH address is at the host that `ssh -G` says,
+with its port where that is not 22. A repository whose remote gives no address, such
+as a path, has `null` there, and no signer leaves the field out.
 
 sluice counts a signed result only for the repository that it names. It refuses
 one that names another, one that has `null` where the reader's repository has
-an address, and one without the field, however true its signature is. No older
-form is read, so after an update to the version that brings the field, every
-check runs once more. Nobody is blamed for it.
+an address, and one without the field, however true its signature is. Where both
+have none, it counts only a result that the reading computer's own key signed.
+A workflow's result never counts there. No older form is read, so after an
+update to the version that brings the field, every check runs once more. Nobody
+is blamed for it.
 
 Beside those, the annotations of `executor` hold what the leading host needs of
 the run, so that it reads no report:

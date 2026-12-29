@@ -85,6 +85,16 @@ impl SignerKey {
     }
 }
 
+/// Who reads a signed run: what its repository is compared with.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Reader<'a> {
+    /// The address of the reader's own repository, `None` where it has none.
+    pub repository: Option<&'a Address>,
+    /// The [`fingerprint`] of the key that the reading computer signs with,
+    /// the one key whose runs count where neither repository has an address.
+    pub own_key: Option<&'a str>,
+}
+
 /// The results of `run`, when `key` signed it and its statement is a run's.
 /// The claims are kept as signed: whether they count is the gate's, by what
 /// the policy lets the signer claim
@@ -96,21 +106,16 @@ impl SignerKey {
 /// workflow's is the material beside it.
 ///
 /// A run counts for the repository that it names and for no other, since one
-/// key can sign for many: `repository` is the address of the reader's own,
-/// `None` where it has none.
-///
-/// A result that names files has them, with the [`name`] of the signed result.
-/// Whether they were pushed is on the record of the run's end, and never here.
+/// key can sign for many ([`Run::is_of_repository`]).
 pub fn verify(
     signer: &str,
     key: &SignerKey,
-    repository: Option<&Address>,
+    reader: Reader<'_>,
     run: &SignedRun,
 ) -> Result<Vec<ResultLine>> {
-    let envelope = envelope(run);
-    let principal = match key {
+    let by = match key {
         SignerKey::Ssh { allowed, .. } => {
-            let by = ssh::verify(&envelope, allowed)?;
+            let by = ssh::verify(&envelope(run), allowed)?;
             Some(by.ok_or_else(|| anyhow!("no key {signer} lists signed it"))?)
         }
         // Verified against the roots sluice carries, by the signer's
@@ -120,16 +125,31 @@ pub fn verify(
             let identity = identity.as_ref().ok_or_else(|| {
                 anyhow!("[signers.{signer}] github names no workflow and ref this host can verify")
             })?;
-            keyless::verify(&envelope, identity)?;
+            keyless::verify(&envelope(run), identity)?;
             None
         }
     };
+    results_in(signer, by, reader, run)
+}
+
+/// The results of `run`, whose signature by `signer` holds: `by` the key that
+/// made it, `None` for a workflow's.
+///
+/// A result that names files has them, with the [`name`] of the signed result.
+/// Whether they were pushed is on the record of the run's end, and never here.
+fn results_in(
+    signer: &str,
+    by: Option<&ssh::Allowed>,
+    reader: Reader<'_>,
+    run: &SignedRun,
+) -> Result<Vec<ResultLine>> {
     let signed = name(run)?;
-    let run = Statement::from_envelope(&envelope)
+    let run = Statement::from_envelope(&envelope(run))
         .and_then(|s| s.run())
         .context("the signed statement is no run's")?;
-    run.is_of_repository(repository)?;
-    let who = match principal {
+    let by_own_key = by.is_some_and(|by| reader.own_key == Some(&fingerprint(&by.key)));
+    run.is_of_repository(reader.repository, by_own_key)?;
+    let who = match by {
         Some(allowed) => allowed.principal.clone(),
         None => run.claim.clone().unwrap_or_else(|| signer.to_string()),
     };
@@ -487,9 +507,17 @@ mod tests {
         super::sign(signer, Some(&shop()), lines, key)
     }
 
+    /// A reader in the repository at `address`, whose computer signs nothing.
+    fn of(address: &Address) -> Reader<'_> {
+        Reader {
+            repository: Some(address),
+            own_key: None,
+        }
+    }
+
     /// [`super::verify`] in the repository of these tests.
     fn verify(signer: &str, key: &SignerKey, run: &SignedRun) -> Result<Vec<ResultLine>> {
-        super::verify(signer, key, Some(&shop()), run)
+        super::verify(signer, key, of(&shop()), run)
     }
 
     /// The results of `envelope`, whose one signature is of `key`'s signer.
@@ -627,7 +655,7 @@ mod tests {
         assert_eq!(verify("box", &listed, &own).unwrap().len(), 1);
         let theirs = super::sign("box", Some(&site), line(), &key).unwrap();
         assert_eq!(
-            super::verify("box", &listed, Some(&site), &theirs[0])
+            super::verify("box", &listed, of(&site), &theirs[0])
                 .unwrap()
                 .len(),
             1,
@@ -647,6 +675,61 @@ mod tests {
         let unnamed = signed_runs(unnamed).remove(0);
         let said = format!("{:#}", verify("box", &listed, &unnamed).unwrap_err());
         assert!(said.contains("missing field `repository`"), "{said}");
+    }
+
+    /// Two repositories with no address take none of each other's runs but the
+    /// reading computer's own: a run that names none counts by the reader's own
+    /// key, and by no other that the policy lists.
+    #[test]
+    fn a_run_with_no_address_counts_by_the_readers_own_key_alone() {
+        let (own, other) = (ssh_key(), ssh_key());
+        let line = || vec![ran("a:test", Outcome::Pass)];
+        let fingerprint = fingerprint(own.public_key());
+        let reads = |k: &ssh_key::PrivateKey, own_key: Option<&str>| {
+            let run = super::sign("box", None, line(), k).unwrap().remove(0);
+            let reader = Reader {
+                repository: None,
+                own_key,
+            };
+            super::verify("box", &listed("box", k), reader, &run)
+        };
+        assert_eq!(reads(&own, Some(&fingerprint)).unwrap().len(), 1);
+        for (k, own_key) in [(&other, Some(&*fingerprint)), (&own, None)] {
+            let said = format!("{:#}", reads(k, own_key).unwrap_err());
+            assert!(said.contains("another key than this computer's"), "{said}");
+        }
+    }
+
+    /// A workflow that another repository calls signs as the repository that
+    /// holds it, so its signature is the signer's own and true, and the run is
+    /// of the caller. It counts there and nowhere else, and never where neither
+    /// has an address. No test can sign as a workflow, so this one begins where
+    /// the signature is found to hold.
+    #[test]
+    fn a_workflows_run_of_another_repository_is_refused_though_its_signature_holds() {
+        let site = Address::parse("https://github.com/acme/site").unwrap();
+        let signed_for = |repository: Option<&Address>| {
+            let lines = [ran("a:test", Outcome::Pass)];
+            let statement = statements(repository, &lines).unwrap().remove(0);
+            let mut envelope = statement.envelope().unwrap();
+            envelope.signatures.push(Signature {
+                keyid: String::new(),
+                sig: "c2ln".into(),
+                signer: "forge".into(),
+                material: Some(json!({})),
+            });
+            signed_runs(envelope).remove(0)
+        };
+        let theirs = signed_for(Some(&site));
+        let counts = |reader: Reader<'_>, run: &SignedRun| results_in("forge", None, reader, run);
+        assert_eq!(counts(of(&site), &theirs).unwrap().len(), 1);
+        let said = format!("{:#}", counts(of(&shop()), &theirs).unwrap_err());
+        assert!(said.contains("https://github.com/acme/site"), "{said}");
+        let nowhere = Reader {
+            repository: None,
+            own_key: Some("SHA256:own"),
+        };
+        assert!(counts(nowhere, &signed_for(None)).is_err());
     }
 
     /// run-signing's "A run that names its files counts as the same run

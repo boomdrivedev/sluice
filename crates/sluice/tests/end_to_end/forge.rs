@@ -481,6 +481,35 @@ mod tools {
         )
     }
 
+    /// `origin` of `repo` at GitHub's address, which git reaches over SSH, its
+    /// `ssh` a script that serves the bare clone and connects to nothing: the
+    /// same repository by another way, so the host signs and counts its
+    /// results. A rewrite to the clone's path would be another repository.
+    fn by_ssh(repo: &Repo, bare: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let ssh = bare.with_extension("ssh");
+        // git's last argument is what the other side runs, such as
+        // `git-upload-pack 'o/r.git'`, and `-G` asks for a host's settings.
+        let script = format!(
+            "#!/bin/sh\n\
+             case \"$1\" in -G) echo hostname github.com; echo port 22; exit ;; esac\n\
+             for asked; do :; done\nverb=${{asked%% *}}\n\
+             exec git \"${{verb#git-}}\" '{}'\n",
+            bare.display()
+        );
+        std::fs::write(&ssh, script).unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        repo.git(&["remote", "set-url", "origin", "https://github.com/o/r.git"]);
+        for (key, value) in [
+            ("url.ssh://git@github.com/.insteadOf", "https://github.com/"),
+            ("core.sshCommand", ssh.to_str().unwrap()),
+            ("ssh.variant", "ssh"),
+            ("protocol.ssh.allow", "always"),
+        ] {
+            repo.git(&["config", key, value]);
+        }
+    }
+
     impl OnGitHub {
         fn new(kit: &Kit, name: &str) -> OnGitHub {
             use ssh_key::{Algorithm, PrivateKey};
@@ -505,12 +534,7 @@ mod tools {
             repo.git(&["commit", "-q", "-m", "sluice's policy"]);
             repo.git(&["branch", "local", "main"]);
             let bare = repo.bare_origin();
-            repo.git(&["remote", "set-url", "origin", "https://github.com/o/r.git"]);
-            repo.git(&[
-                "config",
-                &format!("url.{}.insteadOf", bare.display()),
-                "https://github.com/o/r.git",
-            ]);
+            by_ssh(&repo, &bare);
             let config = support::folder(kit, &format!("{name}-config"));
             let dir = config.join("sluice");
             std::fs::create_dir_all(&dir).unwrap();

@@ -575,8 +575,9 @@ The executor's annotations name the `repository` by its address, such as
 It is made from the branch's remote, and is `null` where the remote gives no
 address, such as a path. sluice counts a signed result only in the repository
 it names, so every host of a repository needs a remote with the same host and
-path: an alias from your SSH configuration in place of the host names another
-repository. A result that names no repository, as each one signed before the
+path. An alias from your SSH configuration is the host that `ssh -G` says, with
+its port where that isn't 22. [When a result isn't counted](/guides/executors-and-systems/#when-a-result-isnt-counted)
+says what to do. A result that names no repository, as each one signed before the
 field came does, counts for nothing. After that update every test runs once
 more.
 

@@ -28,14 +28,21 @@ use crate::signing::address::Address;
 pub struct Actions {
     app: Arc<App>,
     dir: PathBuf,
+    address: AddressOf,
 }
 
+/// The address of the repository at the remote of a name, as this host's own
+/// results name it.
+pub type AddressOf = Arc<dyn Fn(&str) -> Result<Option<Address>> + Send + Sync>;
+
 impl Actions {
-    /// The pool of the repository holding `dir`, reached as `app`.
-    pub fn new(app: Arc<App>, dir: &Path) -> Actions {
+    /// The pool of the repository holding `dir`, reached as `app`, whose
+    /// address at a remote `address` reads.
+    pub fn new(app: Arc<App>, dir: &Path, address: AddressOf) -> Actions {
         Actions {
             app,
             dir: dir.to_path_buf(),
+            address,
         }
     }
 
@@ -318,7 +325,7 @@ impl Launcher for Actions {
         let by = field(asked.signer, "workflow")?;
         let on = ref_of(asked.signer);
         let identity = Identity::workflow(&repo.owner, &repo.name, &by, &on);
-        let own = Address::of_remote(&repo.https());
+        let own = (self.address)(asked.remote.unwrap_or("origin"))?;
         let mut signed = None;
         for bundle in signed_bundles(&self.app, &repo, id).map_err(gone)? {
             let bundle = bundle.map_err(gone)?;
@@ -349,6 +356,12 @@ impl Launcher for Actions {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    /// The address of each remote of `dir` as its settings write it.
+    fn address_of(dir: &crate::scratch_repo::ScratchRepo) -> AddressOf {
+        let dir = dir.path().to_path_buf();
+        Arc::new(move |remote| Ok(Address::of_remote(&remote_url(&dir, remote)?)))
+    }
 
     fn github(pairs: &[(&str, &str)]) -> (String, Setting) {
         let t: BTreeMap<String, Setting> = pairs
@@ -551,7 +564,7 @@ mod tests {
                 .unwrap()
                 .answered_by(api.answerer());
             let kind = github(&[("workflow", ".github/workflows/sluice.yml")]);
-            let pool = Actions::new(Arc::new(app), dir.path());
+            let pool = Actions::new(Arc::new(app), dir.path(), address_of(&dir));
             pool.launch(&launch()).unwrap();
             let sent = api
                 .requests()
@@ -736,7 +749,7 @@ mod tests {
                 .unwrap()
                 .answered_by(api.answerer());
             let app = Arc::new(app);
-            let pool = Actions::new(app.clone(), dir.path());
+            let pool = Actions::new(app.clone(), dir.path(), address_of(&dir));
             let kind = github(&[("workflow", ".github/workflows/sluice.yml")]);
             let handed = |signer: &(String, Setting), claim: &str| {
                 pool.handed(&Asked {
@@ -948,7 +961,7 @@ mod tests {
                 .unwrap()
                 .answered_by(api.answerer());
             let kind = github(&[("workflow", ".github/workflows/sluice.yml")]);
-            let pool = Actions::new(Arc::new(app), dir.path());
+            let pool = Actions::new(Arc::new(app), dir.path(), address_of(&dir));
             let runners = BTreeMap::new();
             let job = |claim: &str| pool.job(&kind, &runners, claim, Some("origin")).unwrap();
             assert_eq!(

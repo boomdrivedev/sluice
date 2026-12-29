@@ -48,7 +48,8 @@ pub fn verified(
     let envelope = keyless::envelope_of(&signer.uri, bundle)?;
     keyless::verify(&envelope, signer)?;
     let signed = SignedRun::of_statement(&envelope.payload_of(IN_TOTO)?)?;
-    signed.run.is_of_repository(repository)?;
+    // A workflow's key is no computer's own.
+    signed.run.is_of_repository(repository, false)?;
     signed.is_of(of)?;
     Ok(signed)
 }

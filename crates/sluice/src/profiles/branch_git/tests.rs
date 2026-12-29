@@ -26,7 +26,9 @@ use crate::profiles::github::keyless::Identity;
 use crate::profiles::local_refs::LocalRefs;
 use crate::profiles::pushed_refs::fake::{commit_over, World, TRACKING};
 use crate::scratch_repo::ScratchRepo;
-use crate::signing::runs::{bundled_run, envelope, SignerKey};
+use crate::signing::dsse::{Envelope, IN_TOTO};
+use crate::signing::runs::{bundled_run, envelope, signed_runs, Reader, SignerKey};
+use crate::signing::ssh;
 
 const POLICY: &str = ".config/sluice.toml";
 
@@ -86,6 +88,15 @@ fn forge_policy(workflow: &str) -> String {
 /// A world whose `origin` holds `main` with `policy` as its policy.
 fn under(kit: &Kit, name: &str, policy: &str) -> World {
     World::new(kit, name, &[(POLICY, policy)])
+}
+
+/// The address of the repository of most tests of signed runs.
+const SHOP: &str = "https://github.com/acme/shop.git";
+
+/// As [`under`], its `origin` at [`SHOP`], so a run that one computer signed
+/// counts for another.
+fn at_shop(kit: &Kit, name: &str, policy: &str) -> World {
+    under(kit, name, policy).at(SHOP)
 }
 
 /// A world whose `main` is on origin with no signer, and two hosts' clones.
@@ -264,7 +275,7 @@ fn branches_on_origin(
     main: &[(&str, &[&PrivateKey])],
     release: &[(&str, &[&PrivateKey])],
 ) -> (World, ScratchRepo) {
-    let world = under(kit, name, &signers_policy(main));
+    let world = at_shop(kit, name, &signers_policy(main));
     let a = world.clone("a");
     let policy = signers_policy(release);
     branch(&world, &a, "release", &[(POLICY, &policy)], true);
@@ -336,7 +347,7 @@ fn a_statement_verified_with_one_key_is_unverified_with_another() {
 fn a_run_changed_after_it_was_signed_counts_for_nothing() {
     crate::in_kit(|kit, _| {
         let k = key();
-        let world = under(&kit, "bg-forged", &signers_policy(&[("box", &[&k])]));
+        let world = at_shop(&kit, "bg-forged", &signers_policy(&[("box", &[&k])]));
         let a = world.clone("a");
         let runs = signed(&kit, &world, &a, ("box", &k), ("a:test", "main"));
         let other = signed(&kit, &world, &a, ("box", &k), ("b:test", "main"));
@@ -425,7 +436,7 @@ fn a_signer_only_the_second_branch_names_and_a_key_added_later_count() {
 fn a_branch_its_remote_does_not_hold_reads_no_signed_run() {
     crate::in_kit(|kit, _| {
         let k = key();
-        let world = under(&kit, "bg-unheld", &signers_policy(&[("box", &[&k])]));
+        let world = at_shop(&kit, "bg-unheld", &signers_policy(&[("box", &[&k])]));
         let a = world.clone("a");
         branch(&world, &a, "release", &[("notes", "only here\n")], false);
         let runs = signed(&kit, &world, &a, ("box", &k), ("a:test", "release"));
@@ -445,7 +456,7 @@ fn a_branch_its_remote_does_not_hold_reads_no_signed_run() {
 fn a_branch_on_no_remote_reads_its_own_list() {
     crate::in_kit(|kit, _| {
         let (ka, kb) = (key(), key());
-        let world = under(&kit, "bg-no-remote", &signers_policy(&[("box", &[&ka])]));
+        let world = at_shop(&kit, "bg-no-remote", &signers_policy(&[("box", &[&ka])]));
         let a = world.clone("a");
         branch(
             &world,
@@ -458,14 +469,18 @@ fn a_branch_on_no_remote_reads_its_own_list() {
         branch(&world, &a, "own", &[(POLICY, &own)], false);
         let unsigned = "[branches.unsigned]\nremote = \"origin\"\n";
         branch(&world, &a, "unsigned", &[(POLICY, unsigned)], true);
-        let mut runs = signed(&kit, &world, &a, ("box", &ka), ("a:test", "scratch"));
+        let mut runs = signed(&kit, &world, &a, ("box", &ka), ("a:test", "main"));
         runs.extend(signed(&kit, &world, &a, ("box", &kb), ("b:test", "own")));
         let git = host(&world, &a);
         assert_eq!(counted(&git, "main", &runs), ["a:test"]);
         assert_eq!(git.remote("scratch").unwrap(), None);
         assert!(counted(&git, "scratch", &runs).is_empty());
         assert_eq!(git.remote("own").unwrap(), None);
-        assert_eq!(counted(&git, "own", &runs), ["b:test"]);
+        // With no remote it has no address, so the reading computer's own key
+        // alone counts there.
+        assert!(counted(&git, "own", &runs).is_empty());
+        let itself = host_signing(&world, &a, Some(signing(kit.state(), "box", &kb)));
+        assert_eq!(counted(&itself, "own", &runs), ["b:test"]);
         let signs: Vec<bool> = ["main", "scratch", "own", "unsigned"]
             .iter()
             .map(|b| git.counts_signed(b).unwrap())
@@ -525,7 +540,7 @@ fn a_refused_main_hides_no_other_branch() {
         let k = key();
         let policy = signers_policy(&[("box", &[&k])])
             .replace("[branches.release]", "[branches.\"bolt/*\"]");
-        let world = under(&kit, "bg-refused-main", &policy);
+        let world = at_shop(&kit, "bg-refused-main", &policy);
         let main = world.on_origin("refs/heads/main").unwrap();
         world.origin.set_ref("refs/heads/bolt/a", &main);
         let a = world.clone("a");
@@ -585,17 +600,6 @@ fn a_host_whose_own_main_is_refused_counts_the_remotes_signers() {
     })
 }
 
-/// A host's clone in the world, its `origin` configured at `address`.
-fn clone_at(world: &World, address: &str) -> ScratchRepo {
-    let a = world.clone("a");
-    let config = a.git_dir().join("config");
-    let text = std::fs::read_to_string(&config).unwrap();
-    let was = world.origin.path().display().to_string();
-    assert!(text.contains(&was), "{text}");
-    std::fs::write(&config, text.replace(&was, address)).unwrap();
-    a
-}
-
 /// `each-claim-that-timber-signs-names-its-repository-and-its-component@073e6f40211d`,
 /// for sluice's own records: a host names the repository of the branch's
 /// remote in what it signs, however the remote is written, and a clone of
@@ -606,8 +610,8 @@ fn a_hosts_result_counts_only_in_the_repository_that_it_names() {
         let k = key();
         let policy = signers_policy(&[("box", &[&k])]);
         let clone = |name: &str, address: &str| {
-            let world = under(&kit, name, &policy);
-            let a = clone_at(&world, address);
+            let world = under(&kit, name, &policy).at(address);
+            let a = world.clone("a");
             (world, a)
         };
         let (shop, a) = clone("bg-shop", "git@github.com:acme/shop.git");
@@ -629,8 +633,189 @@ fn a_hosts_result_counts_only_in_the_repository_that_it_names() {
         let d = local.clone("a");
         assert!(counted(&host(&local, &d), "main", &runs).is_empty());
         let none = signed(&kit, &local, &d, ("box", &k), ("a:test", "main"));
-        assert_eq!(counted(&host(&local, &d), "main", &none), ["a:test"]);
+        let itself = host_signing(&local, &d, Some(signing(kit.state(), "box", &k)));
+        assert_eq!(counted(&itself, "main", &none), ["a:test"]);
         assert!(counted(&host(&shop, &a), "main", &none).is_empty());
+    })
+}
+
+/// Two repositories on paths, whose policies list the same two keys, take none
+/// of each other's runs: with no address on either side a run counts by the
+/// reading computer's own key alone, and by no key on a computer with none.
+#[test]
+fn two_repositories_with_no_address_take_none_of_each_others_runs() {
+    crate::in_kit(|kit, _| {
+        let (ka, kb) = (key(), key());
+        let policy = signers_policy(&[("a", &[&ka]), ("b", &[&kb])]);
+        let shop = under(&kit, "bg-path-shop", &policy);
+        let site = under(&kit, "bg-path-site", &policy);
+        let (at_shop, at_site) = (shop.clone("a"), site.clone("b"));
+        let runs = signed(&kit, &shop, &at_shop, ("a", &ka), ("a:test", "main"));
+        let as_b = host_signing(&site, &at_site, Some(signing(kit.state(), "b", &kb)));
+        assert!(counted(&as_b, "main", &runs).is_empty());
+        assert!(counted(&host(&site, &at_site), "main", &runs).is_empty());
+        // A run that the reading computer's own key signed counts.
+        let as_a = host_signing(&site, &at_site, Some(signing(kit.state(), "a", &ka)));
+        assert_eq!(counted(&as_a, "main", &runs), ["a:test"]);
+    })
+}
+
+/// A computer whose git settings send `acme/shop` to `acme/site` signs nothing
+/// for it and reads no result as its own, before any is there too, and says
+/// both addresses and the setting. Settings that only change the way, and those
+/// set right again, change nothing: they are read afresh each pass.
+#[test]
+fn a_host_whose_git_reaches_another_repository_signs_and_counts_nothing() {
+    crate::in_kit(|kit, _| {
+        let k = key();
+        let world = at_shop(&kit, "bg-elsewhere", &signers_policy(&[("box", &[&k])]));
+        let a = world.clone("a");
+        let runs = signed(&kit, &world, &a, ("box", &k), ("a:test", "main"));
+        let git = host_signing(&world, &a, Some(signing(kit.state(), "box", &k)));
+        let line = to_line(&passed_on("b:test", "main"));
+        let config = a.git_dir().join("config");
+        let own = std::fs::read_to_string(&config).unwrap();
+        for key in ["insteadOf", "pushInsteadOf"] {
+            a.config(&format!(
+                "[url \"git@github.com:acme/site\"]\n\t{key} = https://github.com/acme/shop\n"
+            ));
+            git.next_pass();
+            for refused in [
+                git.sign("main", &line).unwrap_err(),
+                git.verified("main", &runs).unwrap_err(),
+                git.verified("main", &[]).unwrap_err(),
+            ] {
+                let said = format!("{refused:#}");
+                for part in [
+                    "main",
+                    "https://github.com/acme/shop",
+                    "https://github.com/acme/site",
+                    &format!("acme/site.{key} = "),
+                ] {
+                    assert!(said.contains(part), "{part} is not in: {said}");
+                }
+            }
+            std::fs::write(&config, &own).unwrap();
+            git.next_pass();
+            assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+        }
+        a.config("[url \"git@github.com:\"]\n\tinsteadOf = https://github.com/\n");
+        git.next_pass();
+        let same = git.sign("main", &line).unwrap();
+        assert_eq!(counted(&git, "main", &same), ["b:test"]);
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+    })
+}
+
+/// A computer whose remote is a name from its SSH settings signs as the host
+/// that ssh says and counts what a computer with that host's own address
+/// signed, a workflow's by the repository of that host too. Where ssh cannot
+/// say, it signs and counts nothing, and says the name.
+#[test]
+fn a_remote_at_an_ssh_alias_is_the_repository_that_ssh_says() {
+    crate::in_kit(|kit, _| {
+        let k = key();
+        let policy = signers_policy(&[("box", &[&k])]);
+        let shop = at_shop(&kit, "bg-ssh-shop", &policy);
+        let a = shop.clone("a");
+        let runs = signed(&kit, &shop, &a, ("box", &k), ("a:test", "main"));
+        let work = under(&kit, "bg-ssh-work", &policy).at("git@gh-work:acme/shop");
+        work.remotes.alias("gh-work", "github.com", 22);
+        let b = work.clone("b");
+        let git = host_signing(&work, &b, Some(signing(kit.state(), "box", &k)));
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+        let own = git
+            .sign("main", &to_line(&passed_on("b:test", "main")))
+            .unwrap();
+        assert_eq!(counted(&host(&shop, &a), "main", &own), ["b:test"]);
+
+        work.remotes.no_ssh("gh-work");
+        git.next_pass();
+        let said = format!("{:#}", git.verified("main", &runs).unwrap_err());
+        assert!(said.contains("which host `gh-work` is"), "{said}");
+
+        let workflow = ".github/workflows/action.yaml";
+        let forge =
+            under(&kit, "bg-ssh-forge", &forge_policy(workflow)).at("git@gh-work:acme/shop");
+        forge.remotes.alias("gh-work", "github.com", 22);
+        let c = forge.clone("c");
+        let signers = host(&forge, &c).signers_of("main").unwrap();
+        let ours = Identity::workflow("acme", "shop", workflow, "refs/heads/main");
+        assert!(
+            matches!(&signers["forge"], SignerKey::Keyless(Some(it)) if *it == ours),
+            "{signers:?}"
+        );
+    })
+}
+
+/// What a fetch brought from another repository counts for no signed result
+/// after the settings are right again, until a whole fetch goes to the
+/// remote's own. While they are wrong, no push of sluice's goes there.
+#[test]
+fn a_copy_fetched_from_another_repository_counts_nothing_until_the_next_fetch() {
+    crate::in_kit(|kit, _| {
+        let k = key();
+        let policy = signers_policy(&[("box", &[&k])]);
+        let world = at_shop(&kit, "bg-copy", &policy);
+        let a = world.clone("a");
+        let runs = signed(&kit, &world, &a, ("box", &k), ("a:test", "main"));
+        let git = host(&world, &a);
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+        let site = "https://github.com/acme/site.git";
+        world.remotes.serve(site, world.origin.path());
+        let config = a.git_dir().join("config");
+        let own = std::fs::read_to_string(&config).unwrap();
+        a.config(&format!("[url \"{site}\"]\n\tinsteadOf = {SHOP}\n"));
+        git.fetch_work("main").unwrap();
+        assert_eq!(world.remotes.last_reached(), site);
+        let pushes = world.remotes.made("push");
+        let head = ref_at(&a, "refs/heads/main").unwrap();
+        let said = format!("{:#}", git.publish_head("main", &head).unwrap_err());
+        assert!(said.contains("https://github.com/acme/site"), "{said}");
+        assert_eq!(world.remotes.made("push"), pushes, "no push was made");
+
+        std::fs::write(&config, &own).unwrap();
+        git.next_pass();
+        let said = format!("{:#}", git.verified("main", &runs).unwrap_err());
+        assert!(said.contains("the last fetch is not known"), "{said}");
+        floor_passes();
+        git.fetch_work("main").unwrap();
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+    })
+}
+
+/// Beside a new result, one that an older sluice signed with no `repository`,
+/// and one signed when the repository had another address, count for nothing
+/// and hide nothing, in either order.
+#[test]
+fn an_older_result_counts_for_nothing_beside_a_new_one() {
+    crate::in_kit(|kit, _| {
+        let k = key();
+        let policy = signers_policy(&[("box", &[&k])]);
+        let world = at_shop(&kit, "bg-older", &policy);
+        let a = world.clone("a");
+        let new = signed(&kit, &world, &a, ("box", &k), ("new:test", "main"));
+        let mut older = signed(&kit, &world, &a, ("box", &k), ("older:test", "main"));
+        let body = envelope(&older[0]).body().unwrap();
+        let mut body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let executor = &mut body["predicate"]["configuration"][1]["annotations"];
+        let executor = executor.as_object_mut().unwrap();
+        executor.remove("repository").expect("the field");
+        let body = serde_json::to_vec(&body).unwrap();
+        let mut unnamed = Envelope::new(IN_TOTO, &body);
+        ssh::sign(&mut unnamed, "box", &k).unwrap();
+        older = signed_runs(unnamed);
+
+        let earlier = under(&kit, "bg-earlier", &policy).at("https://github.com/acme/store");
+        let b = earlier.clone("b");
+        let moved = signed(&kit, &earlier, &b, ("box", &k), ("moved:test", "main"));
+        assert_eq!(counted(&host(&earlier, &b), "main", &moved), ["moved:test"]);
+
+        let mut runs = [older, new, moved].concat();
+        let git = host(&world, &a);
+        assert_eq!(counted(&git, "main", &runs), ["new:test"]);
+        runs.reverse();
+        assert_eq!(counted(&host(&world, &a), "main", &runs), ["new:test"]);
     })
 }
 
@@ -642,8 +827,9 @@ fn a_hosts_result_counts_only_in_the_repository_that_it_names() {
 fn a_github_signers_run_counts_only_with_its_own_bundle() {
     crate::in_kit(|kit, _| {
         let workflow = ".github/workflows/action.yaml";
-        let world = under(&kit, "bg-forge", &forge_policy(workflow));
-        let a = clone_at(&world, "https://github.com/prefix-dev/sigstore-example.git");
+        let world = under(&kit, "bg-forge", &forge_policy(workflow))
+            .at("https://github.com/prefix-dev/sigstore-example.git");
+        let a = world.clone("a");
         let run = bundled_run("forge", PUBLIC_GOOD.as_bytes()).unwrap();
         let git = host(&world, &a);
         assert!(counted(&git, "main", std::slice::from_ref(&run)).is_empty());
@@ -660,7 +846,8 @@ fn a_github_signers_run_counts_only_with_its_own_bundle() {
         assert_eq!(*identity, ours);
         // The signature holds, and what is left to refuse is that the
         // recorded statement is of a package.
-        let read = crate::signing::runs::verify("forge", &signers["forge"], None, &run);
+        let read =
+            crate::signing::runs::verify("forge", &signers["forge"], Reader::default(), &run);
         let said = format!("{:#}", read.unwrap_err());
         assert!(said.contains("the signed statement is no run's"), "{said}");
         let unnamed = SignedRun {
@@ -669,8 +856,20 @@ fn a_github_signers_run_counts_only_with_its_own_bundle() {
         };
         assert!(counted(&git, "main", &[unnamed]).is_empty());
 
-        let elsewhere = under(&kit, "bg-forge-none", &forge_policy(workflow));
-        let b = clone_at(&elsewhere, "https://git.example.com/acme/widgets.git");
+        // The same workflow's file in another repository is another signer, so
+        // the true signature of the first one's run counts for nothing there.
+        let shop = at_shop(&kit, "bg-forge-shop", &forge_policy(workflow));
+        let c = shop.clone("c");
+        let git = host(&shop, &c);
+        let ours = git.signers_of("main").unwrap();
+        let read = crate::signing::runs::verify("forge", &ours["forge"], Reader::default(), &run);
+        let said = format!("{:#}", read.unwrap_err());
+        assert!(said.contains("prefix-dev/sigstore-example"), "{said}");
+        assert!(counted(&git, "main", std::slice::from_ref(&run)).is_empty());
+
+        let elsewhere = under(&kit, "bg-forge-none", &forge_policy(workflow))
+            .at("https://git.example.com/acme/widgets.git");
+        let b = elsewhere.clone("b");
         let git = host(&elsewhere, &b);
         let signers = git.signers_of("main").unwrap();
         assert!(
@@ -771,7 +970,8 @@ fn a_workflows_signature_is_verified_again_from_the_events_alone() {
                 ..read
             };
             let key = SignerKey::Keyless(Some(identity.clone()));
-            let said = crate::signing::runs::verify("forge", &key, None, &changed).unwrap_err();
+            let said = crate::signing::runs::verify("forge", &key, Reader::default(), &changed)
+                .unwrap_err();
             assert!(
                 !format!("{said:#}").contains("is no run's"),
                 "{name}: the signature is refused, and not what it signs: {said:#}"
@@ -878,7 +1078,7 @@ fn a_seeded_refusal_is_stale_until_the_next_seed() {
 fn a_rounds_read_fetches_nothing() {
     crate::in_kit(|kit, _| {
         let (ka, kb) = (key(), key());
-        let world = under(&kit, "bg-round", &signers_policy(&[("box", &[&ka])]));
+        let world = at_shop(&kit, "bg-round", &signers_policy(&[("box", &[&ka])]));
         let a = world.clone("a");
         let runs = signed(&kit, &world, &a, ("box", &kb), ("b:test", "main"));
         let git = host(&world, &a);
@@ -1049,7 +1249,7 @@ fn a_combination_is_fetched_by_its_own_ref() {
 fn a_branch_the_remote_lacks_leaves_no_revision_of_it() {
     crate::in_kit(|kit, _| {
         let k = key();
-        let world = under(&kit, "bg-no-branch", &signers_policy(&[("box", &[&k])]));
+        let world = at_shop(&kit, "bg-no-branch", &signers_policy(&[("box", &[&k])]));
         let a = world.clone("a");
         let runs = signed(&kit, &world, &a, ("box", &k), ("a:test", "main"));
         let git = host(&world, &a);

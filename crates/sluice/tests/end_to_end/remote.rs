@@ -17,6 +17,7 @@ use sluice::identity::{Author, Credentials, Identity};
 use sluice::profiles::branch_git::BranchGit;
 use sluice::profiles::branches::Branches;
 use sluice::profiles::pushed_refs::{Call, Git, PushedRefs, Reach, Transport, Tried};
+use sluice::profiles::repository_address::Way;
 use sluice::retry;
 use sluice_seams::Rev;
 use sluice_store::Git as _;
@@ -40,10 +41,15 @@ fn git_through(
     limit: Duration,
 ) -> Tried {
     let git_dir = repo.dir().join(".git");
+    let way = Git(repo.programs().clone());
+    let settings = way.settings(&git_dir).unwrap();
+    let url = (remote != "origin").then_some(remote);
+    let to = Way::of(&settings, "origin", call.does(), url).unwrap();
     let reach = Reach {
         git_dir: &git_dir,
         common_dir: &git_dir,
         remote,
+        way: &to,
         speaker: None,
         held: None,
         limit,

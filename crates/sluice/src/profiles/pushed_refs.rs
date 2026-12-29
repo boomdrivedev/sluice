@@ -63,10 +63,12 @@ use weir_bounded::span;
 
 use super::lead_ref::{Answer, LeadRefs, Remote, Step};
 use super::local_refs::LocalRefs;
+use super::repository_address::{asked_once, Does, SshHost, Way};
 use crate::identity::{
     withheld, Author, Credentials, Identity, ASKED_VAR, PASSWORD_VAR, USERNAME_VAR,
 };
 use crate::retry::{Failed, Judged, Kind, Policy};
+use crate::signing::address::Address;
 
 mod transport;
 pub use transport::{Call, Git, Reach, Reached, Speaking, Transport, Tried};
@@ -317,15 +319,50 @@ impl PushedRefs {
     /// configuration holds it now, read with no process: `None` for the
     /// host's own credentials, or a remote on no forge the identity is on.
     fn speaker(&self) -> Result<Option<Speaker<'_>>> {
-        let Some((identity, helper)) = &self.identity else {
-            return Ok(None);
-        };
-        let url = self.local.remote_url(&self.remote)?;
-        Ok(identity.url(&url).map(|url| Speaker {
+        match &self.identity {
+            Some(_) => Ok(self.speaker_at(&self.local.remote_url(&self.remote)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// As [`PushedRefs::speaker`], for a remote whose address is `url`.
+    fn speaker_at(&self, url: &str) -> Option<Speaker<'_>> {
+        let (identity, helper) = self.identity.as_ref()?;
+        identity.url(url).map(|url| Speaker {
             identity: identity.as_ref(),
             url,
             helper,
-        }))
+        })
+    }
+
+    /// The address of the repository that the remote is, for the results of
+    /// its branches: `None` where it has none, such as at a path. Refused
+    /// where a fetch or a push of sluice's goes to another repository by git's
+    /// settings as they are now ([`Way::repository`]). From then on no push
+    /// goes to one either.
+    pub fn repository(&self) -> Result<Option<Address>> {
+        self.fetcher()?.mark_signed();
+        let settings = self.transport.settings(self.local.git_dir())?;
+        let ssh = |host: &SshHost| self.transport.ssh(&settings, host);
+        let ssh = asked_once(&ssh);
+        let speaker = self.speaker_at(&settings.configured(&self.remote)?);
+        let identity = speaker.as_ref().map(|s| s.url.as_str());
+        let way = |does| Way::of(&settings, &self.remote, does, identity);
+        way(Does::Push)?.repository(&ssh)?;
+        way(Does::Fetch)?.repository(&ssh)
+    }
+
+    /// Refused where the copy here is of another repository than the
+    /// remote's, by a fetch that git's settings sent there.
+    pub fn fetched_here(&self) -> Result<()> {
+        match self.fetcher()?.elsewhere() {
+            Some(why) => bail!("the last fetch is not known to be of this repository: {why}"),
+            None => Ok(()),
+        }
+    }
+
+    fn fetcher(&self) -> Result<Arc<super::fetches::Fetcher>> {
+        Ok(super::fetches::of(&self.local.common_dir()?, &self.remote))
     }
 
     /// A read of the remote, `call`: a fetch or a listing. With an identity, the user's credential helpers
@@ -368,7 +405,23 @@ impl PushedRefs {
                 judged: None,
             });
         }
-        let speaker = self.speaker()?;
+        // Where the call goes is worked out here, once, and git is given it.
+        let settings = self.transport.settings(self.local.git_dir())?;
+        let speaker = self.speaker_at(&settings.configured(&self.remote)?);
+        let identity = speaker.as_ref().map(|s| s.url.as_str());
+        let way = Way::of(&settings, &self.remote, call.does(), identity)?;
+        let fetcher = self.fetcher()?;
+        let went = match fetch || fetcher.is_signed() {
+            true => way.repository(&|host| self.transport.ssh(&settings, host)),
+            false => Ok(None),
+        };
+        // A fetch that goes elsewhere is kept as one, and what it brings
+        // counts for no signed result; any other call is not made.
+        let elsewhere = match went {
+            Ok(_) => None,
+            Err(why) if fetch => Some(format!("{why:#}")),
+            Err(why) => return Err(why),
+        };
         let remote = speaker.as_ref().map_or(self.remote.as_str(), |s| &s.url);
         let words = call.line(remote);
         let line: Vec<&str> = words.iter().map(String::as_str).collect();
@@ -419,6 +472,7 @@ impl PushedRefs {
                 git_dir: self.local.git_dir(),
                 common_dir: &common,
                 remote,
+                way: &way,
                 speaker: speaker.as_ref().zip(given).map(|(s, given)| Speaking {
                     helper: s.helper,
                     url: &s.url,
@@ -431,7 +485,7 @@ impl PushedRefs {
             drop((fetching, slot));
             tried.map(Attempt::Ran)
         };
-        calling(
+        let called = calling(
             &self.policy,
             kind,
             &self.remote,
@@ -439,7 +493,13 @@ impl PushedRefs {
             &line,
             &mut attempt,
             &|s, out| self.unasked(s, out),
-        )
+        );
+        if fetch {
+            let done = called.as_ref().is_ok_and(|c| c.out.status.success());
+            let whole = done && matches!(call, Call::Fetch { prune: true, .. });
+            fetcher.went(elsewhere, whole);
+        }
+        called
     }
 
     /// What a call as `s` that the remote refused was refused on, where git
@@ -1508,6 +1568,7 @@ mod tests {
         Attempt, Called, Moved, Output, Pushed, Rev, Speaker, Tried, Waited,
     };
     use crate::identity::{Author, Credentials, Identity, Withheld};
+    use crate::profiles::repository_address::Settings;
     use crate::retry::{Judged, Kind, Policy};
     use crate::scratch_repo::ScratchRepo;
     use sluice_seams::{
@@ -2791,6 +2852,14 @@ mod tests {
                 header: false,
             }
         }
+
+        fn settings(&self, git_dir: &std::path::Path) -> anyhow::Result<Settings> {
+            super::fake::settings(git_dir)
+        }
+
+        fn ssh(&self, _: &Settings, host: &super::SshHost) -> anyhow::Result<String> {
+            Ok(super::fake::plain(host))
+        }
     }
 
     /// The pushed refs of `repo`'s `origin`, reached as `identity` where
@@ -3019,6 +3088,81 @@ mod tests {
             assert_eq!(world.on_origin("refs/heads/bolt/x"), None);
             assert_eq!(at(&repo, "refs/heads/bolt/x"), None);
             assert_eq!(at(&repo, "refs/remotes/origin/bolt/x"), None);
+        })
+    }
+
+    /// An identity that reaches a repository on GitHub over HTTPS, whatever
+    /// its remote's address, as GitHub's app does.
+    struct OverHttps;
+
+    impl Identity for OverHttps {
+        fn name(&self) -> String {
+            "an app".into()
+        }
+
+        fn url(&self, remote_url: &str) -> Option<String> {
+            crate::profiles::github::Repo::from_url(remote_url).map(|repo| repo.https())
+        }
+
+        fn credentials(&self, _: &str) -> anyhow::Result<Credentials> {
+            Ok(Credentials {
+                username: "app".into(),
+                password: "token".into(),
+                about: "the app's token".into(),
+            })
+        }
+
+        fn renew(&self, url: &str, _: &str) -> anyhow::Result<Credentials> {
+            self.credentials(url)
+        }
+
+        fn author(&self, _: &str) -> anyhow::Result<Author> {
+            Ok(fake_author())
+        }
+    }
+
+    /// The app's fetch goes to the HTTPS address of a remote over SSH, so a
+    /// setting for that address alone is what moves it: the repository is
+    /// refused by the app's own way, with both addresses and the setting, and
+    /// what the fetch brought is not taken for the remote's. The host's own
+    /// credentials go over SSH, which the setting leaves as it is.
+    #[test]
+    fn a_fetch_by_the_app_is_judged_by_the_address_that_it_goes_to() {
+        crate::in_kit(|kit, _| {
+            let world = super::fake::World::new(&kit, "pr-app-way", &[("README", "x")])
+                .at("git@github.com:acme/shop.git");
+            let (shop, site) = (
+                "https://github.com/acme/shop.git",
+                "https://github.com/acme/site.git",
+            );
+            for at in [shop, site] {
+                world.remotes.serve(at, world.origin.path());
+            }
+            let repo = world.clone("a");
+            let p = world.pushed_as(&repo, Some(std::sync::Arc::new(OverHttps)));
+            p.ask().unwrap();
+            assert_eq!(world.remotes.last_reached(), shop);
+            let address = |p: &super::PushedRefs| p.repository().map(|at| at.unwrap().to_string());
+            assert_eq!(address(&p).unwrap(), "https://github.com/acme/shop");
+
+            repo.config(&format!("[url \"{site}\"]\n\tinsteadOf = {shop}\n"));
+            super::super::fetches::floor_passes();
+            p.ask().unwrap();
+            assert_eq!(world.remotes.last_reached(), site);
+            for said in [address(&p).unwrap_err(), p.fetched_here().unwrap_err()] {
+                let said = format!("{said:#}");
+                for part in [
+                    "https://github.com/acme/shop",
+                    "https://github.com/acme/site",
+                    "acme/site.git.insteadOf = ",
+                ] {
+                    assert!(said.contains(part), "{part} is not in: {said}");
+                }
+            }
+            assert_eq!(
+                address(&world.pushed(&repo)).unwrap(),
+                "https://github.com/acme/shop"
+            );
         })
     }
 
