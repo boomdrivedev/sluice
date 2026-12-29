@@ -2324,8 +2324,9 @@ For a pool on [AWS CodeBuild](/guides/pools/#aws-codebuild) it reads the pool's
 projects, as this host's [`[aws]`](/reference/configuration/#aws) reaches them,
 and starts nothing. It fails where a run machine that `runners` names isn't
 there, where the sign machine has another key than the signer's `kms`, and where
-`[cache]` names another push than the pool's own. It can't read the key's public
-half, which the build that signs compares. On a host with no `[aws]` it says so,
+`[cache]` names another push than the pool's own. It also fails where the key
+isn't enabled, and where the signer's `public` isn't the key's public half. On a
+host with no `[aws]` it says so,
 and fails for the pool:
 
 ```console

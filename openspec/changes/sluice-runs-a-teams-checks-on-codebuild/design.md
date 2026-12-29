@@ -135,7 +135,8 @@ ARN is in the output of the execution, at `Build.Arn`, as Step Functions gives
 what `StartBuild` answered.
 
 The project gives its build `POOL_NAME` and `POOL_BUCKET`, and the sign
-machine `POOL_KEY`, `POOL_APP_ID`, `POOL_APP_SECRET` and `POOL_PUSH` too. A
+machine `POOL_KEY`, `POOL_APP_ID`, `POOL_APP_SECRET`,
+`POOL_PUSH` and `POOL_REGISTRY` too. A
 build writes `runs/<its whole ARN>/sluice-run.zip` or
 `runs/<its whole ARN>/signed-result.json`, each with `If-None-Match: *`.
 
@@ -349,6 +350,10 @@ the pool's key, so it takes another way in: the command is split at its
 spaces, `{folder}` becomes the folder's path within its word, the program is
 looked for on the image's own `PATH`, never in the checkout, and it starts
 with no shell. A `POOL_PUSH` with a quote or a sign of the shell is refused.
+The project alone fixes the registry and the path in it, as `POOL_REGISTRY`.
+The build refuses one that is missing or in another form, and gives it to the
+push as that variable. No start, no record and no file of a repository names
+another, and the push program holds to it.
 The limits of 15 minutes and 2 GiB stay.
 
 ### D12. The result comes back
@@ -374,8 +379,11 @@ same code.
 
 The starter role may read the builds' projects. So the command reads the sign
 project's `POOL_KEY` and `POOL_PUSH` and the name of each run project, and
-compares them with the policy. It can't read the public half, which the
-starter role has no right to; the sign build checks that at step 8. On a host
+compares them with the policy. The starter role may read the public half
+and the state of the pool's key (`kms:GetPublicKey`, `kms:DescribeKey`), and never
+sign. So the command also names a key that isn't enabled, and a `public` that
+isn't the key's. It reads them only where the policy names the pool's key, since
+the role may read no other. On a host
 without `[aws]` it says so and fails for the pool.
 
 The command reaches AWS through `Host::aws`, which the binding answers from

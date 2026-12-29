@@ -12,6 +12,7 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use chrono::{DateTime, TimeZone as _, Utc};
 use p256::ecdsa::signature::hazmat::PrehashSigner as _;
 use p256::ecdsa::{Signature, SigningKey};
+use p256::pkcs8::EncodePublicKey as _;
 
 use super::aws::{
     Addresses, Aws, Build, Content, Execution, Made, Project, Reach, Session, Variable,
@@ -33,6 +34,8 @@ pub struct State {
     /// Each file by `<bucket>/<key>`, with its metadata.
     pub files: BTreeMap<String, (Vec<u8>, BTreeMap<String, String>)>,
     pub keys: BTreeMap<String, SigningKey>,
+    /// Each key that is not `Enabled`, with its state.
+    pub key_states: BTreeMap<String, String>,
     pub secrets: BTreeMap<String, String>,
     /// Each call by its operation and what it named.
     pub calls: Vec<String>,
@@ -257,6 +260,23 @@ impl Aws for Fake {
         let key = key.ok_or_else(|| anyhow!("NotFoundException: no such key"))?;
         let signature: Signature = key.sign_prehash(digest)?;
         Ok(signature.to_der().as_bytes().to_vec())
+    }
+
+    fn key_state(&self, key: &str) -> Result<String> {
+        let state = self.called(format!("DescribeKey {key}"));
+        if !state.keys.contains_key(key) {
+            bail!("NotFoundException: no such key");
+        }
+        let kept = state.key_states.get(key).cloned();
+        Ok(kept.unwrap_or_else(|| "Enabled".into()))
+    }
+
+    fn public_half(&self, key: &str) -> Result<Vec<u8>> {
+        let state = self.called(format!("GetPublicKey {key}"));
+        let key = state.keys.get(key);
+        let key = key.ok_or_else(|| anyhow!("NotFoundException: no such key"))?;
+        let half = p256::PublicKey::from(key.verifying_key());
+        Ok(half.to_public_key_der()?.as_bytes().to_vec())
     }
 
     fn secret(&self, name: &str) -> Result<String> {

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use p256::ecdsa::signature::hazmat::PrehashVerifier as _;
 use p256::ecdsa::{Signature, VerifyingKey};
+use p256::pkcs8::DecodePublicKey as _;
 
 use super::aws::{Addresses, Aws, Content, Made};
 
@@ -130,6 +131,11 @@ fn a_signature_verifies(on: &On<'_>) {
     let low = signature.normalize_s().unwrap_or(signature);
     public.verify_prehash(&digest, &low).unwrap();
     assert!(on.aws.sign(&format!("{key}0"), &digest).is_err());
+    let half = on.aws.public_half(key).unwrap();
+    assert_eq!(&VerifyingKey::from_public_key_der(&half).unwrap(), public);
+    assert_eq!(on.aws.key_state(key).unwrap(), "Enabled");
+    assert!(on.aws.public_half(&format!("{key}0")).is_err());
+    assert!(on.aws.key_state(&format!("{key}0")).is_err());
     let (name, text) = on.secret;
     assert_eq!(on.aws.secret(name).unwrap(), text);
     assert!(on.aws.secret("none").is_err());

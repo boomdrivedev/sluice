@@ -603,7 +603,8 @@ impl SignBuild {
         let push = |folder: &Path, place: &sluice_seams::Place| {
             let halt = Halt::default();
             let place = &place.path;
-            run_push::push_with_no_shell(programs, command, folder, place, &self.path, &halt)
+            let own = [(start::POOL_REGISTRY, self.start.registry.as_str())];
+            run_push::push_with_no_shell(programs, command, folder, place, &self.path, &own, &halt)
         };
         PushedBy {
             checkout,

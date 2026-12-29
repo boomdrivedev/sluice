@@ -385,6 +385,30 @@ impl Aws for Sdk {
         })
     }
 
+    fn key_state(&self, key: &str) -> Result<String> {
+        let client = aws_sdk_kms::Client::new(&self.config);
+        self.call(&format!("DescribeKey {key}"), Kind::Read, || {
+            let describe = client.describe_key().key_id(key);
+            async move {
+                let got = describe.send().await.map_err(failed)?;
+                let state = got.key_metadata().and_then(|k| k.key_state());
+                Ok(state.ok_or_else(|| lacks("key's state"))?.as_str().into())
+            }
+        })
+    }
+
+    fn public_half(&self, key: &str) -> Result<Vec<u8>> {
+        let client = aws_sdk_kms::Client::new(&self.config);
+        self.call(&format!("GetPublicKey {key}"), Kind::Read, || {
+            let get = client.get_public_key().key_id(key);
+            async move {
+                let got = get.send().await.map_err(failed)?;
+                let half = got.public_key().ok_or_else(|| lacks("public key"))?;
+                Ok(half.as_ref().to_vec())
+            }
+        })
+    }
+
     fn secret(&self, name: &str) -> Result<String> {
         let client = aws_sdk_secretsmanager::Client::new(&self.config);
         self.call(&format!("GetSecretValue {name}"), Kind::Read, || {
@@ -809,6 +833,24 @@ mod tests {
             "{said}"
         );
         assert_eq!(replay.actual_requests().count(), 1);
+    }
+
+    #[test]
+    fn a_keys_public_half_and_its_state_are_read() {
+        let (_, sdk) = over(vec![
+            answer(
+                200,
+                &json!({ "KeyMetadata": { "KeyId": "k", "KeyState": "Disabled" } }).to_string(),
+            ),
+            answer(
+                200,
+                &json!({ "KeyId": "k", "PublicKey": "AQID" }).to_string(),
+            ),
+            answer(200, "{}"),
+        ]);
+        assert_eq!(sdk.key_state("k").unwrap(), "Disabled");
+        assert_eq!(sdk.public_half("k").unwrap(), [1, 2, 3]);
+        assert!(sdk.public_half("k").is_err());
     }
 
     #[test]

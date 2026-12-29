@@ -1,6 +1,7 @@
 //! What sluice asks of AWS for a CodeBuild pool, and nothing of the rest of
 //! AWS: a door started and looked up, builds and projects read, a file
-//! written once and read, a digest signed and a secret read. `sdk.rs` makes
+//! written once and read, a digest signed, a
+//! key's public half and state read, and a secret read. `sdk.rs` makes
 //! the calls, and `fake.rs` stands for AWS in a test. `suite.rs` says what
 //! each of them promises.
 
@@ -124,6 +125,14 @@ pub trait Aws: Send + Sync {
 
     /// The DER signature of the SHA-256 `digest` by the key `key`, an ARN.
     fn sign(&self, key: &str, digest: &[u8; 32]) -> Result<Vec<u8>>;
+
+    /// The state of the key `key`, an ARN, as AWS names it: `Enabled` for one
+    /// that signs.
+    fn key_state(&self, key: &str) -> Result<String>;
+
+    /// The public half of the key `key`, an ARN, as its DER
+    /// SubjectPublicKeyInfo.
+    fn public_half(&self, key: &str) -> Result<Vec<u8>>;
 
     /// The text of the secret `name`.
     fn secret(&self, name: &str) -> Result<String>;

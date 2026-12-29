@@ -4,12 +4,14 @@
 //! 1 naming what fails: a branch whose trust names no signer that a host
 //! signs as, and each required check that may run only in pools of hosts
 //! the branch does not trust. A pool on GitHub is `sluice forge check`'s.
-//! Of a pool on CodeBuild it reads the projects in AWS, starts nothing, and
+//! Of a pool on CodeBuild it reads the projects and the key in AWS, starts nothing, and
 //! names each thing that is not as the policy says.
 
 use std::io::Write;
 
 use anyhow::{anyhow, Result};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use sluice_core::policy::{CheckPlace, KmsKey, Policy, Pool, Rules, CODEBUILD, HOSTS};
 use sluice_core::Sluice;
 
@@ -147,13 +149,15 @@ fn in_aws(policy: &Policy, pool: &Pool, aws: Option<&dyn Reach>) -> Vec<Line> {
 }
 
 /// The names of `pool` in AWS, and what is not there as `policy` says. The
-/// key's public half is not among it: a host has no right to read it, and the
-/// build that signs checks it.
+/// key itself is read only where it is the pool's, since the role that a host
+/// takes may read no other.
 fn differs(policy: &Policy, pool: &Pool, aws: &dyn Reach) -> Result<(Names, Vec<String>)> {
     let names = Names::of(&pool.kind)?;
     let signer = policy.signers.get(&pool.signer);
     let signer = signer.ok_or_else(|| anyhow!("the policy has no signer {}", pool.signer))?;
-    let key = KmsKey::of(&signer.identity)?.text;
+    let KmsKey {
+        text: key, public, ..
+    } = KmsKey::of(&signer.identity)?;
     let sign = names.sign_machine();
     let mut machines: Vec<String> = pool
         .runners
@@ -186,6 +190,16 @@ fn differs(policy: &Policy, pool: &Pool, aws: &dyn Reach) -> Result<(Names, Vec<
             pool.signer,
             given(POOL_KEY)
         ));
+    } else {
+        let state = session.aws.key_state(&key)?;
+        if state != "Enabled" {
+            differs.push(format!("the key {key} is {state}, so it signs nothing"));
+        } else if session.aws.public_half(&key)? != STANDARD.decode(public.trim())? {
+            differs.push(format!(
+                "[signers.{}] public is not the public half of the key {key}",
+                pool.signer
+            ));
+        }
     }
     if let Some(cache) = &policy.cache {
         if given(POOL_PUSH) != cache.push {

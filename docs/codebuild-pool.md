@@ -149,7 +149,8 @@ The project of the sign machine sets these too:
   "POOL_BUCKET": "acme-pool-111122223333-us-west-2",
   "POOL_KEY": "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
   "POOL_NAME": "acme-pool",
-  "POOL_PUSH": "timber push {folder}"
+  "POOL_PUSH": "timber push {folder}",
+  "POOL_REGISTRY": "111122223333.dkr.ecr.us-west-2.amazonaws.com/acme"
 }
 ```
 
@@ -157,6 +158,10 @@ The project of the sign machine sets these too:
 App's private key. `POOL_PUSH` is empty, or left out, for a pool that pushes no
 files. It is a program and its words with a space between them, and has no quote
 and no sign of a shell.
+
+`POOL_REGISTRY` is the one registry, and the path in it, that the push writes to.
+The push gets it as this variable. No start, no record and no file of a repository
+names another.
 
 A build refuses a variable that is not in its own form, by the variable's name.
 
@@ -216,7 +221,7 @@ times at most, and the checks do not run again.
 
 | Role | What it may do |
 |---|---|
-| `<pool>-starter`, which a host takes | start the doors and read their starts; read the builds and the projects; write to `in/` with `If-None-Match`; read `in/` and the signed results in `runs/` |
+| `<pool>-starter`, which a host takes | start the doors and read their starts; read the builds and the projects; write to `in/` with `If-None-Match`; read `in/` and the signed results in `runs/`; read the public half and the state of the pool's key (`kms:GetPublicKey`, `kms:DescribeKey`), and never sign |
 | the doors' | start the one project of the door, and read its builds |
 | a run machine's | write `runs/<its own ARN>/sluice-run.zip` with `If-None-Match`, and its log |
 | the sign machine's | read `in/` and `runs/`; read the builds and the projects; sign with the pool's key; read the App's secret; write `runs/<its own ARN>/signed-result.json` with `If-None-Match`, and its log; and what the push needs |

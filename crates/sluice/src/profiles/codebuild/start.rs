@@ -34,6 +34,7 @@ pub const POOL_KEY: &str = "POOL_KEY";
 pub const POOL_APP_ID: &str = "POOL_APP_ID";
 pub const POOL_APP_SECRET: &str = "POOL_APP_SECRET";
 pub const POOL_PUSH: &str = "POOL_PUSH";
+pub const POOL_REGISTRY: &str = "POOL_REGISTRY";
 
 /// What CodeBuild calls its build, in the build.
 const BUILD_ARN: &str = "CODEBUILD_BUILD_ARN";
@@ -143,6 +144,14 @@ fn is_pool(text: &str) -> bool {
     text.starts_with(|c: char| c.is_ascii_lowercase()) && text.len() <= 30 && each(text, b"-")
 }
 
+/// Whether `text` is a registry's host and a path in it, with no scheme.
+fn is_registry(text: &str) -> bool {
+    let part = |t: &str, also: &[u8]| each(t, also) && !t.starts_with(['-', '.']);
+    text.split_once('/').is_some_and(|(host, path)| {
+        host.contains('.') && part(host, b"-.:") && path.split('/').all(|p| part(p, b"-_."))
+    })
+}
+
 fn claim(vars: &Variables) -> Result<String> {
     read(
         vars,
@@ -238,6 +247,8 @@ pub struct OfSign {
     pub secret: String,
     /// The one push command that this machine runs, where the pool has one.
     pub push: Option<String>,
+    /// The one registry that the push writes to, and the path in it.
+    pub registry: String,
 }
 
 impl OfSign {
@@ -269,6 +280,12 @@ impl OfSign {
                 None | Some("") => None,
                 Some(push) => Some(crate::run_push::no_shell(push).context(POOL_PUSH)?.into()),
             },
+            registry: read(
+                vars,
+                POOL_REGISTRY,
+                "a registry and a path in it",
+                is_registry,
+            )?,
         })
     }
 }
@@ -336,6 +353,10 @@ pub mod tests {
             (POOL_APP_ID, "4242"),
             (POOL_APP_SECRET, "acme-pool/app"),
             (POOL_PUSH, "timber push {folder}"),
+            (
+                POOL_REGISTRY,
+                "111122223333.dkr.ecr.us-west-2.amazonaws.com/acme",
+            ),
         ]));
         (sign, run)
     }
@@ -393,6 +414,10 @@ pub mod tests {
             (RUN, "in/../../run.json"),
             (POOL_KEY, "arn:aws:kms:us-west-2:111122223333:alias/pool"),
             (POOL_PUSH, "timber push {folder} | tee x"),
+            (POOL_REGISTRY, ""),
+            (POOL_REGISTRY, "registry.example.com"),
+            (POOL_REGISTRY, "https://registry.example.com/acme"),
+            (POOL_REGISTRY, "registry.example.com/../acme"),
         ] {
             let mut vars = sign.clone();
             vars.insert(name.into(), other.into());

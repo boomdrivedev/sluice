@@ -176,6 +176,10 @@ fn pool_in_aws(key: &SigningKey, push: &str) -> Fake {
         (start::POOL_APP_ID, "4242"),
         (start::POOL_APP_SECRET, "acme-pool/app"),
         (start::POOL_PUSH, push),
+        (
+            start::POOL_REGISTRY,
+            "111122223333.dkr.ecr.us-west-2.amazonaws.com/acme",
+        ),
     ]);
     Fake::default()
         .with_project(RUN, &own)
@@ -1256,8 +1260,26 @@ fn pool_check_reads_a_codebuild_pool() {
     assert_eq!(aws.state().sessions, [role]);
     let calls = aws.state().calls.clone();
     assert!(
-        calls.iter().all(|c| c.starts_with("BatchGetProjects ")),
+        calls.iter().all(|c| {
+            let read = ["BatchGetProjects ", "DescribeKey ", "GetPublicKey "];
+            read.iter().any(|r| c.starts_with(r))
+        }),
         "{calls:?}"
+    );
+
+    let another = policy(&SigningKey::random(&mut rand_core::OsRng));
+    let (code, said) = check(&another, Some(&pool_in_aws(&key, "")));
+    assert_eq!(code, sluice::FAILED, "{said}");
+    let says = "failed  [pools.aws]: [signers.aws] public is not the public half of the key";
+    assert!(said.contains(says), "{said}");
+    let disabled = pool_in_aws(&key, "");
+    let states = &mut disabled.state().key_states;
+    states.insert(KEY.into(), "Disabled".into());
+    let (code, said) = check(&policy(&key), Some(&disabled));
+    assert_eq!(code, sluice::FAILED, "{said}");
+    assert!(
+        said.contains(&format!("the key {KEY} is Disabled")),
+        "{said}"
     );
 
     let other = pushing("weir push {folder}")

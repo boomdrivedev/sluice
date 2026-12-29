@@ -144,13 +144,15 @@ pub fn no_shell(command: &str) -> Result<&str> {
 /// Run `command`, a pool's own push that [`no_shell`] took, as [`push`]
 /// does, but with no shell: its words are what stands between its spaces,
 /// `{folder}` within a word is `folder`, and the program is the one on
-/// `path`, the image's own `PATH`, whatever the checkout holds.
+/// `path`, the image's own `PATH`, whatever the checkout holds. It gets the
+/// variables `own`, which the pool's machine fixes, beside this process's.
 pub fn push_with_no_shell(
     programs: &Programs,
     command: &str,
     folder: &Path,
     checkout: &Path,
     path: &std::ffi::OsStr,
+    own: &[(&str, &str)],
     halt: &Halt,
 ) -> Pushed {
     let folder = folder.display().to_string();
@@ -163,6 +165,7 @@ pub fn push_with_no_shell(
     let mut started = programs.command(program);
     started
         .args(words.map(|word| word.replace("{folder}", &folder)))
+        .envs(own.iter().copied())
         .current_dir(checkout);
     ended(programs, command, started, WITHIN, halt)
 }
@@ -638,7 +641,7 @@ mod tests {
                 fs::create_dir_all(dir).unwrap();
                 let at = dir.join("timber");
                 let text =
-                    format!("#!/bin/sh\nfor w in \"$@\"; do echo \"{says} $w\"; done >> ran\n");
+                    format!("#!/bin/sh\nfor w in \"$@\"; do echo \"{says} $w\"; done >> ran\necho \"to $POOL_REGISTRY\" >> ran\n");
                 fs::write(&at, text).unwrap();
                 fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
             };
@@ -648,13 +651,15 @@ mod tests {
             let run = |command: &str| {
                 let halt = Halt::default();
                 let folder = Path::new("/tmp/my run;$(touch y)");
-                push_with_no_shell(&programs, command, folder, &checkout, &path, &halt)
+                let own = [("POOL_REGISTRY", "registry.example.com/acme")];
+                push_with_no_shell(&programs, command, folder, &checkout, &path, &own, &halt)
             };
             let command = no_shell("timber push --from={folder} x").unwrap();
             assert_eq!(run(command), Pushed::Done);
             assert_eq!(
                 fs::read_to_string(checkout.join("ran")).unwrap(),
-                "the image's push\nthe image's --from=/tmp/my run;$(touch y)\nthe image's x\n"
+                "the image's push\nthe image's --from=/tmp/my run;$(touch y)\nthe image's x\n\
+                 to registry.example.com/acme\n"
             );
             assert!(!checkout.join("y").exists());
             let Pushed::Failed(words) = run("absent push {folder}") else {

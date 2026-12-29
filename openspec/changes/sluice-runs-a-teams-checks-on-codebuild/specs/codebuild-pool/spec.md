@@ -369,6 +369,24 @@ No file of the repository SHALL run there.
 - **WHEN** the repository holds an executable file `timber` at its root
 - **THEN** the push runs the image's `timber`
 
+### Requirement: The pool's project alone fixes the registry
+
+The sign build SHALL give the push the registry that the pool's project
+fixes as `POOL_REGISTRY`, and SHALL take none from a start, a record or a
+file of the repository. Where the project gives none, or one in another form,
+nothing SHALL be signed.
+
+#### Scenario: The registry of the pool
+
+- **WHEN** the sign machine's project fixes `POOL_REGISTRY`
+- **THEN** the push gets that registry, whatever the start and the repository
+  say
+
+#### Scenario: A project with no registry
+
+- **WHEN** the project fixes no `POOL_REGISTRY`
+- **THEN** the build ends before it signs, naming the variable
+
 ### Requirement: A signed result is left only after the push
 
 The sign build SHALL leave the signed result only once the push exited 0,
@@ -475,8 +493,9 @@ SHALL never make one a part of a command line.
 
 For each CodeBuild pool of the branch's policy, `sluice pool check` SHALL
 read in AWS whether the sign machine and the run machine of each runner are
-there, whether the pool's key is the signer's, and whether the pool's push
-command is the policy's. It SHALL name each that differs, exit 1, and change
+there, whether the pool's key is the signer's, is enabled and has the public
+half that the policy names, and whether the pool's push command is the
+policy's. It SHALL name each that differs, exit 1, and change
 nothing.
 
 #### Scenario: A pool that holds
@@ -494,3 +513,13 @@ nothing.
 
 - **WHEN** the pool signs with another key than `[signers.aws] kms`
 - **THEN** it names both, and exits 1
+
+#### Scenario: Another public half than the key's
+
+- **WHEN** the pool's key is the signer's, and `public` is not its public half
+- **THEN** it names the signer and the key, and exits 1
+
+#### Scenario: A key that is not enabled
+
+- **WHEN** the pool's key is disabled
+- **THEN** it names the key and its state, and exits 1
