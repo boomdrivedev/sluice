@@ -15,6 +15,10 @@ use crate::credentials::{Kept, RIGHTS};
 /// The resolver's socket: a refusal of it is a name lookup refused.
 const RESOLVER: &str = "/private/var/run/mDNSResponder";
 
+/// What a refused signal was sent to. The report names the other program
+/// and its number, which are no part of the run, so the words name neither.
+const OUTSIDE: &str = "to a process outside the run";
+
 /// How many refusals the words name before counting the rest.
 const NAMED: usize = 3;
 
@@ -56,7 +60,10 @@ fn refusal(line: &str, mark: &str) -> Option<Refusal> {
     let (who, rest) = report.split_once(" deny(")?;
     let process = who.rsplit_once('(').map_or(who, |(p, _)| p);
     let (_, rest) = rest.split_once(") ")?;
-    let (operation, target) = rest.split_once(' ').unwrap_or((rest, ""));
+    let (operation, target) = match rest.split_once(' ').unwrap_or((rest, "")) {
+        ("signal", _) => ("signal", OUTSIDE),
+        other => other,
+    };
     Some(Refusal {
         process: process.to_string(),
         operation: operation.to_string(),
@@ -240,6 +247,23 @@ mod tests {
              /Users/me/.cache/x (by python3)"
         );
         assert!(super::read(&lines, "sluice-run:ffffffffffffffff").is_empty());
+    }
+
+    /// A refused signal is said once by the program that sent it, and never
+    /// by the process outside the run that it was for.
+    #[test]
+    fn a_refused_signal_names_no_process_outside_the_run() {
+        let lines = ["sleep(70313)] signum:15", "editor(70314)] signum:9"]
+            .map(|to| {
+                kept(&format!(
+                    "Sandbox: sh(70442) deny(1) signal others [{to}\n{MARK}"
+                ))
+            })
+            .join("\n");
+        assert_eq!(
+            words(&read(&lines, MARK), &Kept::default()),
+            "sluice's sandbox refused the run signal to a process outside the run (by sh)"
+        );
     }
 
     /// A run that reached for a credential is told so, by the credential's

@@ -745,6 +745,114 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
     });
 }
 
+/// A check, in the sandbox and under the open executor alike, signals no
+/// process outside its run, alone or by its group, and still ends its own: a
+/// child, and a server in a session of its own. sluice, from outside, ends a
+/// run over its limit, a member that ignores `SIGTERM` included. On Linux,
+/// which has the open executor alone, the run also writes no control group.
+/// Each process signalled is one that the test starts
+/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+#[cfg(feature = "tools")]
+#[test]
+fn a_check_in_the_sandbox_or_out_of_it_signals_nothing_outside_its_run() {
+    support::in_kit(|kit| {
+        use crate::support::{moon_checks, run_to_its_end, Repo};
+        use sluice_seams::{Limits, Outcome, Refusals, Tests as _};
+        use std::os::unix::process::CommandExt as _;
+        let mac = cfg!(target_os = "macos");
+        let repo = Repo::new(&kit, "e2e-signals");
+        sluice::credentials::prepare().unwrap();
+        let checks = moon_checks(&kit, &repo.dir().join(".git"));
+        let asked = |name: &str, kind: &str, cmd: &str| {
+            let mut req = run_request(&repo, name, command_tests(cmd, None));
+            req.limits = Limits {
+                executor: Some(kind.into()),
+                ..Limits::default()
+            };
+            req
+        };
+        let mut outside = std::process::Command::new("sleep")
+            .arg("300")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = outside.id();
+        // The test itself may signal it, so only the run's hold refuses.
+        kill(Pid::from_raw(pid as i32), None).unwrap();
+
+        let alone = format!("! kill -TERM {pid}");
+        let group = format!("! kill -TERM -- -{pid}");
+        let child = "sleep 300 & p=$!; kill -TERM $p; wait $p; [ $? = 143 ]";
+        // The group is there once the server leads its session.
+        let session = match mac {
+            true => "/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec \"sleep\", \"300\"'",
+            false => "setsid sleep 300",
+        };
+        let server = format!(
+            "{session} & p=$!; until kill -TERM -- -$p; do sleep 0.1; done; wait $p; [ $? = 143 ]"
+        );
+        // Opened to append, which writes nothing.
+        let groups = "f=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/cgroup.procs; \
+                      [ ! -e \"$f\" ] || ! ( : >> \"$f\" )";
+        let mut each = vec![
+            ("alone", alone.as_str()),
+            ("group", group.as_str()),
+            ("child", child),
+            ("server", server.as_str()),
+        ];
+        let kinds: &[&str] = match mac {
+            true => &["open", "sandbox"],
+            false => &["open"],
+        };
+        if !mac {
+            each.push(("groups", groups));
+        }
+        for kind in kinds {
+            for (name, cmd) in &each {
+                let (_, report) =
+                    run_to_its_end(&checks, &asked(&format!("{kind}-{name}"), kind, cmd));
+                assert_eq!(report.executor.kind, *kind);
+                assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{kind}: {cmd}");
+                assert!(
+                    outside.try_wait().unwrap().is_none(),
+                    "{kind}: {cmd} ended a process outside its run"
+                );
+            }
+
+            // sluice's own ending of a run.
+            let ignores = "trap '' TERM; sleep 300 & sleep 300; wait";
+            let mut req = asked(&format!("{kind}-limit"), kind, ignores);
+            req.limit = Some(std::time::Duration::from_secs(1));
+            let (run, report) = run_to_its_end(&checks, &req);
+            assert_ne!(report.tasks[0].outcome, Outcome::Pass, "{kind}");
+            assert!(
+                group_gone(number(&checks.runs().dir(&run.0).join("pgid"))),
+                "{kind}: the run outlived its limit"
+            );
+
+            // Linux reports no refusal: the process is not there for the run.
+            if mac {
+                let sends = format!("kill -TERM {pid}");
+                let (run, report) =
+                    run_to_its_end(&checks, &asked(&format!("{kind}-told"), kind, &sends));
+                assert_eq!(report.tasks[0].outcome, Outcome::Fail, "{kind}");
+                match checks.refused(&run).unwrap() {
+                    Refusals::Refused(words) => {
+                        assert!(
+                            words.contains("signal to a process outside the run (by "),
+                            "{words}"
+                        );
+                        assert!(!words.contains(&pid.to_string()), "{words}");
+                    }
+                    other => panic!("{kind}: no refusal was read: {other:?}"),
+                }
+            }
+        }
+        outside.kill().unwrap();
+        outside.wait().unwrap();
+    });
+}
+
 /// The host's settings of a check profile that holds no repository.
 fn instance() -> sluice::instance::Instance {
     sluice::instance::Instance {

@@ -264,6 +264,11 @@ Install what needs root in the host's own setup, before the tests. A test
 that needs root itself needs a machine made for the one run, such as a
 [pool's](/guides/pools/).
 
+A test ends the processes that it started and signals none outside its own
+run, under any executor, and the [release command](#tests-how-tests-run) is a run
+of its own, so it stops what the tests left running by asking it, not by its
+process ID.
+
 A test that needs an `ssh-agent` starts one of its own at a
 socket in its scratch directory: `ssh-agent -a "$SLUICE_TMP/agent.sock"`.
 

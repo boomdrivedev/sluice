@@ -103,6 +103,43 @@ hidden from the run, since `no_new_privs` stops no service.
 - **THEN** it finds none
   (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential`)
 
+### Requirement: A run signals nothing outside itself
+
+A run SHALL send no signal to a process outside itself, under any executor,
+and SHALL still end each process of its own, as sluice SHALL still end the
+run.
+
+#### Scenario: Both sides of a run
+
+- **WHEN** a check in the sandbox, and one under the open executor, signals
+  a process outside its run, then a child and a server of its own, and
+  another runs over its limit
+- **THEN** the process outside goes on, the check's own end, and sluice ends
+  the run that is over its limit
+  (`a_check_in_the_sandbox_or_out_of_it_signals_nothing_outside_its_run` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
+
+#### Scenario: The rules of a profile
+
+- **WHEN** a profile is written on macOS
+- **THEN** it refuses every signal, then allows one to the sender itself and
+  one within its own sandbox, after every rule that allows more
+  (`the_profile_refuses_every_place_of_the_list` in
+  `crates/sluice/src/credentials.rs`)
+
+#### Scenario: The control groups on Linux
+
+- **WHEN** a check on Linux opens its control group's files to write
+- **THEN** the system refuses it, since bubblewrap binds them to read alone
+  (`a_check_in_the_sandbox_or_out_of_it_signals_nothing_outside_its_run`)
+
+#### Scenario: A refused signal is said
+
+- **WHEN** macOS refused a failing check a signal
+- **THEN** its words name the program that sent it, and no process outside
+  the run (`a_refused_signal_names_no_process_outside_the_run` in
+  `crates/sluice/src/profiles/refusals.rs`)
+
 ### Requirement: No run is told where an agent is
 
 A run SHALL get no variable that names an agent which holds keys,
@@ -248,7 +285,8 @@ with `network` `false` or `"localhost"`.
 An open run that is kept from the credentials SHALL be refused nothing
 else but what would take it past the hold: to have a service of the system
 or another app start a program for it, to start a program that takes
-another user's rights, except macOS's `ps`, to start a sandbox inside
+another user's rights, except macOS's `ps`, to signal a process outside
+the run, to write Linux's control groups, to start a sandbox inside
 macOS's own, and, on macOS, to move, remove or copy whole a folder above a
 credential. It SHALL be recorded as open, with the one
 grant of every open run and no claim that it was confined.

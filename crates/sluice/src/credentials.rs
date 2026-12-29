@@ -455,10 +455,11 @@ impl Kept {
         self.places.is_empty()
     }
 
-    /// The Seatbelt rules that refuse each credential, and each program that
-    /// takes another user's rights, the last of a profile, so nothing before
-    /// them opens one. Each carries `mark`, by
-    /// which the kernel's report of a refusal names the run.
+    /// The Seatbelt rules that refuse each credential, each program that
+    /// takes another user's rights, and a signal to a process outside the
+    /// run, the last of a profile, so nothing before them opens one. Each
+    /// refusal carries `mark`, by which the kernel's report of it names the
+    /// run.
     ///
     /// With `roles`, each path is named by its credential, as the grant
     /// names it, and once however many paths it has here: computers that
@@ -526,6 +527,12 @@ impl Kept {
         for asked in ["job-creation", "lsopen", "appleevent-send"] {
             p.push_str(&format!("(deny {asked}{with})\n"));
         }
+        // A run signals itself and its own processes, and none outside it.
+        // The order holds it: the last rule that matches decides. A sandbox
+        // is one start of `sandbox-exec`, so another run under the same
+        // rules is outside, and so is a release command's run. sluice ends a
+        // run from outside every sandbox, which no rule here reaches.
+        p.push_str(&format!("(deny signal{with})\n{OWN_SIGNALS}"));
         p
     }
 
@@ -622,8 +629,24 @@ fn bubblewrap(program: &Path, paths: &[PathBuf]) -> Vec<String> {
 }
 
 /// What bubblewrap is told of a run before what it hides: the whole
-/// computer as it is, and a view of the run's own processes.
-const BUBBLEWRAP: [&str; 6] = ["--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc"];
+/// computer as it is; the control groups to read alone, since a write there
+/// ends processes too, and the run's own is its supervisor's to write; and
+/// processes of the run's own, the only ones that it sees or signals.
+const BUBBLEWRAP: [&str; 9] = [
+    "--dev-bind",
+    "/",
+    "/",
+    "--ro-bind-try",
+    "/sys/fs/cgroup",
+    "/sys/fs/cgroup",
+    "--unshare-pid",
+    "--proc",
+    "/proc",
+];
+
+/// What a run signals, after the rule that refuses every signal: itself, and
+/// each process of its own sandbox, whatever group or session it is in.
+const OWN_SIGNALS: &str = "(allow signal (target self))\n(allow signal (target same-sandbox))\n";
 
 /// `ps`, for an open run, after the rule that refuses each program like it. It runs as root,
 /// and macOS starts such a program inside no sandbox, whatever the profile
@@ -897,7 +920,15 @@ mod tests {
             assert!(text.lines().any(|l| l == rule), "{rule}: {text}");
         }
         assert!(!text.contains("(literal \"/\")"), "{text}");
-        assert!(text
+        // The last rules refuse every signal but one within the run.
+        let refusals = text
+            .strip_suffix(
+                "(deny signal (with message \"m1\"))\n\
+                 (allow signal (target self))\n\
+                 (allow signal (target same-sandbox))\n",
+            )
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(refusals
             .lines()
             .all(|l| l.starts_with("(deny ") && l.ends_with("(with message \"m1\"))")));
         assert_eq!(Kept::default().seatbelt(Some("m1"), false), "");
@@ -950,7 +981,9 @@ mod tests {
             // The last rule that matches decides, so `ps` starts and `sudo`
             // does not.
             assert!(profile.ends_with(PS), "{profile}");
-            assert_eq!(profile.matches("(allow ").count(), 2, "{profile}");
+            // Beside it and the first, the run's own signals alone are allowed.
+            assert_eq!(profile.matches("(allow ").count(), 4, "{profile}");
+            assert_eq!(profile.matches("(allow signal ").count(), 2, "{profile}");
             assert_eq!(
                 kept.hold(Machine::RunsOwn, &file, None).unwrap(),
                 Vec::<String>::new()
