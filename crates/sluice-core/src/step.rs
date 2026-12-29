@@ -6908,9 +6908,8 @@ impl Sluice<'_> {
                     continue;
                 }
             };
-            // A pool on GitHub alone has a setup; for any other, nothing of
-            // the tree is read.
-            if matches!(job, Job::None) && pool.kind.0 == "github" {
+            // Its machines take the setup that the tree under test names.
+            if matches!(job, Job::None) && pool.starts_jobs() {
                 self.fetch_lacking(branch, &c)?;
                 if let Err(why) = self.setup_at(&c.revision, &pool.name)? {
                     // A combination's own tree, so its fault to be blamed

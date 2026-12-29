@@ -976,6 +976,63 @@ fn a_tree_whose_setup_sluice_does_not_list_starts_no_job() {
     }
 }
 
+/// actions-pool's "A pool on CodeBuild": such a pool's setup is read from the
+/// tree under test, as a pool on GitHub's is. A tree that names one that
+/// sluice knows, or none, gets its job, and one that names another, or no
+/// such pool, fails the settings check and starts nothing.
+#[test]
+fn a_codebuild_pools_setup_is_read_from_the_tree_under_test() {
+    // 91 bytes, as a P-256 key's public half has.
+    let public = "A".repeat(120) + "AA==";
+    let on_codebuild = |setup: &str| {
+        let policy = pool_policy();
+        let (before, rest) = policy.split_once("[signers.forge]").unwrap();
+        let (_, systems) = rest.split_once("\n[systems]").unwrap();
+        format!(
+            "{before}[signers.forge]\nkms = \"arn:aws:kms:us-west-2:111122223333:key/1234abcd\"\n\
+             public = \"{public}\"\n\
+             \n[pools.forge]\ncodebuild = {{ region = \"us-west-2\", pool = \"acme-pool\" }}\n\
+             signer = \"forge\"\nrunners = {{ linux-x64 = \"linux-x64\" }}\n{setup}\
+             \n[systems]{systems}"
+        )
+    };
+    let landed = on_codebuild("setup = \"proto\"\n");
+    for (tree, refused) in [
+        (landed.clone(), None),
+        (on_codebuild(""), None),
+        (
+            on_codebuild("setup = \"bun\"\n"),
+            Some("setup names bun, which sluice does not know"),
+        ),
+        (
+            landed.replace("[pools.forge]", "[pools.actions]"),
+            Some("names no pool forge"),
+        ),
+    ] {
+        let h = Harness::new(&landed);
+        h.w().signs_as("box");
+        h.w().hold_runs(true);
+        let one = queued_with(&h, "unit/a", "agent-a", &tree);
+        for _ in 0..3 {
+            keeper(&h).step(BRANCH).unwrap();
+        }
+        let Some(says) = refused else {
+            let launches = h.w().launches();
+            assert_eq!(launches.len(), 1, "one job of {tree}");
+            assert_eq!(launches[0].kind.0, "codebuild");
+            assert_eq!(launches[0].runner, "linux-x64");
+            continue;
+        };
+        assert!(h.w().launches().is_empty(), "no job of {tree}");
+        let sub = h.sub(one);
+        assert_eq!(sub.state, State::Failed, "{sub:?}");
+        assert_eq!(sub.failed[0].task, SETTINGS_CHECK);
+        let why = sub.failed[0].settings[0].to_string();
+        assert!(why.contains(says), "{why}");
+        assert!(faults(&h).is_empty(), "no start of the pool's failed");
+    }
+}
+
 /// run-outcome's "The setup of the queue's own tree": a check asked for
 /// after a combination's tree named a setup sluice does not list gets its
 /// job at the next round, that combination failed by the settings check and
