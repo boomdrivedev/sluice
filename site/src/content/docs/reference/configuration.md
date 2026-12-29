@@ -74,9 +74,12 @@ a fetch among them, and the run never starts.
 
 moon and proto fetch their own plugins from ghcr.io, under the owner that
 `MOON_BUILTIN_REGISTRY_NAMESPACE` and `PROTO_BUILTIN_REGISTRY_NAMESPACE`
-name. sluice gives every step and every run both, as `titon`, the name
+name. sluice names the owner only for a tool that it runs itself: moon's
+under `runner = "moon"`, and proto's where that checkout also holds a
+`.prototools`. Every step and the run then get it as `titon`, the name
 their maker publishes under now, on a host and in a pool's job. A value
-the host sets wins, and one the `toolchain` prints wins over both.
+the host sets wins, and one the `toolchain` prints wins over both. Under
+the `command` runner sluice adds neither.
 
 A combination that affects none of its branch's required tasks runs
 nothing, so it stops after `moon --version`. sluice equips an agent's
