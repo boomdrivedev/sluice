@@ -35,7 +35,7 @@ pub struct Listed {
     /// What sluice calls it, in a refusal's words and in a grant.
     pub name: &'static str,
     /// Its files, folders and sockets, under `~/`, under `$run/`, the folder
-    /// of the user's running services on Linux, or absolute.
+    /// of the user's running services on Linux, or absolute; or [`COMMANDS`].
     pub paths: &'static [&'static str],
     /// Why no check needs it.
     pub why: &'static str,
@@ -46,6 +46,13 @@ const KEY_STORE: &str = "the system's key store";
 
 /// What sluice's own keys are called.
 const OWN_KEYS: &str = "sluice's own keys";
+
+/// What the socket on which sluice's host process takes commands is called.
+pub const HOST: &str = "sluice's host process";
+
+/// That socket in [`LIST`]: where it lies turns on the user and their state
+/// folder ([`crate::host_process::Paths`]).
+const COMMANDS: &str = "$sluice";
 
 /// What an agent that holds a person's keys is called.
 const AGENT: &str = "an agent that holds keys";
@@ -84,6 +91,13 @@ pub const LIST: &[Listed] = &[
         ],
         why: "a check that signs as its computer could sign its own pass, and one that has the \
               app's key could move a branch",
+    },
+    // The git hook asks on a socket of its own, which takes its transaction
+    // alone and which every run may reach.
+    Listed {
+        name: HOST,
+        paths: &[COMMANDS],
+        why: "it submits, lands, drains and stops for whoever asks, as the person",
     },
     // Linux's: a policy of the computer may let its user have a command run
     // as root by the service manager, with no program that `no_new_privs`
@@ -342,6 +356,8 @@ pub struct Kept {
     /// The files that the computer's settings give this repository's runs,
     /// each by the variable that names it.
     given: Vec<(String, PathBuf)>,
+    /// The socket of sluice's git hook, which every run is left.
+    hook: Option<PathBuf>,
 }
 
 impl Kept {
@@ -368,10 +384,22 @@ impl Kept {
         let running = set("XDG_RUNTIME_DIR").unwrap_or_else(|| {
             Path::new("/run/user").join(nix::unistd::Uid::current().to_string())
         });
+        let sluices = crate::host_process::Paths::sockets_from_env(|name| {
+            match name {
+                "HOME" => home.map(Path::to_path_buf),
+                _ => var(name),
+            }
+            .map(PathBuf::into_os_string)
+        })
+        .ok();
         let mut places: Vec<Place> = Vec::new();
         for listed in LIST {
             let mut paths = Vec::new();
             for path in listed.paths {
+                if *path == COMMANDS {
+                    paths.extend(sluices.iter().map(|(commands, _)| commands.clone()));
+                    continue;
+                }
                 let Some(under) = path.strip_prefix("~/") else {
                     paths.push(match path.strip_prefix("$run/") {
                         Some(socket) => running.join(socket),
@@ -415,7 +443,16 @@ impl Kept {
             .filter(|give| give.is_for(common))
             .map(|give| (give.variable.clone(), give.file.clone()))
             .collect();
-        Kept { places, given }
+        Kept {
+            places,
+            given,
+            hook: sluices.map(|(_, hook)| hook),
+        }
+    }
+
+    /// The socket of sluice's git hook, which a run may reach.
+    pub fn hook(&self) -> Option<&Path> {
+        self.hook.as_deref()
     }
 
     /// `env`, a run's, with the variable of each file that it is given, and
@@ -901,7 +938,10 @@ mod tests {
                 let system = ["$run/", "/run/", "/etc/"]
                     .iter()
                     .any(|s| path.starts_with(s));
-                assert!(path.starts_with("~/") || system, "{path}");
+                assert!(
+                    path.starts_with("~/") || system || *path == COMMANDS,
+                    "{path}"
+                );
             }
         }
     }
@@ -961,6 +1001,52 @@ mod tests {
             .lines()
             .all(|l| l.starts_with("(deny ") && l.ends_with("(with message \"m1\"))")));
         assert_eq!(Kept::default().seatbelt(Some("m1"), false), "");
+    }
+
+    /// Every run is kept from the socket on which sluice's host process takes
+    /// commands, wherever the state folder is, and from no other of its
+    /// sockets: the git hook's stays open, in a folder that no rule names.
+    #[test]
+    fn a_run_is_kept_from_the_hosts_socket_and_left_the_hooks() {
+        let home = Path::new("/no-such-folder/me");
+        let scratch = |name: &str| {
+            (name == crate::profiles::places::USER_SCRATCH_VAR)
+                .then(|| PathBuf::from("/no-such-folder/u"))
+        };
+        let moved = |name: &str| match name {
+            "XDG_STATE_HOME" => Some("/no-such-folder/state".into()),
+            _ => scratch(name),
+        };
+        let of = |var: &dyn Fn(&str) -> Option<PathBuf>| {
+            Kept::of(Some(home), var, &plain(), Path::new("/repo/.git"))
+        };
+        let (one, two) = (of(&scratch), of(&moved));
+        let mut sockets = Vec::new();
+        for (kept, state) in [
+            (&one, "/no-such-folder/me/.local/state"),
+            (&two, "/no-such-folder/state"),
+        ] {
+            let (commands, hook) =
+                crate::host_process::Paths::sockets_from_env(|name| match name {
+                    "XDG_STATE_HOME" => Some(state.into()),
+                    _ => scratch(name).map(PathBuf::into_os_string),
+                })
+                .unwrap();
+            let text = kept.seatbelt(Some("m1"), false);
+            let rule = format!(
+                "(deny network-outbound (remote unix-socket (subpath \"{}\")) \
+                 (with message \"m1\"))",
+                commands.display()
+            );
+            assert!(text.lines().any(|l| l == rule), "{rule}: {text}");
+            assert!(!text.contains("/no-such-folder/u/git"), "{text}");
+            assert_eq!(kept.hook(), Some(hook.as_path()));
+            let refused = refusal("network-outbound", &commands.to_string_lossy());
+            assert_eq!(kept.name_of(&refused), Some(HOST));
+            sockets.push(commands);
+        }
+        assert_ne!(sockets[0], sockets[1]);
+        assert_eq!(one.seatbelt(None, true), two.seatbelt(None, true));
     }
 
     /// Two homes, one with a key of its own to sign with and folders that

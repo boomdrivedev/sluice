@@ -10,7 +10,7 @@
 //! and keeps each refusal once, in order. Nothing a check printed, its exit or
 //! how it failed is read (`a-refusal-is-read-from-the-executors-own-report`).
 
-use crate::credentials::{Kept, RIGHTS};
+use crate::credentials::{Kept, HOST, RIGHTS};
 
 /// The resolver's socket: a refusal of it is a name lookup refused.
 const RESOLVER: &str = "/private/var/run/mDNSResponder";
@@ -96,13 +96,34 @@ fn after_duplicates(report: &str) -> &str {
 const OWN: &str = "a check that needs one gets its own, made for it and only to read, by \
                    [[credentials.give]] in the computer's settings";
 
+/// How a check in the sandbox gets a server's socket that it was refused.
+const SOCKET: &str = "a check reaches a server's socket that a [[caches]] of the computer's \
+                      settings names as its `socket`, and the container engine's with \
+                      `docker = true` in [executor]";
+
+/// Whether `refusal` is of a connection to a unix socket: its target is a
+/// path, and any other connection's is an address.
+fn is_socket(refusal: &Refusal) -> bool {
+    refusal.operation == "network-outbound" && refusal.target.starts_with('/')
+}
+
+/// Whether `name`, a credential's, is a path that the computer's settings
+/// deny, which they name as a path, and no kind of sluice's own list.
+fn is_denied(name: &str) -> bool {
+    name.starts_with(['~', '/'])
+}
+
 /// What the run was refused. A credential of the computer that `kept` names
 /// comes first, by its name alone, with the program that reached for it and
 /// never where it lies or what it holds, and with how a check gets one of its
-/// own; then another user's rights, which no setting gives a check; then
-/// whatever else the sandbox refused.
+/// own; then a socket that every run is kept from, by the path or the name
+/// that says which, with who may open it; then another user's rights, which
+/// no setting gives a check; then whatever else the sandbox refused, with how
+/// a check gets a socket.
 pub fn words(refusals: &[Refusal], kept: &Kept) -> String {
     let mut reached: Vec<String> = Vec::new();
+    let mut hosts: Vec<String> = Vec::new();
+    let mut denied: Vec<String> = Vec::new();
     let mut raised: Vec<&str> = Vec::new();
     let mut others = Vec::new();
     for refusal in refusals {
@@ -114,9 +135,14 @@ pub fn words(refusals: &[Refusal], kept: &Kept) -> String {
                 }
             }
             Some(name) => {
-                let named = format!("{name} (by {})", refusal.process);
-                if !reached.contains(&named) {
-                    reached.push(named);
+                let (to, named) = match is_socket(refusal) {
+                    true if name == HOST => (&mut hosts, refusal.target.as_str()),
+                    true if is_denied(name) => (&mut denied, name),
+                    _ => (&mut reached, name),
+                };
+                let named = format!("{named} (by {})", refusal.process);
+                if !to.contains(&named) {
+                    to.push(named);
                 }
             }
         }
@@ -127,17 +153,39 @@ pub fn words(refusals: &[Refusal], kept: &Kept) -> String {
             reached.join(", ")
         )
     });
+    let hosts = (!hosts.is_empty()).then(|| {
+        format!(
+            "the run asked {HOST} at {}: no check reaches it and no setting gives it, so run \
+             that command outside the run",
+            hosts.join(", ")
+        )
+    });
+    let denied = (!denied.is_empty()).then(|| {
+        format!(
+            "the run asked for a socket in {}, which the computer's settings keep from every \
+             check: only the person who keeps them opens it, by taking it out of \
+             [credentials] deny",
+            denied.join(", ")
+        )
+    });
     let rights = (!raised.is_empty()).then(|| {
         format!(
             "the run asked for {RIGHTS} (by {}): a check runs without administrator rights",
             raised.join(", ")
         )
     });
+    let socket = others
+        .iter()
+        .any(|r| is_socket(r) && r.target != RESOLVER)
+        .then(|| SOCKET.to_string());
     let others = (!others.is_empty()).then(|| refused(&others));
     credentials
         .into_iter()
+        .chain(hosts)
+        .chain(denied)
         .chain(rights)
         .chain(others)
+        .chain(socket)
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -329,6 +377,43 @@ mod tests {
         assert_eq!(
             words(&[write], &kept),
             "sluice's sandbox refused the run file-write-create /elsewhere/x (by tool)"
+        );
+        // A socket is named, with the way to it where there is one.
+        let asks = |process: &str, target: &str| refusal(process, "network-outbound", target);
+        assert_eq!(
+            words(
+                &[
+                    asks("keeper", "/keys/deploy/s"),
+                    asks("keeper", "/keys/deploy/t")
+                ],
+                &kept
+            ),
+            "the run asked for a socket in /keys/deploy (by keeper), which the computer's \
+             settings keep from every check: only the person who keeps them opens it, by \
+             taking it out of [credentials] deny"
+        );
+        assert_eq!(
+            words(
+                &[
+                    asks("psql", "/private/tmp/db/s"),
+                    asks("bun", "remote:*:443")
+                ],
+                &kept
+            ),
+            "sluice's sandbox refused the run network-outbound /private/tmp/db/s (by psql) and \
+             network-outbound remote:*:443 (by bun); a check reaches a server's socket that a \
+             [[caches]] of the computer's settings names as its `socket`, and the container \
+             engine's with `docker = true` in [executor]"
+        );
+        let (host, _) =
+            crate::host_process::Paths::sockets_from_env(|name| std::env::var_os(name)).unwrap();
+        let host = host.display().to_string();
+        assert_eq!(
+            words(&[asks("sluice", &host)], &kept),
+            format!(
+                "the run asked sluice's host process at {host} (by sluice): no check reaches it \
+                 and no setting gives it, so run that command outside the run"
+            )
         );
     }
 }

@@ -15,7 +15,8 @@ sluice SHALL hold one list of the places in which a computer keeps its
 credentials, each with its name and the reason that no check needs it, in
 `crates/sluice/src/credentials.rs`. A check's run SHALL reach none of
 them under any executor: no file of the list, by its path or by a link,
-nor the system's key store, nor the socket of an agent that holds keys.
+nor the system's key store, nor the socket of an agent that holds keys,
+nor the socket on which sluice's host process takes commands.
 The refusal SHALL stand over all else that the run's profile opens.
 
 #### Scenario: Each place of the list
@@ -35,6 +36,95 @@ The refusal SHALL stand over all else that the run's profile opens.
 - **THEN** a sandboxed run has one grant on both
   (`one_list_is_one_text_of_the_grant_wherever_the_home_is` in
   `crates/sluice/src/credentials.rs`)
+
+### Requirement: No run reaches the socket on which sluice takes commands
+
+The host process SHALL take commands on one socket, which no run reaches
+under any executor, and SHALL judge no asker by the process it is. A
+command that a run keeps from it SHALL fail at once, start no host process,
+and say which socket it is and to run the command outside the run.
+
+#### Scenario: A sluice command in a run
+
+- **WHEN** a check in the sandbox, and one under the open executor, connects
+  to that socket and runs a sluice command
+- **THEN** the connection is refused and the command says so
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks` in
+  `crates/sluice/tests/end_to_end/processes.rs`, and
+  `a_command_kept_from_the_socket_says_so_and_starts_no_host` in
+  `crates/sluice/src/host_process/client.rs`)
+
+### Requirement: git's hook asks on a socket of its own
+
+The host process SHALL take the transactions of sluice's git hook on a
+second socket, in a folder apart, which SHALL refuse every other request.
+The hook SHALL ask there inside a run and outside it, so a run's write is
+judged as a person's is. Where it reaches no host process, as an older
+sluice's hook in a run does, the write SHALL be refused with the reason,
+never let through.
+
+#### Scenario: A write from inside a run
+
+- **WHEN** a check in the sandbox with `network` unset, and one under the
+  open executor, moves a branch of its own and a protected one
+- **THEN** its own branch moves and the protected one does not
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks`)
+
+#### Scenario: Another request on the hook's socket
+
+- **WHEN** a request that is no transaction of the hook's comes by its
+  socket
+- **THEN** it is refused before anything is made of it
+  (`the_hooks_socket_takes_its_transaction_alone` in
+  `crates/sluice/src/host_process/mod.rs`)
+
+#### Scenario: A host process with no socket for the hook
+
+- **WHEN** the hook finds only the one socket of an older sluice's host
+  process
+- **THEN** outside a run it is judged there
+  (`the_hook_asks_on_its_own_socket_and_an_older_host_on_its_one`), and in
+  a run its write is refused with the reason
+  (`a_command_kept_from_the_socket_says_so_and_starts_no_host`), both in
+  `crates/sluice/src/host_process/client.rs`
+
+### Requirement: A sandboxed run reaches no server's socket that it is not given
+
+A sandboxed run SHALL be refused every unix socket, whatever its `network`
+says, but these: those in a folder it may write, unless `network` is
+`false`; the container engine's, where the policy says `docker = true`;
+and those that the host's settings give as a cache's `socket`. Where
+`network` is unset or `true` it SHALL also reach the name resolver's, the
+system log's, the Nix daemon's and the git hook's.
+
+#### Scenario: Each network
+
+- **WHEN** a sandboxed run's profile is written under each `network`, with
+  the container engine and without it
+- **THEN** the refusal of every socket stands before each rule that opens
+  one, and only those named above are opened
+  (`a_sandboxed_run_is_refused_every_other_socket` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+#### Scenario: A server's socket
+
+- **WHEN** a sandboxed check connects to a server's socket outside its
+  folders, to one that the settings give and to one of its own
+- **THEN** the first is refused and the others answer
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks`)
+
+### Requirement: An open run is kept from the listed sockets alone
+
+An open run SHALL be kept only from the sockets of the list and of
+`[credentials] deny`, since it is confined in nothing else. sluice SHALL
+name no other tool's socket.
+
+#### Scenario: A server's socket and an open run
+
+- **WHEN** a check under the open executor connects to a server's socket,
+  and to one in a folder of `deny`
+- **THEN** the first answers and the second is refused
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks`)
 
 ### Requirement: A place is kept wherever its folder is
 
@@ -230,6 +320,22 @@ to give a check a credential of its own.
   `[[credentials.give]]`, and not the file
   (`a_credential_that_a_run_reached_for_is_named_and_never_shown` in
   `crates/sluice/src/profiles/refusals.rs`)
+
+### Requirement: A refused socket is named with the way to it
+
+Of a server's socket the words SHALL name the socket, or the place of
+`deny` that holds it, and the way to it: a cache's `socket` in the
+computer's settings, or `docker = true` for the container engine; for one
+in `deny`, taking it out there; for sluice's host process none, but to run
+the command outside the run.
+
+#### Scenario: A server's socket is named with the way to it
+
+- **WHEN** macOS refused a failing check a server's socket, one in `deny`,
+  or that of sluice's host process
+- **THEN** its words name it and the way
+  (`a_credential_that_a_run_reached_for_is_named_and_never_shown` and
+  `a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks`)
 
 ### Requirement: Linux holds a run with bubblewrap
 

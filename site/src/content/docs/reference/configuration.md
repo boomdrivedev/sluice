@@ -187,9 +187,9 @@ share as [`[[caches]]`](#caches). The caches an earlier sluice saved in
 | key | values | meaning |
 |---|---|---|
 | `kind` | `"open"` | The tests run as a process group, kept from the [computer's credentials](#what-no-test-may-reach) and from nothing else. |
-| | `"sandbox"` | The tests may write only their checkout, their scratch directory, the host's declared [cache directories](#caches) and where the task runner keeps what it shares for the run. They may reach the host's declared cache sockets whatever `network` says (macOS: Seatbelt; Linux: not built yet). |
+| | `"sandbox"` | The tests may write only their checkout, their scratch directory, the host's declared [cache directories](#caches) and where the task runner keeps what it shares for the run. They may reach the host's declared cache sockets whatever `network` says, and [no other server's socket](#a-servers-socket) (macOS: Seatbelt; Linux: not built yet). |
 | | `"container"` | The tests run in a container from the image the policy names. Planned, for a box that runs no agents ([executors and systems](/guides/executors-and-systems/)); not built. |
-| `network` | `false`, `"localhost"`, `true` | No network; only 127.0.0.1 and ::1, for tests that start a server and talk to it; or any. `"localhost"` refuses a name lookup too, so a test that needs `localhost` by name reaches it and one that looks up any other name is refused. |
+| `network` | `false`, `"localhost"`, `true` | No network; only 127.0.0.1 and ::1, for tests that start a server and talk to it; or any address. A [server's socket](#a-servers-socket) is no address: `true` opens none. `"localhost"` refuses a name lookup too, so a test that needs `localhost` by name reaches it and one that looks up any other name is refused. |
 | `memory` | e.g. `"8G"` | Refused where the executor cannot hold it, never run without it. |
 | `docker` | `true` | The tests may reach the host's container engine. A container may mount any path, so such a run is never counted as confined. The engine is looked for where the tests would reach it: at `DOCKER_HOST`, a unix socket or a TCP address, and at the usual sockets. A TCP address is asked plainly, or over TLS as `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` say, as the engine's own client does, and the sandbox lets the tests reach it whatever `network` says. An `ssh://` address and Docker contexts are not read. A host where no container engine answers runs none of the branch's tests. It leaves them for a host that can run them, and `sluice status` says what they wait for. A test that did not pass, after which the engine no longer answers, has no result, and the combination is tested again. A container sees a folder under [`SLUICE_TMP`](#environment) only where the engine's machine shares `/tmp` (`/private/tmp` on macOS) with the host. An engine whose machine shares only the user's home mounts an empty folder in its place. |
 
@@ -226,7 +226,8 @@ A test is kept from the credentials of the computer it runs on, under any
 executor: it reads not an SSH or GPG key, not a cloud's, a registry's or a
 forge's sign-in, not a browser's cookies, and nothing in the system's
 key store. It reaches no agent that holds keys, `ssh-agent` or
-`gpg-agent`, and gets no variable that names one. No policy opens one.
+`gpg-agent`, and gets no variable that names one. Nor does it reach
+[sluice's own host process](#a-servers-socket). No policy opens one.
 The same holds for all else that sluice runs of a repository's own code:
 what [equips the checkout](#equipping-a-checkout), a command given to
 `sluice exec`, a server kept up in a worktree among them, a
@@ -308,6 +309,41 @@ bubblewrap (`bwrap`), which it finds on its `PATH`: the test finds each
 place empty and sees only its own processes, and no report names what it
 looked for.
 
+##### A server's socket
+
+A server that listens on a unix socket often does what anyone who
+connects asks, as the person who runs it. What a test reaches of these:
+
+| socket | the open executor | the sandbox, `network` unset or `true` | the sandbox, `"localhost"` or `false` |
+|---|---|---|---|
+| sluice's host process | no | no | no |
+| one in the host's [`[credentials] deny`](#credentials) | no | no | no |
+| an agent's that holds keys | no | no | no |
+| one the test makes in a folder it may write | yes | yes | with `"localhost"` |
+| a [`[[caches]]`](#caches) `socket` of the host's | yes | yes | yes |
+| the container engine's | yes | with `docker = true` | with `docker = true` |
+| the name resolver's, the system log's and the Nix daemon's | yes | yes | no |
+| any other | yes | no | no |
+
+So a command that asks sluice's host process, such as `sluice submit`,
+`sluice exec` or `sluice refresh`, fails at once in a run, saying to run it
+outside. `sluice release` there finds nothing to release. git still works:
+sluice's [branch protection](/guides/walkthrough/#4-branch-protection)
+judges each write on a socket of its own, which takes a git transaction and
+nothing else. A test under the open executor or with `network` unset or
+`true` reaches it, so its git writes are judged as yours are. With
+`"localhost"` or `false` a sandboxed test's write to a branch of a
+repository under that protection is refused.
+
+On macOS, sluice says beside a test's fail which socket it was refused, and
+the way to it: `sluice's sandbox refused the run network-outbound
+/private/tmp/db/s (by psql); a check reaches a server's socket that a
+[[caches]] of the computer's settings names as its socket, and the
+container engine's with docker = true in [executor]`. For one that
+`[credentials] deny` keeps, it names the place in `deny`.
+
+##### Where a computer can't keep them
+
 A computer that can't keep its credentials from a run starts none, nor
 anything else of a repository's own code: no setup, no preview and no
 release command. A Linux host needs `bwrap`, which the system's package
@@ -323,16 +359,16 @@ This does not cover:
 - **A container engine.** A container may mount any path of the host, a
   credential's too. A run reaches the host's engine with
   [`docker = true`](#executor-what-the-tests-may-touch), and also without
-  it under the open executor, or in the sandbox where `network` is unset
-  or `true`.
+  it under the open executor.
 - **What a preview hands off.** `[preview] command` is kept from the
   credentials, but what it hands to a container engine or a process
   manager runs outside sluice. On Linux, a process that the command itself
   leaves running ends with it.
 - **A server of yours that runs commands for whoever asks**, such as a
-  terminal multiplexer's or a compile server's. Name the folder of its
-  socket in the host's [`[credentials] deny`](#credentials), where no test
-  needs it.
+  terminal multiplexer's or a compile server's. The sandbox reaches none
+  that the host's settings don't give; an open run reaches each. Name the
+  folder of its socket in the host's [`[credentials] deny`](#credentials),
+  where no test needs it.
 - **What an open run writes.** It can write whatever its user can, the
   files your own programs start from included.
 - **A credential in a folder that a tool's own variable moved**, such as
@@ -1811,7 +1847,7 @@ env = { MOON_CACHE_SHARED_WORKTREE_CACHE = "true", MOON_EXPERIMENT_CAS_OUTPUTS_C
 | key | meaning |
 |---|---|
 | `dir` | The directory the cache keeps, outside every checkout: an absolute path, or one under `~/`. A sandboxed run may write it. |
-| `socket` | The socket of the cache's server, where it has one, written the same way. A sandboxed run may connect to it whatever the policy's `network` says. |
+| `socket` | The socket of the cache's server, where it has one, written the same way. A sandboxed run may connect to it whatever the policy's `network` says, and to [no other server's](#a-servers-socket): name here the socket of any server on the host that sandboxed tests need. |
 | `env` | The variables the cache's clients read, each a string. Every run gets them exactly as written: sluice expands nothing in them, so write the same values into the agents' shells. |
 
 A repository's policy declares no cache. The caches are the host's, and

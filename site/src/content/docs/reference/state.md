@@ -200,9 +200,12 @@ sluice's host process answers commands on a socket in the user's own
 short directory beside the checkouts' scratch, `/tmp/sluice-<uid>/` as
 macOS resolves it, named `host-` and ten hex digits of the SHA-1 of the
 state folder's resolved path, so each state folder has its own process
-and the socket's path stays within the 104 bytes macOS allows. The
-process removes a socket a process before it left, and its own as it
-ends. One process runs for each user: a second one started while the
+and the socket's path stays within the 104 bytes macOS allows. A second
+socket, `git/<the same digits>.sock` in that directory, is the branch
+protection hook's: it takes a git transaction and refuses anything else.
+A run reaches the second and [never the
+first](/reference/configuration/#a-servers-socket). The process removes a
+socket a process before it left, and its own two as it ends. One process runs for each user: a second one started while the
 first holds `host/lock` ends at once. Removing `host/`, or the whole
 state folder, ends the process at its next look.
 

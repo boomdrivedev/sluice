@@ -53,6 +53,12 @@ trust = ["confined", "sandbox"]   # which results satisfy the branch
   managed (the skill's step 6, *The host's file*), with its `dir`, its server's `socket` and
   the `env` its clients read. The sandbox opens each `dir` and `socket`, and
   every run gets the `env`. A repository's policy declares no cache.
+- A sandboxed test reaches no server's unix socket outside the folders it
+  may write, whatever `network` says: a database's, a compile server's. Name
+  the socket as a `[[caches]]` `socket` in the host's file. Under
+  `kind = "open"` it reaches each, but those in `[credentials] deny`.
+- No test reaches sluice's host process, so `sluice submit`, `sluice exec`
+  and the like fail inside a run, under either executor. Run them outside.
 - Tests that call out to the internet need `network = true`; prefer fakes.
 - No test reaches a credential of the host, under either executor: a key,
   a sign-in, the system's key store or an agent. A test that needs one gets
@@ -65,7 +71,7 @@ trust = ["confined", "sandbox"]   # which results satisfy the branch
   needs root belongs to the host's own setup.
 - That does not cover a container engine: a container may mount any path of
   the host. Tests reach the engine with `docker = true`, and without it
-  under `kind = "open"`, or in the sandbox with `network` unset or `true`.
+  under `kind = "open"`.
   Nor does it cover what `[preview] command` hands to an engine or a
   process manager, or what an open run writes: whatever its user can. Say
   so to the person who sets the repository up, before they choose one of

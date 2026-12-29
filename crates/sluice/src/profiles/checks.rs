@@ -674,7 +674,18 @@ enum Role {
     EngineTcp,
     /// The user's own temporary directory.
     UserTmp,
+    /// The socket of sluice's git hook.
+    Hook,
 }
+
+/// The unix sockets of the system that a sandboxed run reaches where its
+/// policy lets it reach the network: the name resolver's, the system log's
+/// and the Nix daemon's, each as macOS resolves it.
+const SYSTEM_SOCKETS: [&str; 3] = [
+    "/private/var/run/mDNSResponder",
+    "/private/var/run/syslog",
+    "/nix/var/nix/daemon-socket/socket",
+];
 
 impl Role {
     fn token(&self) -> String {
@@ -687,6 +698,7 @@ impl Role {
             Role::EngineSocket => "<engine-socket>".into(),
             Role::EngineTcp => "<engine-tcp>".into(),
             Role::UserTmp => "<user-tmp>".into(),
+            Role::Hook => "<hook-socket>".into(),
         }
     }
 }
@@ -761,7 +773,9 @@ impl Reach {
 /// devices, a new pseudo-terminal's included; the network as
 /// `reach.network` says: `Denied`, none, local sockets included;
 /// `Localhost`, listening and connecting on localhost only, by address or
-/// by name, and no other connection (name lookups included); and, whatever
+/// by name, and no other connection (name lookups included); any other,
+/// every address, and of the unix sockets [`SYSTEM_SOCKETS`], the socket of
+/// sluice's git hook and the run's own alone; and, whatever
 /// the network, each of its sockets and the container engine's TCP
 /// addresses, by host and port.
 ///
@@ -827,7 +841,21 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
                  (allow network-outbound (remote ip \"localhost:*\"))\n",
             );
         }
-        Some(Network::Allowed) | None => {}
+        // A server on a unix socket takes orders as the person, so a run that
+        // may reach any address reaches none but these, and its own below.
+        Some(Network::Allowed) | None => {
+            p.push_str(&deny("network-outbound (remote unix-socket)"));
+            let hook = reach.credentials.hook().map(given_and_resolved);
+            for socket in SYSTEM_SOCKETS
+                .iter()
+                .map(|s| s.to_string())
+                .chain(hook.iter().flatten().map(|s| path(&Role::Hook, s)))
+            {
+                p.push_str(&format!(
+                    "(allow network-outbound (remote unix-socket (path-literal \"{socket}\")))\n"
+                ));
+            }
+        }
     }
     // A local socket of the run's own, its browser's included, unless the
     // run may have no connection at all.
@@ -5104,6 +5132,92 @@ mod tests {
         })
     }
 
+    /// A run that may reach the network is refused every unix socket but the
+    /// system's three, the git hook's, its own and the ones that the
+    /// computer's settings give; one held from the network is refused all
+    /// but the last two, or but the last, by the refusal of its whole
+    /// network. The engine's is opened only where the policy asks for it. The
+    /// refusal comes before each rule that opens one, since the last that
+    /// matches decides.
+    #[test]
+    fn a_sandboxed_run_is_refused_every_other_socket() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "sockets");
+            let place = host.place("a");
+            let engine = host.dir("engine").join("docker.sock");
+            let caches = host.caches(1);
+            let cache = caches[0].socket.clone().expect("a cache with a socket");
+            let kept = Kept::here(
+                &crate::instance::Instance::from_file(None, 4).unwrap(),
+                Path::new("/repo/.git"),
+            );
+            let hook = kept.hook().expect("the hook's socket").to_path_buf();
+            let opens = |text: &str, socket: &Path| {
+                let rule = format!(
+                    "(allow network-outbound (remote unix-socket (path-literal \"{}\")))",
+                    socket.display()
+                );
+                text.lines().position(|l| l == rule)
+            };
+            for network in [
+                None,
+                Some(Network::Allowed),
+                Some(Network::Localhost),
+                Some(Network::Denied),
+            ] {
+                for docker in [false, true] {
+                    let text = Reach {
+                        credentials: kept.clone(),
+                        ..sandbox_reach(
+                            &place,
+                            &sandbox(network, docker),
+                            &[],
+                            &caches,
+                            None,
+                            &[],
+                            vec![Endpoint::Unix(engine.clone())],
+                            None,
+                        )
+                    }
+                    .profile()
+                    .text;
+                    let reaches = !held(network);
+                    let refuses = match reaches {
+                        true => "(deny network-outbound (remote unix-socket))",
+                        false => "(deny network*)",
+                    };
+                    let refused = text
+                        .lines()
+                        .position(|l| l == refuses)
+                        .unwrap_or_else(|| panic!("{network:?}: {text}"));
+                    let after = |socket: &Path| opens(&text, socket).map(|at| at > refused);
+                    for socket in SYSTEM_SOCKETS.iter().map(Path::new).chain([hook.as_path()]) {
+                        assert_eq!(
+                            after(socket),
+                            reaches.then_some(true),
+                            "{network:?}: {text}"
+                        );
+                    }
+                    assert_eq!(after(&cache), Some(true), "{network:?}: {text}");
+                    assert_eq!(
+                        after(&engine),
+                        docker.then_some(true),
+                        "{network:?}: {text}"
+                    );
+                    let own = format!(
+                        "(allow network-outbound (remote unix-socket (subpath \"{}\")))",
+                        resolved(&place.tmp).display()
+                    );
+                    assert_eq!(
+                        text.lines().any(|l| l == own),
+                        network != Some(Network::Denied),
+                        "{network:?}: {text}"
+                    );
+                }
+            }
+        })
+    }
+
     /// Under each network, every refusal rule of a run's profile carries
     /// the run's mark but the one for `/dev/dtracehelper`, which reports
     /// nothing; two marks give one grant.
@@ -5134,11 +5248,7 @@ mod tests {
                 };
                 let text = reach.profile().text;
                 let denies: Vec<&str> = text.lines().filter(|l| l.starts_with("(deny")).collect();
-                let want = match network {
-                    Some(Network::Denied | Network::Localhost) => 3,
-                    _ => 2,
-                };
-                assert_eq!(denies.len(), want, "{network:?}: {text}");
+                assert_eq!(denies.len(), 3, "{network:?}: {text}");
                 for d in denies {
                     if d.contains("/dev/dtracehelper") {
                         assert_eq!(

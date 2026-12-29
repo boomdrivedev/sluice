@@ -15,7 +15,12 @@
 //! state that it keeps and writes each refusal; the hook reads no file of
 //! the repository, no record and none of the host's settings, starts a
 //! `sluice host` where none answers, and refuses the write where none
-//! answers within ten seconds. A git command of `sluice host`'s own carries
+//! answers within ten seconds. It asks on a socket of its own, which takes
+//! its transaction and nothing else, since a run of sluice's reaches no other
+//! (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`): so a
+//! check's git is judged as a person's is. The hook of an older sluice asks on
+//! the other socket, which answers it outside a run; inside one it reaches
+//! nothing, says so and refuses the write. A git command of `sluice host`'s own carries
 //! its name, and the hook lets its transaction go with no ask, so a fetch
 //! of `sluice host` whose packing runs the hook waits on nothing
 //! (`the-git-hook-asks-sluice-host`).
@@ -466,7 +471,7 @@ pub fn ask(lines: String) -> i32 {
     let request = transaction(folder, std::env::var_os("GIT_DIR"), caller(), lines);
     let said = asked_within(
         request,
-        |request| crate::host_process::client::Client::host().and_then(|c| c.output(&request)),
+        |request| crate::host_process::client::Client::host().and_then(|c| c.judged(&request)),
         ASK_FOR,
     );
     print!("{}", said.stdout);

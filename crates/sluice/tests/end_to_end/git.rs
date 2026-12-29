@@ -1239,14 +1239,14 @@ fn a_chained_hook_gets_each_transaction_whole() {
     });
 }
 
-fn sluice_bin() -> &'static Path {
+pub(crate) fn sluice_bin() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_sluice"))
 }
 
 /// A repository in the kit's folder `name` whose policy protects
 /// `bolt/*`, with `bolt/x` and a work branch `unit/a` one commit ahead of
 /// it.
-fn guarded(kit: &Kit, name: &str) -> Repo {
+pub(crate) fn guarded(kit: &Kit, name: &str) -> Repo {
     let repo = Repo::new(kit, name);
     repo.write(
         ".config/sluice.toml",
@@ -1262,7 +1262,7 @@ fn guarded(kit: &Kit, name: &str) -> Repo {
 
 /// `program`, a sluice, in `repo` with `args`, its settings the test's
 /// own and its state the test's folder `.git/<state>`.
-fn sluice_command(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Command {
+pub(crate) fn sluice_command(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Command {
     let mut c = Command::new(program);
     support::isolated(&mut c, repo.kit())
         .current_dir(repo.dir())
@@ -1273,7 +1273,7 @@ fn sluice_command(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Co
 }
 
 /// [`sluice_command`] run to its end through the kit's children.
-fn sluice_in(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Output {
+pub(crate) fn sluice_in(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Output {
     let c = sluice_command(repo, program, state, args);
     repo.programs().output("sluice", c).unwrap()
 }

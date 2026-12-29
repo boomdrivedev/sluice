@@ -745,6 +745,224 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
     });
 }
 
+/// A check, in the sandbox and under the open executor alike, reaches no
+/// socket on which sluice's host process takes commands, by a program of its
+/// own or by sluice's, which says so at once. git's hook asks on the socket
+/// of its own, so a write the check makes is judged there: one to a branch of
+/// its own passes and one to a protected branch is refused. A folder of
+/// `[credentials] deny` keeps its socket from both. In the sandbox a server's
+/// socket is refused, but for the one that the computer's settings give and
+/// the check's own, whatever address the policy lets it reach; under
+/// `"localhost"` and no network the hook's is refused too, and the write with
+/// it. Each refusal names the socket, and the way to it where there is one.
+/// Every server is the test's own
+/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+#[cfg(feature = "tools")]
+#[test]
+fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
+    support::in_kit(|kit| {
+        use crate::git::{guarded, sluice_bin, sluice_command, sluice_in};
+        use crate::support::run_to_its_end;
+        use sluice::instance::{Credentials, HostCache, Instance};
+        use sluice_seams::{Limits, Network, Outcome, Refusals, Tests as _};
+        let mac = cfg!(target_os = "macos");
+        let repo = guarded(&kit, "e2e-sockets");
+        let like = sluice_command(&repo, sluice_bin(), "no-state", &[]);
+        let _host = support::daemon_like(&kit, &like);
+        let out = sluice_in(&repo, sluice_bin(), "no-state", &["protect"]);
+        assert!(out.status.success(), "{out:?}");
+        let env = support::env_of(&like);
+        let of = |name: &str| {
+            let (_, value) = env.iter().find(|(k, _)| k == name).expect("set");
+            value.to_string_lossy().into_owned()
+        };
+        // A run keeps none of these, so its sluice is told where the test's
+        // own host process is.
+        let mut told = String::new();
+        for name in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "SLUICE_USER_SCRATCH"] {
+            told.push_str(&format!("export {name}='{}'; ", of(name)));
+            std::env::set_var(name, of(name));
+        }
+        std::env::set_var("HOME", support::folder(&kit, "e2e-sockets-home"));
+        sluice::credentials::prepare().unwrap();
+        let client = sluice::host_process::client::Client::new(sluice_bin(), env.clone()).unwrap();
+        let commands = client.paths().socket.display().to_string();
+        let hook = client.paths().hook.display().to_string();
+
+        let folder = |name: &str| std::fs::canonicalize(support::folder(&kit, name)).unwrap();
+        let (given, denied, other) = (folder("sg"), folder("sd"), folder("so"));
+        let served = |folder: &Path| {
+            let at = folder.join("s");
+            let server = std::os::unix::net::UnixListener::bind(&at).unwrap();
+            (server, at.display().to_string())
+        };
+        let (_g, given_at) = served(&given);
+        let (_d, denied_at) = served(&denied);
+        let (_o, other_at) = served(&other);
+        let denied = denied.display().to_string();
+        let common = repo.dir().join(".git");
+        let checks = sluice::profiles::checks::Checks::new(
+            &common,
+            support::kit_sluice(&kit),
+            Instance {
+                caches: vec![HostCache {
+                    dir: folder("sc"),
+                    socket: Some(PathBuf::from(&given_at)),
+                    env: BTreeMap::new(),
+                }],
+                credentials: Credentials {
+                    deny: vec![PathBuf::from(&denied)],
+                    give: Vec::new(),
+                },
+                ..instance()
+            },
+            support::programs(&kit),
+        )
+        .with_running(common.join("host-running"));
+        let short = folder("sr");
+        let ran = |name: &str, kind: &str, network: Option<Network>, cmd: &str| {
+            let mut req = run_request(&repo, name, command_tests(cmd, None));
+            req.place.tmp = short.join(name);
+            std::fs::create_dir_all(&req.place.tmp).unwrap();
+            req.limits = Limits {
+                executor: Some(kind.into()),
+                network,
+                ..Limits::default()
+            };
+            let (run, report) = run_to_its_end(&checks, &req);
+            (run, report.tasks[0].outcome)
+        };
+
+        // Passes where the connection is made, and fails where it is not;
+        // Linux covers a socket it keeps with a file that is none.
+        let reaches = |at: &str| match mac {
+            true => format!(
+                "/usr/bin/perl -MIO::Socket::UNIX -e \
+                 'IO::Socket::UNIX->new(Peer => $ARGV[0]) or die \"$ARGV[0]: $!\\n\"' '{at}'"
+            ),
+            false => format!("[ -S '{at}' ]"),
+        };
+        let kept = |at: &str| format!("! {}", reaches(at));
+        let drains = format!(
+            "{told}if said=$('{}' drain 2>&1); then exit 1; fi; echo \"$said\"; \
+             case \"$said\" in *'run the command outside the run'*) exit 0;; esac; exit 1",
+            sluice_bin().display()
+        );
+        let writes = |branch: &str| format!("{told}git branch -f '{branch}' unit/a");
+        let refused = format!(
+            "{told}if said=$(git branch -f bolt/x unit/a 2>&1); then exit 1; fi; \
+             echo \"$said\"; \
+             case \"$said\" in *'bolt/x is protected by sluice'*) exit 0;; esac; exit 1"
+        );
+        let own = "/usr/bin/perl -MIO::Socket::UNIX -e \
+            'my $s = IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 1) or die \"bind: $!\\n\"; \
+             IO::Socket::UNIX->new(Peer => $ARGV[0]) or die \"connect: $!\\n\"' \"$SLUICE_TMP/o\"";
+        let tip = repo.rev("bolt/x");
+        let head = repo.rev("unit/a");
+        let passes = |name: &str, kind: &str, network: Option<Network>, cmd: &str| {
+            let (_, outcome) = ran(name, kind, network, cmd);
+            assert_eq!(outcome, Outcome::Pass, "{kind}, {network:?}: {cmd}");
+        };
+
+        // Outside a run each server answers.
+        for at in [&commands, &hook, &given_at, &denied_at, &other_at] {
+            std::os::unix::net::UnixStream::connect(at).unwrap();
+        }
+        let kinds: &[&str] = match mac {
+            true => &["open", "sandbox"],
+            false => &["open"],
+        };
+        for kind in kinds {
+            let branch = format!("made/{kind}");
+            for (n, cmd) in [
+                kept(&commands),
+                drains.clone(),
+                reaches(&hook),
+                writes(&branch),
+                refused.clone(),
+                kept(&denied_at),
+                reaches(&given_at),
+                match *kind {
+                    "open" => reaches(&other_at),
+                    _ => kept(&other_at),
+                },
+            ]
+            .iter()
+            .enumerate()
+            {
+                passes(&format!("{kind}{n}"), kind, None, cmd);
+            }
+            assert_eq!(repo.rev(&branch), head);
+            assert_eq!(repo.rev("bolt/x"), tip, "a check moved a protected branch");
+        }
+        // Linux has no sandbox, and reports no refusal.
+        if !mac {
+            return;
+        }
+        passes("own", "sandbox", None, own);
+        for (n, network) in [Network::Allowed, Network::Localhost, Network::Denied]
+            .into_iter()
+            .enumerate()
+        {
+            let hooks = match network {
+                Network::Allowed => reaches(&hook),
+                _ => kept(&hook),
+            };
+            for (m, cmd) in [
+                kept(&commands),
+                kept(&denied_at),
+                kept(&other_at),
+                reaches(&given_at),
+                hooks,
+            ]
+            .iter()
+            .enumerate()
+            {
+                passes(&format!("n{n}{m}"), "sandbox", Some(network), cmd);
+            }
+        }
+        let (_, outcome) = ran("w", "sandbox", Some(Network::Localhost), &writes("made/no"));
+        assert_eq!(outcome, Outcome::Fail);
+        let made = repo.git_raw(&["rev-parse", "--verify", "-q", "made/no"]);
+        assert!(!made.status.success(), "a write that no one judged");
+
+        for (n, (kind, at, named, way)) in [
+            (
+                "open",
+                &commands,
+                &commands,
+                "run that command outside the run",
+            ),
+            (
+                "sandbox",
+                &commands,
+                &commands,
+                "run that command outside the run",
+            ),
+            ("open", &denied_at, &denied, "[credentials] deny"),
+            (
+                "sandbox",
+                &other_at,
+                &other_at,
+                "a [[caches]] of the computer's settings",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (run, outcome) = ran(&format!("t{n}"), kind, None, &reaches(at));
+            assert_eq!(outcome, Outcome::Fail);
+            match checks.refused(&run).unwrap() {
+                Refusals::Refused(words) => {
+                    assert!(words.contains(named.as_str()), "{words}");
+                    assert!(words.contains(way), "{words}");
+                }
+                unread => panic!("{kind}: no refusal was read: {unread:?}"),
+            }
+        }
+    });
+}
+
 /// A check, in the sandbox and under the open executor alike, signals no
 /// process outside its run, alone or by its group, and still ends its own: a
 /// child, and a server in a session of its own. sluice, from outside, ends a

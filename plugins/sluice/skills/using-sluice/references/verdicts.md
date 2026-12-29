@@ -254,6 +254,18 @@ the run asked for another user's rights (by bash): a check runs without administ
 
 Have it work without root. What needs root belongs to the host's own setup.
 
+A test that connected to a server's socket is told which, and the way to it:
+
+```
+sluice's sandbox refused the run network-outbound /private/tmp/db/s (by psql); a check reaches a server's socket that a [[caches]] of the computer's settings names as its `socket`, and the container engine's with `docker = true` in [executor]
+the run asked for a socket in ~/.config/tool (by tool), which the computer's settings keep from every check: only the person who keeps them opens it, by taking it out of [credentials] deny
+the run asked sluice's host process at /private/tmp/sluice-501/host-0123456789.sock (by sluice): no check reaches it and no setting gives it, so run that command outside the run
+```
+
+Have the test start a server of its own in `SLUICE_TMP`, or ask the person
+who keeps the host for the setting. Run sluice's own commands outside the
+run: git works inside one.
+
 The cure is the test: have it make a key of its own, or work without one.
 Never move a credential to where the test can read it. If the test truly
 needs one that reads, ask the person who keeps the host for a

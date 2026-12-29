@@ -236,7 +236,7 @@ command that started the host process (135).
 
 ### Requirement: A newer sluice's command has an older host process hand over
 
-A newer sluice's command SHALL have an older host process hand over. The older process SHALL finish each task's round. It SHALL then start the newer sluice in its place, with the same pid and its workers. It SHALL hand it the host's lock, the start lock and the socket. No other process SHALL get the lock between the two. Where the older process ends instead, the command SHALL start its own (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
+A newer sluice's command SHALL have an older host process hand over. The older process SHALL finish each task's round. It SHALL then start the newer sluice in its place, with the same pid and its workers. It SHALL hand it the host's lock, the start lock and its two sockets. No other process SHALL get the lock between the two. Where the older process ends instead, the command SHALL start its own (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
 
 #### Scenario: The host's sluice is upgraded
 
