@@ -178,8 +178,9 @@ host process that starts later knows it too.
 
 - **WHEN** the toolchain gives a run `SHELL_PASSWORD`, no setting and no
   variable of sluice's holds its value, and a check prints it
-- **THEN** the output is kept and handed over with `[redacted]` in its
-  place, after a restart of `sluice host` too
+- **THEN** the output is kept with `[redacted: SHELL_PASSWORD]` in its
+  place and handed over with `[redacted]` there, after a restart of
+  `sluice host` too
   (`no_secret_that_only_the_toolchain_gives_is_read` in
   `crates/sluice/src/profiles/checks.rs`)
 

@@ -15,7 +15,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
+use std::ops::Range;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use anyhow::{Context as _, Result};
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
@@ -299,19 +301,65 @@ pub fn plain(text: &str) -> String {
     out
 }
 
+/// A secret's place in an output that is kept, which names its variable.
+static NAMED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[redacted: [^\]\s]+\]").expect("a named secret's place"));
+
+/// A part of a text that is being cleaned.
+enum Part {
+    /// As it was printed.
+    Printed(String),
+    /// What stands in a secret's place.
+    Mark(String),
+}
+
+impl Part {
+    fn holds(&self, secret: &str) -> bool {
+        matches!(self, Part::Printed(text) if text.contains(secret))
+    }
+
+    fn text(self) -> String {
+        match self {
+            Part::Printed(text) | Part::Mark(text) => text,
+        }
+    }
+}
+
+/// `parts`, each range that `found` gives of a printed one, in order, with
+/// what it gives in its place.
+fn split(parts: Vec<Part>, found: impl Fn(&str) -> Vec<(Range<usize>, String)>) -> Vec<Part> {
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        let Part::Printed(text) = part else {
+            out.push(part);
+            continue;
+        };
+        let mut from = 0;
+        for (range, mark) in found(&text) {
+            out.push(Part::Printed(text[from..range.start].into()));
+            out.push(Part::Mark(mark));
+            from = range.end;
+        }
+        out.push(Part::Printed(text[from..].into()));
+    }
+    out
+}
+
+/// What cleans a text of secrets.
 #[derive(Default)]
 pub struct Scrub {
     /// Each form of each secret's value that is replaced wherever it
-    /// stands, the longest first.
-    secrets: Vec<String>,
-    /// A value too short for that, where it is assigned to its name.
-    assigned: Vec<Regex>,
+    /// stands, the longest first, with the name of its variable.
+    secrets: Vec<(String, String)>,
+    /// A value too short for that, where it is assigned to its name, which
+    /// is beside it.
+    assigned: Vec<(Regex, String)>,
     /// The names of the settings that give every run such a value.
     left: BTreeSet<String>,
     /// The names of a toolchain's variables that hold such a value.
     left_by_toolchain: BTreeSet<String>,
-    /// What reads as a secret by its shape; none where only variables' values
-    /// are replaced.
+    /// What reads as a secret by its shape; none for an output that is kept
+    /// on this computer, in which each secret's place names its variable.
     shapes: Option<Regex>,
 }
 
@@ -356,17 +404,27 @@ impl Scrub {
         Ok(here.and_toolchain(gave.ok_or(TOOLCHAIN_UNKNOWN)?))
     }
 
-    /// Scrubbing the values alone that a run's toolchain `gave` it.
-    pub fn toolchain(gave: Variables) -> Scrub {
-        Scrub::default().and_toolchain(gave)
+    /// Scrubbing an output that is kept on this computer: each value that
+    /// sluice knows, of this process's environment, of `given`, what the
+    /// host's settings give every run, and of what the run's toolchain
+    /// `gave` it, its variable named in its place. What only looks like a
+    /// secret stays, for the person who reads why a check failed.
+    pub fn kept(given: impl Iterator<Item = (String, String)>, gave: Variables) -> Scrub {
+        let mut scrub = Scrub::default();
+        for (name, value) in environment() {
+            scrub.add(&name, &value, false);
+        }
+        // Each reader says the short ones of these itself.
+        for (name, value) in given {
+            scrub.add(&name, &value, true);
+        }
+        scrub.and_toolchain(gave)
     }
 
     /// As [`Scrub::here`], for a caller that holds what the host's settings
     /// give every run, `given`.
     pub fn giving(given: impl Iterator<Item = (String, String)>) -> Scrub {
-        let env = std::env::vars_os()
-            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
-        Scrub::with(env, given)
+        Scrub::with(environment(), given)
     }
 
     /// Scrubbing the secrets of `env` and of `given`, what the host's
@@ -409,7 +467,8 @@ impl Scrub {
         let mut short = false;
         for secret in held(name, value) {
             if secret.len() >= LEAST {
-                self.secrets.extend(forms(&secret));
+                let forms = forms(&secret).into_iter();
+                self.secrets.extend(forms.map(|f| (f, name.to_string())));
                 continue;
             }
             // A switch is no secret, whatever its name.
@@ -421,7 +480,8 @@ impl Scrub {
                 regex::escape(name),
                 regex::escape(value.trim())
             );
-            self.assigned.extend(Regex::new(&at));
+            let at = Regex::new(&at).ok();
+            self.assigned.extend(at.map(|at| (at, name.to_string())));
             short = true;
         }
         short
@@ -430,8 +490,8 @@ impl Scrub {
     /// The longest secret first, so none is left half replaced.
     fn ordered(mut self) -> Scrub {
         self.secrets
-            .sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-        self.secrets.dedup();
+            .sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.cmp(b)));
+        self.secrets.dedup_by(|a, b| a.0 == b.0);
         self
     }
 
@@ -456,34 +516,62 @@ impl Scrub {
     }
 
     fn replaced(&self, text: &str) -> String {
-        let mut text = self.headless(text);
-        for s in &self.secrets {
-            if text.contains(s.as_str()) {
-                text = text.replace(s.as_str(), REDACTED);
+        // What leaves names no variable that a kept output names.
+        let text = match &self.shapes {
+            Some(_) => NAMED.replace_all(text, REDACTED),
+            None => text.into(),
+        };
+        // What stands in a secret's place is looked through for no other: a
+        // variable's name can be another's value.
+        let mut parts = self.headless(&text);
+        for (secret, name) in &self.secrets {
+            if parts.iter().any(|p| p.holds(secret)) {
+                parts = split(parts, |text| {
+                    text.match_indices(secret.as_str())
+                        .map(|(i, s)| (i..i + s.len(), self.mark(name)))
+                        .collect()
+                });
             }
         }
-        for at in &self.assigned {
-            text = at
-                .replace_all(&text, format!("${{1}}{REDACTED}"))
-                .into_owned();
+        for (at, name) in &self.assigned {
+            parts = split(parts, |text| {
+                at.captures_iter(text)
+                    .map(|c| {
+                        (
+                            c.get(1).map_or(0, |n| n.end())..c.get_match().end(),
+                            self.mark(name),
+                        )
+                    })
+                    .collect()
+            });
         }
+        let text: String = parts.into_iter().map(Part::text).collect();
         match &self.shapes {
             Some(shapes) => shapes.replace_all(&text, REDACTED).into_owned(),
             None => text,
         }
     }
 
-    /// `text` without the end of a secret that it begins with: a kept
+    /// What stands in the place of a secret of the variable `name`.
+    fn mark(&self, name: &str) -> String {
+        match self.shapes {
+            Some(_) => REDACTED.into(),
+            None => format!("[redacted: {name}]"),
+        }
+    }
+
+    /// `text`, the end of a secret that it begins with replaced: a kept
     /// output is cut at its start, which can be inside one.
-    fn headless(&self, text: &str) -> String {
-        let cut = self.secrets.iter().find_map(|s| {
+    fn headless(&self, text: &str) -> Vec<Part> {
+        let cut = self.secrets.iter().find_map(|(s, name)| {
             (1..=s.len().saturating_sub(LEAST))
                 .filter_map(|i| s.get(i..))
                 .find_map(|rest| text.strip_prefix(rest))
+                .map(|rest| (rest, name))
         });
         match cut {
-            Some(rest) => format!("{REDACTED}{rest}"),
-            None => text.to_string(),
+            Some((rest, name)) => vec![Part::Mark(self.mark(name)), Part::Printed(rest.into())],
+            None => vec![Part::Printed(text.into())],
         }
     }
 
@@ -504,7 +592,7 @@ impl Scrub {
         let end = text.rfind('\n').map_or(0, |i| i + 1);
         let text = &text[..end];
         let mut whole = end;
-        for secret in &self.secrets {
+        for (secret, _) in &self.secrets {
             for (i, _) in secret.match_indices('\n') {
                 if text.ends_with(&secret[..=i]) {
                     whole = whole.min(end - (i + 1));
@@ -543,6 +631,11 @@ impl Scrub {
         .collect();
         (!said.is_empty()).then(|| said.join("\n"))
     }
+}
+
+/// This process's environment, what of it is text.
+fn environment() -> impl Iterator<Item = (String, String)> {
+    std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
 }
 
 /// The variables that the host's settings give every run, each
@@ -743,6 +836,44 @@ mod tests {
         );
     }
 
+    /// An output that is kept names the variable in the place of each secret
+    /// that sluice knows, and keeps what only looks like one; a copy of it
+    /// that leaves the computer names none and holds neither.
+    #[test]
+    fn a_kept_output_names_the_variable_and_a_copy_that_leaves_does_not() {
+        let vars = |vars: &[(&str, &str)]| -> Variables {
+            let vars = vars.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+            vars.collect()
+        };
+        let given = vars(&[("CACHE_PASSWORD", "made-by-the-host")]);
+        // One's value is the name of another.
+        let gave = vars(&[
+            ("NPM_TOKEN", "made-by-the-shell"),
+            ("SHELL_SECRET", "NPM_TOKEN"),
+            ("SHELL_KEY", "ab"),
+        ]);
+        let kept = Scrub::kept(given.into_iter(), gave);
+        // Made here, so that no file holds a word of a token's form.
+        let shaped = format!("{}_{}", "ghp", "a1B2".repeat(9));
+        let printed = format!(
+            "made-by-the-host https://ci:made-by-the-shell@files.example SHELL_KEY=ab {shaped}"
+        );
+        let text = kept.scrub(&printed);
+        assert_eq!(
+            text,
+            format!(
+                "[redacted: CACHE_PASSWORD] https://ci:[redacted: NPM_TOKEN]@files.example \
+                 SHELL_KEY=[redacted: SHELL_KEY] {shaped}"
+            )
+        );
+        let left = kept.left().unwrap();
+        assert!(left.contains("The toolchain gives SHELL_KEY a"), "{left}");
+        assert_eq!(
+            giving(&[]).scrub(&text),
+            "[redacted] https://ci:[redacted]@files.example SHELL_KEY=[redacted] [redacted]"
+        );
+    }
+
     /// A secret of several lines goes whole, by its lines and escaped in
     /// JSON, and a long one in base64 whose lines end.
     #[test]
@@ -800,7 +931,7 @@ mod tests {
     #[test]
     fn a_toolchains_secret_is_taken_out_of_a_longer_word() {
         let gave = vec![("SHELL_TOKEN".to_string(), "made+up/by-test".to_string())];
-        let s = Scrub::toolchain(gave);
+        let s = Scrub::shapes().and_toolchain(gave);
         for (text, cleaned) in [
             (
                 "GET https://ci:made+up/by-test@files.example/a.tgz: 403",

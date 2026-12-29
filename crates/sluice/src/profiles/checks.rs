@@ -2554,10 +2554,14 @@ pub fn hostname() -> String {
 
 impl Checks {
     /// What `run` printed, and each of `tasks` of its own, each as `text_of`
-    /// reads it, cleaned of the secrets that its toolchain gave it: only the
-    /// run's folder knows them, and it goes with the run's place. A secret too
-    /// short to take out is named in the last line. Where they are not known,
-    /// the last line is [`UNCLEANED`], by which each reader holds it back.
+    /// reads it, cleaned as an output that is kept here ([`Scrub::kept`]): of
+    /// the secrets of sluice's environment, of the host's caches and of what
+    /// its toolchain gave it, which only the run's folder knows, and it goes
+    /// with the run's place. A toolchain's secret too short to take out is
+    /// named in the last line. Where what the toolchain gave is not known, the
+    /// last line is [`UNCLEANED`], by which each reader holds it back.
+    ///
+    /// [`Scrub::kept`]: crate::scrub::Scrub::kept
     fn logs_by(
         &self,
         run: &RunHandle,
@@ -2573,21 +2577,15 @@ impl Checks {
             .with_context(|| format!("reading run {}", run.0))?;
         let dir = self.runs.dir(&run.0);
         let out = std::fs::read(dir.join("out.log")).unwrap_or_default();
-        let gave = toolchain_gave(&dir).map(|gave| {
-            let any = !gave.is_empty();
-            any.then(|| crate::scrub::Scrub::toolchain(gave))
-        });
+        let given = self.instance.caches.iter().flat_map(|c| c.env.clone());
+        let gave = toolchain_gave(&dir);
+        let unknown = gave.is_none().then(|| UNCLEANED.to_string());
+        let scrub = crate::scrub::Scrub::kept(given, gave.unwrap_or_default());
+        let line = unknown.or_else(|| scrub.left());
         let text_of = |all: &[u8]| {
-            let (text, line) = match &gave {
-                Some(None) => return text_of(all),
-                // Whole before it is cut, since a cut can leave a part of one.
-                Some(Some(scrub)) => {
-                    let cleaned = scrub.scrub(&String::from_utf8_lossy(all));
-                    (text_of(cleaned.as_bytes()), scrub.left())
-                }
-                None => (text_of(all), Some(UNCLEANED.to_string())),
-            };
-            match line {
+            // Whole before it is cut, since a cut can leave a part of one.
+            let text = text_of(scrub.scrub(&String::from_utf8_lossy(all)).as_bytes());
+            match &line {
                 Some(line) if !text.is_empty() => format!("{}\n{line}\n", text.trim_end()),
                 _ => text,
             }
@@ -5126,9 +5124,17 @@ mod tests {
             std::fs::write(dir.join("out.log"), printed).unwrap();
             let later = faked(&host, Vec::new(), crate::runs::fake::Host::new());
             for checks in [&checks, &later] {
-                for logs in [checks.logs(&run, &[]), checks.whole_logs(&run, &[])] {
+                for (logs, clean) in [
+                    (
+                        checks.logs(&run, &[]),
+                        "login [redacted: SHELL_PASSWORD] with SHELL_KEY=[redacted: SHELL_KEY]\n",
+                    ),
+                    (
+                        checks.whole_logs(&run, &[]),
+                        "login [redacted] with SHELL_KEY=[redacted]\n",
+                    ),
+                ] {
                     let text = logs.unwrap().run.unwrap();
-                    let clean = "login [redacted] with SHELL_KEY=[redacted]\n";
                     assert!(text.starts_with(clean), "{text}");
                     assert!(text.contains("The toolchain gives SHELL_KEY a"), "{text}");
                 }
@@ -5198,6 +5204,51 @@ mod tests {
             let clean = "GET https://ci:[redacted]@files.example/a: 403";
             assert!(report.contains(clean), "{report}");
             assert!(!report.contains("made-up-by-this-test"), "{report}");
+        })
+    }
+
+    /// The kept output of a failed check holds no value that sluice knows,
+    /// of the host's caches or of the run's toolchain, and names the variable
+    /// in its place; a token's shape stays in it. The digest that the record
+    /// names is of the bytes that are kept.
+    #[test]
+    fn a_kept_output_is_cleaned_and_its_digest_is_of_what_is_kept() {
+        crate::in_kit(|kit, _| {
+            use sha2::Digest as _;
+            use sluice_core::machine::Files as _;
+            let host = Host::new(kit.state(), "kept-output-clean");
+            let cache = HostCache {
+                dir: "/caches/a".into(),
+                socket: None,
+                env: [("CACHE_PASSWORD".to_string(), "made-by-the-host".into())].into(),
+            };
+            let checks = faked(&host, vec![cache], crate::runs::fake::Host::new());
+            // Made here, so that no file holds a word of a token's form.
+            let shaped = format!("{}_{}", "ghp", "a1B2".repeat(9));
+            let printed = format!("made-by-the-host made-by-the-shell {shaped}\n");
+            let place = host.dir("place");
+            let run = left_run(&checks, "p1", "command", &place, &[("out.log", &printed)]);
+            let gave = vec![("NPM_TOKEN".to_string(), "made-by-the-shell".to_string())];
+            keep_toolchain(&checks.runs().dir("p1"), &gave).unwrap();
+
+            let printed = sluice_seams::Printed {
+                run: checks.logs(&run, &[]).unwrap().run,
+                ..Default::default()
+            };
+            let digest = sluice_core::machine::output_digest(&printed);
+            let files = sluice_store::files::HostFiles::new(host.dir("files"));
+            files.keep_output(&digest, &printed).unwrap();
+            let at = files.output(&digest, None).unwrap().run.unwrap();
+            let clean = format!("[redacted: CACHE_PASSWORD] [redacted: NPM_TOKEN] {shaped}\n");
+            assert_eq!(std::fs::read_to_string(at).unwrap(), clean);
+            let document = files.read(&digest).unwrap();
+            let of_kept: String = sha2::Sha256::digest(&document)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            assert_eq!(digest, of_kept);
+            let document: sluice_seams::Printed = serde_json::from_slice(&document).unwrap();
+            assert_eq!(document.run, Some(clean));
         })
     }
 
