@@ -268,11 +268,29 @@ pub fn signed_runs(envelope: Envelope) -> Vec<SignedRun> {
     of_each.collect()
 }
 
-/// The signed results that `bundle` holds, a forge's signature by `signer`
-/// of a run, as the event of the results records them. Refused where what
-/// proves the signature is larger than an event holds.
+/// The signed results that `bundle` holds, a pool's signature by `signer`
+/// of a run, as the event of the results records them: a forge's bundle, or
+/// the [`stored`] form that a pool's own key signed, whose one signature names
+/// `signer`. Refused where what proves the signature is larger than an event
+/// holds.
 pub fn bundled_run(signer: &str, bundle: &[u8]) -> Result<SignedRun> {
-    let run = signed_runs(keyless::envelope_of(signer, bundle)?).pop();
+    let envelope = match serde_json::from_slice::<Envelope>(bundle) {
+        Ok(envelope) => {
+            let [by] = &envelope.signatures[..] else {
+                bail!("the signed result does not hold one signature");
+            };
+            // Its name is in the bytes that were pushed beside its files.
+            if by.signer != signer {
+                bail!(
+                    "the signed result is signed as {:?}, and its pool signs as {signer:?}",
+                    by.signer
+                );
+            }
+            envelope
+        }
+        Err(_) => keyless::envelope_of(signer, bundle)?,
+    };
+    let run = signed_runs(envelope).pop();
     let run = run.context("the signed result holds no signature")?;
     let proof = run.material.as_ref().map_or(0, |m| proof_of(m).len());
     if proof > PROOF_MOST {

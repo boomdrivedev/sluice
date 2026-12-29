@@ -21,7 +21,12 @@ pub const MOST: u64 = 5 << 30;
 
 /// `args` of git in the repository `git_dir`, which reads no configuration
 /// but the repository's own.
-fn git(programs: &Programs, git_dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn git(
+    programs: &Programs,
+    git_dir: &Path,
+    args: &[&str],
+    input: &[u8],
+) -> Result<Vec<u8>> {
     let mut command: Command = programs.git();
     let sluice = crate::identity::Author::sluice();
     command.arg("--git-dir").arg(git_dir).args(args);
@@ -59,6 +64,45 @@ fn named(base: &Rev, revision: &Rev) -> String {
     match base == revision {
         true => format!("{base}\n"),
         false => format!("{base}\n{revision}\n"),
+    }
+}
+
+/// How a run's source goes from the host that starts it to the machine that
+/// checks it.
+pub trait Source: Send + Sync {
+    /// Make the new file `into` of the commits `base` and `revision` of the
+    /// repository at `common`.
+    fn pack(&self, common: &Path, base: &Rev, revision: &Rev, into: &Path) -> Result<()>;
+
+    /// Make the new repository `into` of the file `packed`, refused where it
+    /// is not of these two commits. Its `branch` is at `base`.
+    fn unpack(
+        &self,
+        packed: &Path,
+        into: &Path,
+        branch: &str,
+        base: &Rev,
+        revision: &Rev,
+    ) -> Result<()>;
+}
+
+/// A source that git packs, and works out each id of.
+pub struct Git(pub Programs);
+
+impl Source for Git {
+    fn pack(&self, common: &Path, base: &Rev, revision: &Rev, into: &Path) -> Result<()> {
+        pack(&self.0, common, base, revision, into, MOST)
+    }
+
+    fn unpack(
+        &self,
+        packed: &Path,
+        into: &Path,
+        branch: &str,
+        base: &Rev,
+        revision: &Rev,
+    ) -> Result<()> {
+        unpack(&self.0, packed, into, branch, base, revision)
     }
 }
 

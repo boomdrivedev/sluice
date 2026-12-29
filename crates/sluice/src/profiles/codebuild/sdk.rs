@@ -178,7 +178,7 @@ pub struct Sdk {
 impl Sdk {
     fn new(
         region: &str,
-        credentials: Credentials,
+        credentials: impl ProvideCredentials + 'static,
         client: SharedHttpClient,
         policy: Arc<Policy>,
     ) -> Sdk {
@@ -643,20 +643,30 @@ impl Reach for Host {
 /// whose session is read once and kept in memory alone.
 pub fn of_the_build(region: &str, policy: Arc<Policy>) -> Result<Sdk> {
     let client = https();
-    let given = call(&policy, "reading the build's own role", Kind::Read, || {
-        let reach = ProviderConfig::without_region()
-            .with_behavior_version(Some(BehaviorVersion::latest()))
-            .with_http_client(client.clone());
+    let reach = ProviderConfig::without_region()
+        .with_behavior_version(Some(BehaviorVersion::latest()))
+        .with_http_client(client.clone());
+    let role = Arc::new(
+        aws_config::ecs::EcsCredentialsProvider::builder()
+            .configure(&reach)
+            .build(),
+    );
+    // The provider reads where its credentials are with its first answer, and
+    // keeps that in memory, so it goes on with the variables gone. Each call
+    // asks it anew, so a build outlives one session.
+    call(&policy, "reading the build's own role", Kind::Read, || {
+        let role = role.clone();
         async move {
-            aws_config::ecs::EcsCredentialsProvider::builder()
-                .configure(&reach)
-                .build()
-                .provide_credentials()
-                .await
-                .map_err(|e| here(anyhow!(words(&e))))
+            let given = role.provide_credentials().await;
+            given.map_err(|e| here(anyhow!(words(&e))))
         }
     })?;
-    Ok(Sdk::new(region, given, client, policy))
+    Ok(Sdk::new(
+        region,
+        SharedCredentialsProvider::from(role as Arc<dyn ProvideCredentials>),
+        client,
+        policy,
+    ))
 }
 
 /// Signed addresses, read over HTTPS.

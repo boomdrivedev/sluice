@@ -757,7 +757,7 @@ impl App {
     /// given by the host's command.
     fn get_token(&self, repo: &Repo) -> Result<Token> {
         Ok(match &self.mint {
-            Mint::Key(_) => self.buy(repo)?,
+            Mint::Key(_) => self.buy(repo, None)?,
             Mint::Command(command, programs) => {
                 let given = command.get(programs.run().as_ref(), &asked(repo))?;
                 self.described(command, repo, given.password, given.ends)?
@@ -793,7 +793,7 @@ impl App {
         }
         *held = None;
         let t = match &self.mint {
-            Mint::Key(_) => self.buy(repo)?,
+            Mint::Key(_) => self.buy(repo, None)?,
             Mint::Cloud(cloud, _) => self.minted(cloud, repo)?,
             Mint::Command(command, programs) => {
                 let asked = asked(repo);
@@ -912,10 +912,24 @@ impl App {
         })
     }
 
-    /// A token bought now from `repo`'s installation for `repo` alone.
-    fn buy(&self, repo: &Repo) -> Result<Token> {
+    /// A token that reads the content of `repo` and does nothing else, bought
+    /// now with the app's key: refused where the app is not installed on
+    /// `repo`, a public one too, and where GitHub gives a token that does
+    /// more. It is held for no later call.
+    pub fn reading_token(&self, repo: &Repo) -> Result<String> {
+        let reads = serde_json::json!({ "contents": "read" });
+        Ok(self.buy(repo, Some(&reads))?.secret)
+    }
+
+    /// A token bought now from `repo`'s installation for `repo` alone, with
+    /// each right that the installation has, or with `rights` alone.
+    fn buy(&self, repo: &Repo, rights: Option<&Value>) -> Result<Token> {
         let installation = self.installation(repo)?;
-        let body = crate::json::line(&serde_json::json!({ "repositories": [repo.name] }));
+        let mut asked = serde_json::json!({ "repositories": [repo.name] });
+        if let Some(rights) = rights {
+            asked["permissions"] = rights.clone();
+        }
+        let body = crate::json::line(&asked);
         // Buying a token changes nothing the repository holds: a read.
         let v = self
             .send(
@@ -926,6 +940,22 @@ impl App {
                 Some(&body),
             )
             .with_context(|| format!("making a token for {repo}"))?;
+        if let Some(rights) = rights {
+            // GitHub gives the right to read a repository's metadata with
+            // every other.
+            let given = v["permissions"].as_object().into_iter().flatten();
+            let more: Vec<_> = given
+                .filter(|(name, may)| rights[name.as_str()] != **may)
+                .filter(|(name, may)| *name != "metadata" || **may != "read")
+                .map(|(name, may)| format!("{name}: {may}"))
+                .collect();
+            if !v["permissions"].is_object() || !more.is_empty() {
+                bail!(
+                    "GitHub gave a token for {repo} that does more than read its content: {}",
+                    more.join(", ")
+                );
+            }
+        }
         let bought = (self.now)();
         let secret = v["token"]
             .as_str()
@@ -1666,6 +1696,48 @@ mod tests {
     /// in.
     fn about(d: std::time::Duration, want: std::time::Duration) -> bool {
         d <= want && want - d <= std::time::Duration::from_secs(1)
+    }
+
+    /// The token of a build that signs: GitHub is asked for the one repository
+    /// and to read its content, and one that may do more is refused, as is a
+    /// repository that the app is not installed on, whoever may read it.
+    #[test]
+    fn a_token_reads_one_repository_and_no_more() {
+        crate::in_kit(|kit, _| {
+            let g = OnGitHub::new(&kit);
+            let app = g.app(skipping());
+            assert_eq!(app.reading_token(&o_r()).unwrap(), fake::TOKEN);
+            let path = format!("/app/installations/{}/access_tokens", fake::INSTALLATION);
+            let of_token = |r: &fake::Request| r.method == "POST" && r.path == path;
+            let asked = g.gh.requests().into_iter().find(of_token).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&asked.body).unwrap(),
+                serde_json::json!({
+                    "repositories": ["r"],
+                    "permissions": { "contents": "read" },
+                })
+            );
+
+            let more = Trouble::Limited {
+                status: 201,
+                headers: Vec::new(),
+                body: serde_json::json!({
+                    "token": "t",
+                    "expires_at": "2099-01-01T00:00:00Z",
+                    "permissions": { "contents": "write", "metadata": "read" },
+                }),
+            };
+            g.gh.trouble("POST", &path, 1, more);
+            let e = app.reading_token(&o_r()).unwrap_err().to_string();
+            assert!(e.contains("contents: \"write\""), "{e}");
+
+            let public = Repo {
+                owner: "acme".into(),
+                name: "public".into(),
+            };
+            let e = format!("{:#}", app.reading_token(&public).unwrap_err());
+            assert!(e.contains("no installation of app"), "{e}");
+        })
     }
 
     /// A read answered 503 is made again until GitHub answers it, and a read

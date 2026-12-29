@@ -352,6 +352,35 @@ fn a_claimed_run_whose_combination_the_remote_no_longer_holds_never_began() {
     assert!(follow.holder().is_some_and(|h| h != claim), "{follow:?}");
 }
 
+/// satisfies: `a-run-whose-gate-never-started-blames-no-one`: a pool that took
+/// the start of a run and started no job for it, as one with no machine left
+/// does, fails as a pool that refused the start. The run ends with the pool's
+/// words, counts toward no runs in a row and blames nobody.
+#[test]
+fn a_pools_start_with_no_job_is_a_run_that_could_not_start() {
+    let h = with_pool();
+    let (claim, _, _) = launched(&h);
+    let words = "AccountLimitExceededException: no more builds";
+    let why = words.into();
+    h.w().move_job(&claim, sluice_seams::Job::Unstarted { why });
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(not_run(&h), [gate_not_run(&could_not_start(words))]);
+    assert_eq!(in_a_row(&h), 0, "it counts toward nothing");
+    assert!(h.w().delivered().is_empty(), "nobody is blamed");
+    let r = &runs(&h)[0];
+    assert!(
+        ended_with_none(r, "#gate", &could_not_start(words)),
+        "{r:?}"
+    );
+    let faults = h.doc().start_failures;
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    let f = &faults[0];
+    assert_eq!(
+        (f.host.as_str(), f.step.as_str(), f.words.as_str()),
+        ("pool/forge", "dispatch", words)
+    );
+}
+
 /// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
 /// a host that holds the combination fetches nothing more.
 #[test]

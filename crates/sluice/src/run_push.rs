@@ -122,7 +122,60 @@ pub fn push(
         .arg(command.replace("{folder}", &shell_word(folder)))
         .current_dir(&checkout.path)
         .envs(&checkout.env);
-    let call = Call::new("the push of the run's files", shell, within);
+    ended(programs, command, shell, within, halt)
+}
+
+/// Refuses `command` where a shell would read more in it than words between
+/// spaces: the push of a pool whose machine starts it with none.
+pub fn no_shell(command: &str) -> Result<&str> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || " {}-_./:=@,+%".contains(c);
+    if command.trim().is_empty()
+        || command.starts_with(['-', '/', '.'])
+        || !command.chars().all(plain)
+    {
+        bail!(
+            "{command:?} is not a program of the image and its words, with no quote and no sign \
+             of a shell"
+        );
+    }
+    Ok(command)
+}
+
+/// Run `command`, a pool's own push that [`no_shell`] took, as [`push`]
+/// does, but with no shell: its words are what stands between its spaces,
+/// `{folder}` within a word is `folder`, and the program is the one on
+/// `path`, the image's own `PATH`, whatever the checkout holds.
+pub fn push_with_no_shell(
+    programs: &Programs,
+    command: &str,
+    folder: &Path,
+    checkout: &Path,
+    path: &std::ffi::OsStr,
+    halt: &Halt,
+) -> Pushed {
+    let folder = folder.display().to_string();
+    let mut words = command.split_whitespace();
+    let name = words.next().unwrap_or_default();
+    let mut on_path = std::env::split_paths(path).filter(|p| p.is_absolute());
+    let Some(program) = on_path.find_map(|p| Some(p.join(name)).filter(|p| p.is_file())) else {
+        return Pushed::Failed(format!("{name} is no program on the PATH of this image"));
+    };
+    let mut started = programs.command(program);
+    started
+        .args(words.map(|word| word.replace("{folder}", &folder)))
+        .current_dir(checkout);
+    ended(programs, command, started, WITHIN, halt)
+}
+
+/// `started`, the push `command`, run to its end.
+fn ended(
+    programs: &Programs,
+    command: &str,
+    started: std::process::Command,
+    within: Duration,
+    halt: &Halt,
+) -> Pushed {
+    let call = Call::new("the push of the run's files", started, within);
     let ended = match programs.ended_unless(call, halt) {
         Ok(ended) => ended,
         Err(e) => return Pushed::Failed(format!("{command} could not start: {e}")),
@@ -567,6 +620,65 @@ mod tests {
             std::os::unix::fs::symlink("/etc/hosts", from.join("aa11.link")).unwrap();
             let (words, _) = refused(&signed(&[("aa11.link", "x")]), 1 << 20);
             assert!(words.contains("no regular file"), "{words}");
+        })
+    }
+
+    /// A pool's own push starts with no shell: each word is one argument, the
+    /// folder within its word, and the program is the image's, though the
+    /// checkout holds one of its name. A command that a shell would read more
+    /// in is refused.
+    #[test]
+    fn the_sign_build_runs_the_pools_push_command_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        crate::in_kit(|kit, _| {
+            let programs = Programs::of_command().unwrap();
+            let dir = kit.state().join("pool push");
+            let (bin, checkout) = (dir.join("bin"), dir.join("checkout"));
+            let program = |dir: &Path, says: &str| {
+                fs::create_dir_all(dir).unwrap();
+                let at = dir.join("timber");
+                let text =
+                    format!("#!/bin/sh\nfor w in \"$@\"; do echo \"{says} $w\"; done >> ran\n");
+                fs::write(&at, text).unwrap();
+                fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+            };
+            program(&bin, "the image's");
+            program(&checkout, "the checkout's");
+            let path = std::env::join_paths([Path::new("."), &bin, &checkout]).unwrap();
+            let run = |command: &str| {
+                let halt = Halt::default();
+                let folder = Path::new("/tmp/my run;$(touch y)");
+                push_with_no_shell(&programs, command, folder, &checkout, &path, &halt)
+            };
+            let command = no_shell("timber push --from={folder} x").unwrap();
+            assert_eq!(run(command), Pushed::Done);
+            assert_eq!(
+                fs::read_to_string(checkout.join("ran")).unwrap(),
+                "the image's push\nthe image's --from=/tmp/my run;$(touch y)\nthe image's x\n"
+            );
+            assert!(!checkout.join("y").exists());
+            let Pushed::Failed(words) = run("absent push {folder}") else {
+                panic!("no program of that name is there");
+            };
+            assert!(words.contains("absent is no program"), "{words}");
+
+            for command in [
+                "",
+                "timber push '{folder}'",
+                "timber push \"{folder}\"",
+                "timber push {folder}; true",
+                "timber push {folder} && true",
+                "timber push {folder} > x",
+                "timber push $HOME",
+                "timber push `id`",
+                "timber push *",
+                "timber\npush",
+                "./timber push {folder}",
+                "/bin/timber push {folder}",
+                "-timber push",
+            ] {
+                assert!(no_shell(command).is_err(), "{command}");
+            }
         })
     }
 

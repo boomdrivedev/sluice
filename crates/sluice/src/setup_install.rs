@@ -112,7 +112,8 @@ impl Machine<'_> {
         Ok(given)
     }
 
-    fn archive_of<'r>(&self, release: &'r Install) -> Result<&'r Archive> {
+    /// The archive of `release` for this machine.
+    pub fn archive_of<'r>(&self, release: &'r Install) -> Result<&'r Archive> {
         let of = |a: &&Archive| a.os == self.os && a.arch == self.arch;
         release.archives.iter().find(of).ok_or_else(|| {
             anyhow!(

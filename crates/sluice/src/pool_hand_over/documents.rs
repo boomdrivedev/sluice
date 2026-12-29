@@ -49,7 +49,7 @@ const HAND_OVER_MOST: u64 = 16 * 1024 * 1024;
 
 /// The most bytes an artifact holds, unpacked: more files than that are a
 /// failed push (`a-run-ends-with-the-push-of-its-cache-entries@62a8b66bb680`).
-const ARTIFACT_MOST: u64 = 2 * 1024 * 1024 * 1024;
+pub const ARTIFACT_MOST: u64 = 2 * 1024 * 1024 * 1024;
 
 /// The most files and folders an artifact holds.
 const ENTRIES_MOST: usize = 20_000;
@@ -206,7 +206,15 @@ impl Start {
             bail!("the input claim names no pool");
         }
         one_line("the input runner", &self.runner, 200)?;
-        let run = &self.run;
+        self.run.check(CHECKS_MOST)
+    }
+}
+
+impl RunInputs {
+    /// Refuses a run with a field that is not in its form, or with more than
+    /// `most` checks.
+    pub fn check(&self, most: usize) -> Result<()> {
+        let run = self;
         one_line("the run's branch", &run.branch, 255)?;
         if run.branch.starts_with(['-', '/']) {
             bail!("the run's branch is no branch's name");
@@ -222,15 +230,15 @@ impl Start {
         if let Some(system) = &run.system {
             one_line("the run's system", system, 100)?;
         }
-        if run.checks.len() > CHECKS_MOST {
+        if run.checks.len() > most {
             bail!(
-                "the run holds {} checks, more than {CHECKS_MOST}",
+                "the run holds {} checks, more than {most}",
                 run.checks.len()
             );
         }
-        if run.always.len() > CHECKS_MOST {
+        if run.always.len() > most {
             bail!(
-                "the run holds {} tasks that always run, more than {CHECKS_MOST}",
+                "the run holds {} tasks that always run, more than {most}",
                 run.always.len()
             );
         }
@@ -320,6 +328,47 @@ impl HandOver {
         one_line("the platform of the run", &handed.platform, 100)?;
         Ok(handed)
     }
+}
+
+/// Write what the run job left in `dir` as the new zip `into`, in the form that
+/// [`unpack`] takes: the three names of an artifact, within its bounds.
+/// GitHub zips an artifact itself, and a build on CodeBuild has this.
+pub fn pack(dir: &Path, into: &Path) -> Result<()> {
+    let file = OpenOptions::new().write(true).create_new(true).open(into);
+    let file = file.with_context(|| format!("writing {}", into.display()))?;
+    let mut zip = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default().large_file(true);
+    let (mut entries, mut left) = (0, ARTIFACT_MOST);
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let each =
+            fs::read_dir(&folder).with_context(|| format!("reading {}", folder.display()))?;
+        for entry in each {
+            let entry = entry?;
+            let (path, kind) = (entry.path(), entry.file_type()?);
+            let name = path.strip_prefix(dir)?.to_str();
+            let name = name.with_context(|| format!("{} is no text", path.display()))?;
+            if kind.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            if !kind.is_file() || inside(name).is_none() {
+                bail!("the run left {name:?}, which is no file of an artifact");
+            }
+            entries += 1;
+            if entries > ENTRIES_MOST {
+                bail!("the run left more than {ENTRIES_MOST} files");
+            }
+            zip.start_file(name, options)?;
+            let read = File::open(&path).with_context(|| format!("reading {}", path.display()))?;
+            let wrote = std::io::copy(&mut read.take(left + 1), &mut zip)?;
+            left = left
+                .checked_sub(wrote)
+                .ok_or_else(|| anyhow!("the run left more than {ARTIFACT_MOST} bytes"))?;
+        }
+    }
+    zip.finish()?;
+    Ok(())
 }
 
 /// Take `zip`, the run job's artifact as GitHub gives it, apart in `into`, a

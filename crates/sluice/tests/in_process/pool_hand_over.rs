@@ -67,9 +67,9 @@ fn sluice_on(
 
 /// The fake's checkouts, each a folder under `dir` that a command can run in,
 /// whose file `revision` names the commit it is of.
-struct Checkouts<'a> {
-    of: &'a dyn Checkout,
-    dir: PathBuf,
+pub(crate) struct Checkouts<'a> {
+    pub(crate) of: &'a dyn Checkout,
+    pub(crate) dir: PathBuf,
 }
 
 impl Checkout for Checkouts<'_> {

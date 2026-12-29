@@ -3915,7 +3915,36 @@ impl Sluice<'_> {
                     }
                     false => None,
                 };
-                if let Some(why) = lapse {
+                if let Some(Lapse::Unstarted(why)) = &lapse {
+                    // As one whose dispatch the forge refused.
+                    let name = host.split('/').nth(1).unwrap_or_default();
+                    let pool = start_failures::pool_name(name);
+                    let failed = StartFailed {
+                        step: StartFailed::DISPATCH.into(),
+                        words: capped(why),
+                    };
+                    let not_run = lost(
+                        &given_checks(c, r, rules),
+                        &format!("could not start: {why}"),
+                    );
+                    let end = End {
+                        run: run_ref(&c.id, i),
+                        hold: Hold::Held(host),
+                        rules: rules.clone(),
+                        left: false,
+                        how: How::NotStarted {
+                            host: pool.clone(),
+                            failed: failed.clone(),
+                            not_run,
+                        },
+                    };
+                    let (_, begun) = self.end_in(line, now, end)?;
+                    if begun {
+                        warn_unstarted(branch, &pool, &failed);
+                    }
+                    continue;
+                }
+                if let Some(Lapse::Gone(why)) = lapse {
                     // What it printed is on the host that held it: nothing
                     // of it is kept here.
                     let end = End {
@@ -6511,12 +6540,18 @@ impl Sluice<'_> {
                     )
             });
             let mut unasked = None;
-            let pool = may.find(|p| match self.seams.tests.cannot_ask(&p.kind.0) {
-                Some(why) => {
-                    unasked.get_or_insert((&p.name, why));
-                    false
+            let pool = may.find(|p| {
+                match self
+                    .seams
+                    .tests
+                    .cannot_ask(&p.kind.0, &p.name, rules.remote.as_deref())
+                {
+                    Some(why) => {
+                        unasked.get_or_insert((&p.name, why));
+                        false
+                    }
+                    None => true,
                 }
-                None => true,
             });
             let Some(pool) = pool else {
                 if let Some((name, why)) = unasked {
@@ -6627,7 +6662,11 @@ impl Sluice<'_> {
             let Some(signer) = policy.signers.get(&pool.signer) else {
                 continue;
             };
-            let Some(from) = self.seams.tests.workflow_branch(&signer.identity) else {
+            let Some(from) = self
+                .seams
+                .tests
+                .workflow_branch(&signer.identity, rules.remote.as_deref())
+            else {
                 continue;
             };
             let pushes = match self.seams.branch.held(&from)? {
@@ -6684,9 +6723,10 @@ impl Sluice<'_> {
         signer: &(String, sluice_seams::Setting),
         commit: &Rev,
         pool: &str,
+        remote: Option<&str>,
     ) -> Result<bool> {
         if !self.seams.branch.holds(commit)? {
-            if let Some(from) = self.seams.tests.workflow_branch(signer) {
+            if let Some(from) = self.seams.tests.workflow_branch(signer, remote) {
                 self.seams.branch.named(&from, commit.as_str())?;
             }
         }
@@ -7011,7 +7051,9 @@ impl Sluice<'_> {
                         }
                     }
                 }
-                Job::Queued | Job::Running { .. } | Job::Ended { .. } => None,
+                Job::Queued | Job::Running { .. } | Job::Unstarted { .. } | Job::Ended { .. } => {
+                    None
+                }
             };
             let sent = runs::Dispatched {
                 run: run_ref(&c.id, i),
@@ -7286,8 +7328,8 @@ impl Sluice<'_> {
 
     /// [`Sluice::lapsed`], with why `host`'s claim lapsed where it did: a
     /// pool's job that ended with no record of its run, cancelled or lost
-    /// before its sign job wrote the run's end, says so; any other, that
-    /// its claim lapsed.
+    /// before its sign job wrote the run's end, says so; one that its pool
+    /// never started is told apart; any other, that its claim lapsed.
     fn lapse(
         &self,
         branch: &str,
@@ -7296,14 +7338,14 @@ impl Sluice<'_> {
         pools: &[crate::policy::Pool],
         remote: Option<&str>,
         claimed: Option<&str>,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<Lapse>> {
         let lapsed = || format!("{host}'s claim lapsed");
         if let Some(rest) = host.strip_prefix("pool/") {
             let name = rest.split('/').next().unwrap_or_default();
             let Some(p) = job_pool(pools, name) else {
                 // A pool the policy no longer names, or one it now names as
                 // a pool of hosts, runs no job for it.
-                return Ok(Some(lapsed()));
+                return Ok(Some(Lapse::Gone(lapsed())));
             };
             // A job that ended with no record, or none of the claim's title
             // past the sign-of-life bound since the claim, is a lapsed
@@ -7326,18 +7368,19 @@ impl Sluice<'_> {
                 Job::Ended {
                     recorded: false,
                     why,
-                } => Some(
-                    why.unwrap_or_else(|| format!("{host}'s job ended with no record of its run")),
-                ),
+                } => Some(Lapse::Gone(why.unwrap_or_else(|| {
+                    format!("{host}'s job ended with no record of its run")
+                }))),
+                Job::Unstarted { why } => Some(Lapse::Unstarted(why)),
                 Job::Ended { recorded: true, .. } => None,
                 Job::None => claimed
                     .is_none_or(|at| is_over(at, self.peer.alive.as_secs_f64(), now))
-                    .then(lapsed),
+                    .then(|| Lapse::Gone(lapsed())),
                 Job::Queued | Job::Running { .. } => None,
             });
         }
         let gone = self.seams.state.gone(branch, host, self.peer.alive)?;
-        Ok(gone.then(lapsed))
+        Ok(gone.then(|| Lapse::Gone(lapsed())))
     }
 
     /// Whether this host holds the head of each of `subs`.
@@ -7974,6 +8017,14 @@ fn is_told(event: &NamedEvent) -> bool {
             | NamedEvent::MergeConflictFound(_)
             | NamedEvent::BranchProblemFound(_)
     )
+}
+
+/// Why a claim holds its run no more.
+enum Lapse {
+    /// Its holder is gone, in these words.
+    Gone(String),
+    /// Its pool started no job for it, in the pool's words.
+    Unstarted(String),
 }
 
 /// Tell the operator of a run that could not start on `host`.

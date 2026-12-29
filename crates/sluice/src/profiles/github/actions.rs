@@ -742,6 +742,7 @@ mod tests {
                 pool.handed(&Asked {
                     kind: &kind,
                     signer,
+                    runners: &BTreeMap::new(),
                     remote: Some("origin"),
                     of: Of {
                         claim,

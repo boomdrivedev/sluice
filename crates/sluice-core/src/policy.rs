@@ -1007,7 +1007,7 @@ impl Policy {
                 ),
             };
             let setup = table.remove("setup");
-            let kind = one(table, &at, "kind")?;
+            let mut kind = one(table, &at, "kind")?;
             if !POOL_SIGNERS.iter().any(|(p, _)| *p == kind.0) {
                 bail!(
                     "{at} is a {} pool, a kind that sluice does not know; it knows {}",
@@ -1056,6 +1056,11 @@ impl Policy {
                          {signer} is in {}; a pool and its key are in one region",
                         key.arn.region
                     );
+                }
+                // The key's ARN names the account that the pool stands in, so
+                // whoever holds the pool's kind finds it.
+                if let Setting::Tables(tables) = &mut kind.1 {
+                    tables[0].insert(POOL_KEY.into(), Setting::Text(key.text.clone()));
                 }
             }
             let names: Vec<String> = runners.keys().cloned().collect();
@@ -1888,6 +1893,10 @@ pub const POOL_SIGNERS: &[(&str, &str)] = &[("github", "github"), (CODEBUILD, KM
 
 /// The kind of a pool on AWS CodeBuild.
 pub const CODEBUILD: &str = "codebuild";
+
+/// The key of a CodeBuild pool's kind, as a policy that was read holds it, that
+/// has the ARN of its signer's key.
+pub const POOL_KEY: &str = "key";
 
 /// The kind of a signer whose identity is a key of AWS's key service.
 pub const KMS: &str = "kms";

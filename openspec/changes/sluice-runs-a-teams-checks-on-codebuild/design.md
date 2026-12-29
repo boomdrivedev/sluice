@@ -202,7 +202,8 @@ from it, and a check that asks git for its files would find no repository.
 ### D6. The start, and finding it again
 
 `launch` sends the pack and `run.json`, takes a new session, signs the two
-addresses for 60 minutes with it and starts the door at once. A file that is
+addresses for 60 minutes with it and starts the door at once. The pack is made through a trait, `source_pack::Source`,
+so a test starts a run with no git repository. A file that is
 there already is this start's own, since its folder is named by the claim;
 `run.json` is then read back, and one with other bytes refuses the start.
 `ExecutionAlreadyExists` is a start that happened, where its input has this
@@ -228,6 +229,9 @@ counts for nothing by the checks of D12.
 
 Nothing is kept on the host, so another host finds the same. AWS knows a name
 for 90 days, and a claim stands for hours.
+
+`Launcher::cannot_ask` takes the pool's name and the branch's remote, since
+its words name the pool, and a remote off github.com is one of its reasons.
 
 ### D7. Who starts the signature
 
@@ -259,7 +263,9 @@ reader of the start and another end:
    `docs/pool-hand-over.md` part 2 names, within the same limits, and writes
    the zip under the build's own ARN.
 
-It takes the role's session before step 1 and keeps it in memory. The checks
+It takes the role's session before step 1 and keeps it in memory. What
+it keeps is the provider, which gets a new session when one ends, so a run may
+last longer than its first session. The checks
 get the environment that each run gets, which holds none of these variables.
 A check runs as the build's own user, so one that looks through the machine
 can find the role. That role can write one file, once, in the build's own
@@ -278,6 +284,9 @@ unpacks one, and refuses a path that leaves the folder. proto goes into
 store path comes from `cache.nixos.org`, held to the SHA-256 of its NAR. It
 keeps no cache for a later run. A failure is `unstarted` at the step
 `setup`, which the sign build signs.
+
+The run gets the setups' `PATH` and `PROTO_HOME` as its own variables. The
+process's own environment stays as it is.
 
 ### D10. The build that signs
 
@@ -320,6 +329,16 @@ ends the build with nothing signed:
 
 Each refusal names the step and what differed, in the build's log.
 
+The signer that the statement names is the pool's `signer` in the policy of
+step 5. The bounds that GitHub sets for what a sign job may sign don't hold
+here: KMS signs a SHA-256, so the limits of the envelope and of the 16 MiB of
+D12 are the only ones.
+
+This build reads the forge itself, through `profiles/codebuild/forge.rs`,
+which the fence on git's calls to a remote lists. Its machine has no sluice
+host and no host's clone, so `sluice-host-alone-fetches-and-only-when-an-act-asks@c45a9078d6ce`
+keeps its hold on every host.
+
 ### D11. The push
 
 `run_push::push` runs a policy's command in a shell. The sign machine holds
@@ -340,7 +359,8 @@ nothing. The result then goes the way of a GitHub pool's into the store.
 Whether the run pushed is read as for GitHub: the lead takes the commit from
 the object's metadata, which that build alone can write, and reads the policy
 there with `pool_pushed`. `workflow_branch` answers the remote's default
-branch for a `kms` signer, so the lead starts no run of a check that makes
+branch for a `kms` signer, which it finds from the remote that it is
+given, so the lead starts no run of a check that makes
 files where that branch names no push.
 
 `SignerKey` gains `Kms { public, arn }`. A P-256 signature is accepted with a
@@ -354,6 +374,9 @@ project's `POOL_KEY` and `POOL_PUSH` and the name of each run project, and
 compares them with the policy. It can't read the public half, which the
 starter role has no right to; the sign build checks that at step 8. On a host
 without `[aws]` it says so and fails for the pool.
+
+The command reaches AWS through `Host::aws`, which the binding answers from
+the host's settings, so a test hands it the fake.
 
 ### D14. The repository's address in a signed result
 
