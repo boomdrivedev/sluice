@@ -39,8 +39,10 @@ sluice SHALL refuse to start, naming the entry and the key, when a
 `socket` that is relative, an `env` value that is not a string, or an
 `env` variable that sluice sets for a run itself (`PATH`, `HOME`,
 `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM`, `PROTO_HOME`,
-`MOON_HOME`, `MOON_BUILTIN_REGISTRY_NAMESPACE`, `NIX_CONFIG`,
-`DEVENV_CORES`, `DEVENV_MAX_JOBS`, `LC_*` or `SLUICE_*`), or when two entries set the same variable.
+`MOON_HOME`, `MOON_BUILTIN_REGISTRY_NAMESPACE`,
+`PROTO_BUILTIN_REGISTRY_NAMESPACE`, `NIX_CONFIG`, `DEVENV_CORES`,
+`DEVENV_MAX_JOBS`, `LC_*` or `SLUICE_*`), or when two entries set the same
+variable.
 
 #### Scenario: A relative directory
 

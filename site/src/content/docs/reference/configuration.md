@@ -71,6 +71,13 @@ lack a package. Every call is `--locked`, so cargo never writes the
 lock. Under the `command` runner, the toolchain and the fetch are the
 only steps. Equipping stops at the first step that fails,
 a fetch among them, and the run never starts.
+
+moon and proto fetch their own plugins from ghcr.io, under the owner that
+`MOON_BUILTIN_REGISTRY_NAMESPACE` and `PROTO_BUILTIN_REGISTRY_NAMESPACE`
+name. sluice gives every step and every run both, as `titon`, the name
+their maker publishes under now, on a host and in a pool's job. A value
+the host sets wins, and one the `toolchain` prints wins over both.
+
 A combination that affects none of its branch's required tasks runs
 nothing, so it stops after `moon --version`. sluice equips an agent's
 worktree before `sluice exec` and a preview's checkout before its
@@ -1671,8 +1678,8 @@ know, a `dir` or `socket` that is neither absolute nor under `~/`, or an
 the `[[caches]]`, and the key. It refuses a variable it sets for every
 run itself: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`,
 `LANG`, `TERM`, `PROTO_HOME`, `MOON_HOME`,
-`MOON_BUILTIN_REGISTRY_NAMESPACE`, `NIX_CONFIG`, `DEVENV_CORES`,
-`DEVENV_MAX_JOBS`, `LC_*` and `SLUICE_*`. It
+`MOON_BUILTIN_REGISTRY_NAMESPACE`, `PROTO_BUILTIN_REGISTRY_NAMESPACE`,
+`NIX_CONFIG`, `DEVENV_CORES`, `DEVENV_MAX_JOBS`, `LC_*` and `SLUICE_*`. It
 refuses one variable set by two caches.
 
 A shared cache lies outside every checkout, so one checkout never

@@ -292,6 +292,33 @@ of the caller's (147, 35; rule core.46).
   (`equip_steps_get_a_runs_environment` in
   `crates/sluice/tests/checks.rs`)
 
+### Requirement: A run says where moon's and proto's plugins come from
+
+Each equip step and each run SHALL be given
+`MOON_BUILTIN_REGISTRY_NAMESPACE` and `PROTO_BUILTIN_REGISTRY_NAMESPACE`,
+the owner at ghcr.io of moon's own plugins and of proto's, on a host and
+in a pool's job alike. Each SHALL be the host's own value where the host
+sets one, and `titon` where it sets none. A value that the script of the
+toolchain sets SHALL win over both, since each command runs with the
+script sourced. No workflow and no policy names them.
+
+#### Scenario: A pool's job with nothing installed
+
+- **WHEN** a pool's job runs `proto install`, `moon --version` and `moon
+  setup` with an empty proto home and an empty moon home, and its
+  environment sets neither variable
+- **THEN** each step is given `titon` for both, and proto and moon fetch
+  their plugins from there
+  (`a_run_says_where_moons_and_protos_plugins_come_from` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+#### Scenario: A host with a mirror
+
+- **WHEN** the host sets `MOON_BUILTIN_REGISTRY_NAMESPACE` to `a-mirror`
+  and does not set proto's
+- **THEN** a run is given `a-mirror` for moon's plugins and `titon` for
+  proto's (`a_run_says_where_moons_and_protos_plugins_come_from`)
+
 ### Requirement: Every working copy a check or a command runs in is equipped through the setup
 
 Before sluice runs a check or a command in a working copy, the working
