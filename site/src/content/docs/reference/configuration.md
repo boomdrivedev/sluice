@@ -319,7 +319,8 @@ connects asks, as the person who runs it. What a test reaches of these:
 | sluice's host process | no | no | no |
 | one in the host's [`[credentials] deny`](#credentials) | no | no | no |
 | an agent's that holds keys | no | no | no |
-| one the test makes in a folder it may write | yes | yes | with `"localhost"` |
+| one the test makes in a folder it may write, its browser's too | yes | yes | with `"localhost"` |
+| that of a browser you have open | yes | no | no |
 | a [`[[caches]]`](#caches) `socket` of the host's | yes | yes | yes |
 | the one sluice's [branch protection](/guides/walkthrough/#4-branch-protection) asks on | the host's common one | the run's own | the run's own |
 | the container engine's | yes | with `docker = true` | with `docker = true` |
@@ -1906,8 +1907,8 @@ know, a `dir` or `socket` that is neither absolute nor under `~/`, or an
 `env` value that is not a string. It names the cache by its place among
 the `[[caches]]`, and the key. It refuses a variable it sets for every
 run itself: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`,
-`LANG`, `TERM`, `PROTO_HOME`, `MOON_HOME`, `NIX_CONFIG`, `DEVENV_CORES`,
-`DEVENV_MAX_JOBS`, `LC_*` and `SLUICE_*`. It
+`LANG`, `TERM`, `PROTO_HOME`, `MOON_HOME`, `MAC_CHROMIUM_TMPDIR`,
+`NIX_CONFIG`, `DEVENV_CORES`, `DEVENV_MAX_JOBS`, `LC_*` and `SLUICE_*`. It
 refuses one variable set by two caches.
 
 A shared cache lies outside every checkout, so one checkout never
@@ -2101,6 +2102,7 @@ nothing here opens one. It refuses a `variable` that sluice or a
 | `SLUICE_TMP` | sluice, for a run | A scratch directory of the run's own, for sockets, pid files and data directories, so parallel checkouts never collide. It is in a directory of the user's own under `/tmp` ([state](/reference/state/)). Its path is one length for every checkout of every repository on the host: 45 bytes on macOS for user 501, 38 on Linux for user 1000. A socket a tool keeps a few folders down fits under the 104 bytes macOS allows: `$SLUICE_TMP/x/sessions/work/x-client.sock` is 75. An agent's worktree keeps one across its runs, until the host empties `/tmp`, as it may when it restarts. The next run makes it again, empty, so keep nothing there the tests can't make again. A container sees a folder under it only where the container engine's machine shares `/tmp` with the host, as [`docker`](#executor-what-the-tests-may-touch) says. |
 | `SLUICE_RUN_STATE` | sluice, for a run | Where the host's `XDG_STATE_HOME` is, set only where it isn't `~/.local/state`, so git's branch protection in a run finds sluice's host process. A test that sets its own `XDG_STATE_HOME` or `HOME` isn't affected. |
 | `SLUICE_RUN_DOOR` | sluice, for a sandboxed run | Where git's branch protection in the run asks sluice's host process: the host's common socket and the run's own, joined by `:`. A test that starts a host process of its own isn't affected. |
+| `MAC_CHROMIUM_TMPDIR` | sluice, for a sandboxed run | `SLUICE_TMP`, where Chrome and Chromium on macOS then keep a socket for each profile. By default they keep it in the user's own temporary folder, where the browser you have open keeps its own, so no test reaches that folder's sockets. |
 | `SLUICE_PLACE` | sluice, for a run | A short name of the checkout's own, for labelling what the tests start, so the release command finds it. |
 | `SLUICE_PORT_<NAME>` | sluice, for a run | The port given for each name in `[checkout] ports`, upper-cased, `-` written `_`. |
 | `SLUICE_NAME_<NAME>` | sluice, for a preview | The preview's name for each port: one DNS label, unique among the repository's previews, for a proxy to route to the port. |

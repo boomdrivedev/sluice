@@ -672,8 +672,6 @@ enum Role {
     EngineSocket,
     /// The container engine's TCP address.
     EngineTcp,
-    /// The user's own temporary directory.
-    UserTmp,
     /// The socket of sluice's git hook.
     Hook,
 }
@@ -697,7 +695,6 @@ impl Role {
             Role::CacheSocket(name) => format!("<cache-socket {name}>"),
             Role::EngineSocket => "<engine-socket>".into(),
             Role::EngineTcp => "<engine-tcp>".into(),
-            Role::UserTmp => "<user-tmp>".into(),
             Role::Hook => "<hook-socket>".into(),
         }
     }
@@ -732,8 +729,6 @@ struct Reach {
     sockets: Vec<(Role, PathBuf)>,
     /// The container engine's TCP addresses, by host and port.
     tcp: Vec<(String, u16)>,
-    /// The user's own temporary directory, resolved.
-    user_tmp: Option<PathBuf>,
     /// The run's own mark, which each refusal rule carries so the kernel's
     /// report of a refusal names the run; `None` for a profile no run's
     /// refusals are read from.
@@ -801,18 +796,6 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
         true => quote(&role.token()),
         false => quote(&p.to_string_lossy()),
     };
-    // Where Chromium keeps the socket that makes it one instance per
-    // profile: the user's own temporary directory, whatever `TMPDIR` says,
-    // so a browser test can start one.
-    let browser = reach.user_tmp.as_ref().map(|t| {
-        let t = match roles {
-            true => Role::UserTmp.token().to_string(),
-            false => regex_quote(&t.to_string_lossy()),
-        };
-        format!(
-            "(regex #\"^{t}/\\.?(com\\.google\\.[Cc]hrome|org\\.chromium\\.[Cc]hromium)[.a-zA-Z]*\\.[A-Za-z0-9]+(/|$)\")"
-        )
-    });
     // The run's mark on each refusal rule, `<mark>` by role.
     let deny = |what: &str| match (&reach.mark, roles) {
         (Some(_), true) => format!("(deny {what} (with message \"<mark>\"))\n"),
@@ -824,9 +807,6 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
     p.push_str("(allow file-write*\n");
     for (role, w) in &reach.writable {
         p.push_str(&format!("  (subpath \"{}\")\n", path(role, w)));
-    }
-    if let Some(b) = &browser {
-        p.push_str(&format!("  {b}\n"));
     }
     for s in &reach.stamps {
         p.push_str(&format!("  (regex #\"/{}$\")\n", regex_escape(s)));
@@ -856,17 +836,12 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
             }
         }
     }
-    // A local socket of the run's own, its browser's included, unless the
-    // run may have no connection at all.
+    // A local socket of the run's own, its browser's among them
+    // ([`BROWSER_TMP`]), unless the run may have no connection at all.
     if reach.network != Some(Network::Denied) {
-        let mut own: Vec<String> = reach
-            .writable
-            .iter()
-            .map(|(role, w)| format!("(subpath \"{}\")", path(role, w)))
-            .collect();
-        own.extend(browser);
         // One rule a path: a socket filter takes one path, not a list.
-        for o in own {
+        for (role, w) in &reach.writable {
+            let o = format!("(subpath \"{}\")", path(role, w));
             p.push_str(&format!(
                 "(allow network-bind network-inbound network-outbound (local unix-socket {o}))\n\
                  (allow network-outbound (remote unix-socket {o}))\n"
@@ -917,30 +892,6 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
         .filter(|l| seen.insert(*l))
         .map(|l| format!("{l}\n"))
         .collect()
-}
-
-/// A path as a Seatbelt regular expression matching it literally.
-fn regex_quote(s: &str) -> String {
-    s.chars()
-        .flat_map(|c| {
-            if c.is_ascii_alphanumeric() || c == '/' || c == '-' || c == '_' {
-                vec![c]
-            } else {
-                vec!['\\', c]
-            }
-        })
-        .collect()
-}
-
-/// The user's own temporary directory on macOS, resolved, which some
-/// tools use whatever `TMPDIR` says, as `getconf` run through `programs`
-/// says it.
-fn user_tmp(programs: &crate::programs::Programs) -> Option<PathBuf> {
-    let mut command = programs.command("/usr/bin/getconf");
-    command.arg("DARWIN_USER_TEMP_DIR");
-    let out = programs.output("getconf", command).ok()?;
-    let dir = String::from_utf8(out.stdout).ok()?;
-    std::fs::canonicalize(dir.trim()).ok()
 }
 
 fn regex_escape(s: &str) -> String {
@@ -1415,14 +1366,32 @@ fn run_var(name: &str) -> Option<String> {
 /// names a tool (`each-seam-is-bound-by-naming-one-profile`).
 pub const SHELL_ONLY: [&str; 5] = ["DEVENV_", "DIRENV_", "IN_NIX_SHELL", "NIX_", "MOON_"];
 
+/// The variable that Chromium on macOS, and each browser made from it, reads
+/// for its temporary folder before it asks the system for the user's own,
+/// whatever `TMPDIR` says. It keeps there the socket that makes it one
+/// instance for each profile. A browser that the person has open keeps its own
+/// in the user's folder, and answers whoever connects, so a sandboxed run
+/// reaches no socket there and its browser makes its folder in the run's
+/// scratch (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+const BROWSER_TMP: &str = "MAC_CHROMIUM_TMPDIR";
+
+/// `env`, a sandboxed run's, with the place's scratch `tmp` as the folder of
+/// every temporary file.
+fn in_scratch(env: &mut BTreeMap<String, String>, tmp: &Path) {
+    for name in ["TMPDIR", BROWSER_TMP] {
+        env.insert(name.into(), tmp.to_string_lossy().into());
+    }
+}
+
 /// Whether sluice sets `name` for every run itself: what it keeps of its
-/// own environment, the locale's `LC_*`, its own `SLUICE_*` and the nix
-/// settings of [`nix_bound`]. A host's cache declares none of them, so
+/// own environment, the locale's `LC_*`, its own `SLUICE_*`, a sandboxed
+/// run's [`BROWSER_TMP`] and the nix settings of [`nix_bound`]. A host's cache declares none of them, so
 /// none is silently replaced.
 pub fn sets_itself(name: &str) -> bool {
     KEEP.contains(&name)
         || name.starts_with("LC_")
         || name.starts_with("SLUICE_")
+        || name == BROWSER_TMP
         || nix_bound(1).iter().any(|(set, _)| *set == name)
 }
 
@@ -1486,7 +1455,7 @@ fn environment(
 
 /// A run's command's environment: [`environment`], with `telemetry`, the
 /// variables that join what the checks export to the round, and, under the
-/// sandbox, `TMPDIR` the place's scratch.
+/// sandbox, its temporary folders in the place's scratch ([`in_scratch`]).
 fn run_environment(
     request: &RunRequest,
     jobs: usize,
@@ -1497,7 +1466,7 @@ fn run_environment(
     let mut env = environment(request, jobs, caches);
     env.extend(telemetry);
     if kind == Kind::Sandbox {
-        env.insert("TMPDIR".into(), request.place.tmp.to_string_lossy().into());
+        in_scratch(&mut env, &request.place.tmp);
     }
     env
 }
@@ -1963,9 +1932,7 @@ pub(crate) fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
 /// directory and socket by its name under `home` ([`cache_name`]), so a run
 /// given another cache or socket has another grant
 /// (`a-keys-results-are-weighed-only-under-one-grant`). Each refusal rule
-/// carries `mark`, the run's. `user_tmp` is the user's own temporary
-/// directory, as [`user_tmp`] reads it of the system: the caller reads it,
-/// so the profile renders from what it is given.
+/// carries `mark`, the run's.
 #[allow(clippy::too_many_arguments)]
 fn sandbox_profile(
     place: &Place,
@@ -1976,7 +1943,6 @@ fn sandbox_profile(
     shared: &[&Path],
     engines: Vec<Endpoint>,
     mark: Option<&str>,
-    user_tmp: Option<PathBuf>,
     credentials: Kept,
     door: Option<PathBuf>,
 ) -> Profile {
@@ -1984,16 +1950,12 @@ fn sandbox_profile(
         mark: mark.map(str::to_string),
         credentials,
         door,
-        ..sandbox_reach(
-            place, limits, stamps, caches, home, shared, engines, user_tmp,
-        )
+        ..sandbox_reach(place, limits, stamps, caches, home, shared, engines)
     }
     .profile()
 }
 
-/// What [`sandbox_profile`] writes its profile from, with `user_tmp` the
-/// user's own temporary directory.
-#[allow(clippy::too_many_arguments)]
+/// What [`sandbox_profile`] writes its profile from.
 fn sandbox_reach(
     place: &Place,
     limits: &Limits,
@@ -2002,7 +1964,6 @@ fn sandbox_reach(
     home: Option<&Path>,
     shared: &[&Path],
     engines: Vec<Endpoint>,
-    user_tmp: Option<PathBuf>,
 ) -> Reach {
     let mut writable = vec![
         (Role::Place, resolved(&place.path)),
@@ -2070,7 +2031,6 @@ fn sandbox_reach(
         network: limits.network,
         sockets,
         tcp,
-        user_tmp,
         mark: None,
         credentials: Kept::default(),
         door: None,
@@ -2217,7 +2177,7 @@ pub fn release_request(
     let mut env = environment(&request, jobs, caches);
     kept.environment(&mut env);
     if kind == Kind::Sandbox {
-        env.insert("TMPDIR".into(), place.tmp.to_string_lossy().into());
+        in_scratch(&mut env, &place.tmp);
     }
     let door = own_door(kind, programs, dir);
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -2269,7 +2229,6 @@ pub fn release_request(
                 &[],
                 engines,
                 None,
-                user_tmp(programs),
                 kept.clone(),
                 door.clone(),
             )
@@ -2730,7 +2689,6 @@ impl Tests for Checks {
                         false => Vec::new(),
                     },
                     mark.as_deref(),
-                    user_tmp(self.runs.programs()),
                     kept.clone(),
                     door.clone(),
                 );
@@ -4538,7 +4496,6 @@ mod tests {
                 None,
                 &[],
                 Vec::new(),
-                None,
             );
             let profile = seatbelt(&reach, false);
             assert!(profile.contains("(literal \"/dev/ptmx\")"), "{profile}");
@@ -4850,14 +4807,13 @@ mod tests {
     /// Each run's profile lets it reach the container engine's socket,
     /// listen and connect on localhost, where its own server and the
     /// other's answer, and start a browser, whose one socket is in the
-    /// user's own temporary directory. Each writes its own place and
+    /// run's own scratch. Each writes its own place and
     /// scratch and never the other's, and both runs are given one grant.
     #[test]
     fn two_stacks_side_by_side_reach_the_engine_and_a_browser_from_their_own_places() {
         crate::in_kit(|kit, _| {
             let host = Host::new(kit.state(), "two-stacks");
             let engine = host.dir("engine").join("docker.sock");
-            let user_tmp = std::fs::canonicalize(host.dir("user-tmp")).unwrap();
             let profile = |place: &Place| {
                 sandbox_reach(
                     place,
@@ -4867,7 +4823,6 @@ mod tests {
                     None,
                     &[],
                     vec![Endpoint::Unix(engine.clone())],
-                    Some(user_tmp.clone()),
                 )
                 .profile()
             };
@@ -4891,8 +4846,9 @@ mod tests {
                 );
                 assert!(
                     text.contains(&format!(
-                        "(regex #\"^{}/\\.?(com\\.google\\.[Cc]hrome|org\\.chromium\\.[Cc]hromium)",
-                        regex_quote(&user_tmp.to_string_lossy())
+                        "(allow network-bind network-inbound network-outbound \
+                         (local unix-socket (subpath \"{}\")))",
+                        resolved(&own.tmp).display()
                     )),
                     "the browser's socket: {text}"
                 );
@@ -4946,7 +4902,6 @@ mod tests {
                 Some(&host.home()),
                 &[&store],
                 engines,
-                Some(std::fs::canonicalize(host.dir("user-tmp")).unwrap()),
             );
             let written = seatbelt(&reach, false);
             let roles = seatbelt(&reach, true);
@@ -4965,11 +4920,6 @@ mod tests {
 
             let back = |role: &Role| -> Vec<String> {
                 match role {
-                    Role::UserTmp => reach
-                        .user_tmp
-                        .iter()
-                        .map(|t| regex_quote(&t.to_string_lossy()))
-                        .collect(),
                     Role::EngineTcp => vec!["localhost:2375".into(), "*:2376".into()],
                     _ => reach
                         .writable
@@ -4986,7 +4936,7 @@ mod tests {
                 .iter()
                 .chain(&reach.sockets)
                 .map(|(r, _)| r.clone())
-                .chain([Role::EngineTcp, Role::UserTmp])
+                .chain([Role::EngineTcp])
                 .collect();
             all.sort();
             all.dedup();
@@ -5048,7 +4998,6 @@ mod tests {
                     Some(&host.home()),
                     store.as_slice(),
                     Vec::new(),
-                    Some(std::fs::canonicalize(host.dir(&format!("{at}/user-tmp"))).unwrap()),
                 )
                 .profile()
             };
@@ -5098,7 +5047,6 @@ mod tests {
                     Some(&home),
                     &[],
                     Vec::new(),
-                    None,
                 )
                 .profile()
                 .grant
@@ -5140,18 +5088,9 @@ mod tests {
             let caches = host.caches(1);
             let engines = vec![Endpoint::Unix(host.dir("engine").join("docker.sock"))];
             let grant = |limits: Limits, caches: &[HostCache]| {
-                sandbox_reach(
-                    &place,
-                    &limits,
-                    &[],
-                    caches,
-                    None,
-                    &[],
-                    engines.clone(),
-                    None,
-                )
-                .profile()
-                .grant
+                sandbox_reach(&place, &limits, &[], caches, None, &[], engines.clone())
+                    .profile()
+                    .grant
             };
             let networks: std::collections::BTreeSet<String> =
                 [Network::Denied, Network::Localhost, Network::Allowed]
@@ -5218,7 +5157,6 @@ mod tests {
                             None,
                             &[],
                             vec![Endpoint::Unix(engine.clone())],
-                            None,
                         )
                     }
                     .profile()
@@ -5290,7 +5228,6 @@ mod tests {
                         None,
                         &[],
                         Vec::new(),
-                        None,
                     )
                 };
                 let text = reach.profile().text;
@@ -5376,7 +5313,6 @@ mod tests {
                     shared,
                     Vec::new(),
                     None,
-                    None,
                     Kept::default(),
                     None,
                 )
@@ -5444,7 +5380,6 @@ mod tests {
                     None,
                     store.as_slice(),
                     Vec::new(),
-                    None,
                     None,
                     Kept::default(),
                     None,
@@ -5798,8 +5733,13 @@ mod tests {
             assert_eq!(env["SLUICE_CHECKOUT"], "/w", "{kind:?}");
             assert_eq!(env["SLUICE_PORT_WEB"], "20000", "{kind:?}");
         }
-        assert_eq!(env(Kind::Sandbox)["TMPDIR"], "/w-tmp");
+        // A browser that the run starts makes its folder there too, and an open
+        // run's where the person's own does.
+        for name in ["TMPDIR", BROWSER_TMP] {
+            assert_eq!(env(Kind::Sandbox)[name], "/w-tmp", "{name}");
+        }
         assert_eq!(env(Kind::Open)["TMPDIR"], "/caller-tmp");
+        assert!(!env(Kind::Open).contains_key(BROWSER_TMP));
     }
 
     /// A session's place's release, built now from the policy's `[tests]`,
@@ -7598,7 +7538,6 @@ mod tests {
                     None,
                     &[],
                     engines,
-                    None,
                 );
                 seatbelt(&reach, false)
             };

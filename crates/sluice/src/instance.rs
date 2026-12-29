@@ -2211,6 +2211,7 @@ mod tests {
             );
             for name in [
                 "TMPDIR",
+                "MAC_CHROMIUM_TMPDIR",
                 "SLUICE_JOBS",
                 "PATH",
                 "HOME",
