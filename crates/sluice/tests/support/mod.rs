@@ -1339,6 +1339,7 @@ pub fn moon_request(
         revision: sluice_seams::Rev::new(repo.rev("HEAD")),
         required: required.iter().map(|s| s.to_string()).collect(),
         since: since.map(sluice_seams::Rev::new),
+        always: Vec::new(),
         beyond: Vec::new(),
         limit: Some(std::time::Duration::from_secs(120)),
         limits: sluice_seams::Limits::default(),
@@ -1350,6 +1351,7 @@ pub fn moon_request(
         replay: true,
         listing: None,
         system: None,
+        pushes: false,
     }
 }
 

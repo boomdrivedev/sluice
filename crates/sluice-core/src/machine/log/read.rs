@@ -10,7 +10,7 @@ use sluice_seams::{
     TaskTests,
 };
 
-use super::super::checks::read_runs;
+use super::super::checks::{read_runs, PUSH_FAILED};
 use super::super::record::{Files, Reading, Writer};
 use super::super::{
     form, things, wire, Change, Detail, Discard, Judged, Landed, NewSubmission, RunRead, RunRef,
@@ -911,6 +911,7 @@ impl Reads<'_> {
         let change = Change::ChecksAsked {
             ask: e.check_request_id.clone(),
             revision,
+            again: e.run_again == Some(true),
             checks: vec![AskedCheck {
                 check: check.clone(),
                 tasks: e.matching_checks.clone(),
@@ -1143,6 +1144,7 @@ impl Reads<'_> {
             why: none.or_else(|| unproven.first().map(|u| u.why.clone())),
             timed_out: e.timed_out,
             never_cached: never_cached.map(|c| c.check.clone()).collect(),
+            files_pushed: e.files_pushed,
             ..self.end(outcomes)
         };
         let detail = RunDetail {
@@ -1220,6 +1222,9 @@ impl Reads<'_> {
                 format!("the forge refused its dispatch: {why}")
             }
             Some(_) if !why.starts_with(NOT_STARTED) => format!("{NOT_STARTED}{why}"),
+            None if matches!(e.reason, v8::RunLostReason::PushFailed) => {
+                format!("{PUSH_FAILED}{why}")
+            }
             _ => why.clone(),
         };
         let not_run = super::super::checks::lost(&r.checks, &said);
@@ -1255,7 +1260,9 @@ impl Reads<'_> {
                     self.make(line, &change);
                 }
             }
-            v8::RunLostReason::ExecutorStopped | v8::RunLostReason::ResultRefused => {
+            v8::RunLostReason::ExecutorStopped
+            | v8::RunLostReason::ResultRefused
+            | v8::RunLostReason::PushFailed => {
                 // A run of a pool that was lost had started. A job that says
                 // nothing of its run is a claim that lapsed.
                 if wire::pool_job(&holder).is_some() {
@@ -1313,6 +1320,7 @@ impl Reads<'_> {
             settings: Vec::new(),
             unproven: Vec::new(),
             quarantine_unread: None,
+            files_pushed: None,
         }
     }
 

@@ -708,7 +708,11 @@ says how.
 To push what passed checks built with GitHub's registry, name the command
 in `[cache] push` instead: the job that signs runs it, and no code of the
 combination runs there. sluice refuses `packages: write` in the `checks`
-job.
+job. Write the table in the policy of the default branch and of each open
+bolt. The workflow runs from the default branch, so its policy is the one a
+pool pushes by. Until it names the push, the pool gets no run of a check that
+makes files. A bolt's own policy says whether the bolt pushes, and
+`sluice submit` warns of one that names none.
 
 A pattern with `remote = "origin"` needs no push by hand: `sluice branch
 create <branch> --from main` makes each branch under it there as the app,

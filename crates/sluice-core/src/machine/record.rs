@@ -591,11 +591,11 @@ impl Reading {
                 line.doc.release.extend(places.iter().map(|p| p.0.clone()));
             }
             C::ChecksAsked {
+                again,
                 ask,
                 checks,
                 revision,
-                ..
-            } => asked(line, now, &ask.0, checks, rev(revision)),
+            } => asked(line, now, (&ask.0, again.0), checks, rev(revision)),
             C::AskFailed { ask, error } => {
                 if let Some(a) = line.doc.asked.iter_mut().find(|a| a.id == ask.0) {
                     a.error = Some(error.0.clone());
@@ -881,6 +881,7 @@ impl Reading {
             outcomes: ends,
             output,
             page,
+            pushed,
             timed_out,
             untaken,
             why,
@@ -932,6 +933,7 @@ impl Reading {
             quarantine_unread: beside
                 .as_deref()
                 .and_then(|w| wire::Told::read(w).quarantine_unread),
+            files_pushed: *pushed,
         };
         if again {
             if let Some((_, r)) = run_of(line, run) {
@@ -1875,7 +1877,13 @@ fn key_held(line: &mut Line, now: &str, change: &form::Change) {
 
 /// Checks were asked for. Said with none, the ask has the runs that it
 /// wanted, and its last step went on.
-fn asked(line: &mut Line, now: &str, id: &str, checks: &[form::AskedCheck], revision: Rev) {
+fn asked(
+    line: &mut Line,
+    now: &str,
+    (id, again): (&str, bool),
+    checks: &[form::AskedCheck],
+    revision: Rev,
+) {
     let at = line.doc.asked.iter().position(|a| a.id == id);
     if checks.is_empty() {
         if let Some(a) = at.map(|at| &mut line.doc.asked[at]) {
@@ -1894,6 +1902,7 @@ fn asked(line: &mut Line, now: &str, id: &str, checks: &[form::AskedCheck], revi
             AskedChecks {
                 id: id.into(),
                 revision,
+                again,
                 checks: Vec::new(),
                 runs: Vec::new(),
                 failed: BTreeMap::new(),

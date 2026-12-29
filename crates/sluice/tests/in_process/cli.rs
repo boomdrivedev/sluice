@@ -12145,6 +12145,7 @@ fn start_of(f: &Fakes, claim: &str) -> sluice::pool_hand_over::Start {
             revision: launch.combination.clone(),
             checks: launch.checks.clone(),
             since: launch.since.clone(),
+            always: launch.always.clone(),
             system: launch.system.clone(),
             no_replay: launch.no_replay,
         },
@@ -13342,7 +13343,7 @@ fn a_pools_job_signs_an_asked_check_under_its_revision() {
 }
 
 /// run-signing's "A run that names its files counts as the same run without
-/// them": a pool's signed result whose passed check names a file, pushed,
+/// them": a pool's signed result whose passed check names a file
 /// ends the run with the outcomes it holds, and is kept in the store as it
 /// was signed.
 #[test]
@@ -13361,7 +13362,6 @@ fn a_signed_run_that_names_its_files_is_recorded() {
                 r.outcome = Outcome::Fail;
             }
         }
-        signed.run.pushed = Some(true);
         let statement = serde_json::to_value(signed.statement().unwrap()).unwrap();
         let subjects = statement["subject"].as_array().unwrap();
         assert_eq!(subjects.len(), 3, "two checks and one file");
@@ -15183,6 +15183,8 @@ fn from_the_pool(f: &Fakes, revision: &Rev, task: &str, passed: bool, when: &str
         attempts: None,
         tests: None,
         figures: Default::default(),
+        made: None,
+        again: false,
     };
     // The fakes sign a line as the host that records it does.
     f.world.signs_as("forge");
@@ -15220,6 +15222,7 @@ fn job_ends(f: &Fakes, results: &[(&str, bool)], why: &str, timed_out: bool) {
         at: Some("https://github.com/acme/widget/actions/runs/18234567890"),
         start: sluice_core::JobStart::Started,
         signature: None,
+        files_pushed: None,
     };
     let uncounted = sluice_core::Unsigned::Uncounted;
     assert!(pool_lead(f)
@@ -15523,6 +15526,100 @@ fn check_prints_the_example_of_each_state() {
     assert_eq!(refused["error"]["kind"], "refused");
     let message = refused["error"]["message"].as_str().unwrap();
     assert!(message.ends_with("has #soak"), "{message}");
+}
+
+/// `sluice-runs-named-checks-at-a-landed-revision-when-asked@6318db541193`:
+/// `sluice check --again` with no `--check`, or with `--status`, is a command
+/// line that sluice cannot read, and writes nothing. Each command that a
+/// refusal of it names has `--again` in it. One that is taken is a request of
+/// its own, beside a pass, and its wait exits by its own run.
+#[test]
+fn a_check_asked_again_is_refused_and_suggested_whole() {
+    let none = |_| -> bool { panic!("it does not wait") };
+    let (f, revision) = checked("[\"linux-x64\"]");
+    let short = revision.short();
+    let version = f.world.version("main");
+    let (code, out, _) = check(&f, &[short, "--again"], none);
+    assert_eq!(code, sluice::USAGE, "{out}");
+    assert!(out.contains("--again needs --check with a name"), "{out}");
+    let line = ["sluice", "check", short, "--check", "cli:e2e", "--again"];
+    let e = Cli::try_parse_from(line.iter().chain(&["--status"])).expect_err("no line it can read");
+    assert_ne!(e.exit_code(), 0, "the binary exits 64 for it: {e}");
+    assert!(Cli::try_parse_from(["sluice", "check", short]).is_err());
+
+    // Another branch holds it.
+    let other = f.world.work(&revision, &[("lib", Some("2"))]);
+    let first = f.world.init("bolt/x", &[(POLICY_PATH, POLICY)]);
+    let args = [first.as_str(), "--check", "cli:e2e", "--branch", "bolt/x"];
+    assert_eq!(check(&f, &args, none).0, 0);
+    f.world.set_branch("bolt/x", &other);
+    let args = [other.as_str(), "--check", "cli:e2e", "--again"];
+    let (code, out, _) = check(&f, &[&args[..], &["--json"]].concat(), none);
+    assert_eq!(code, CONFLICT, "{out}");
+    let refused: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        refused["error"]["next"],
+        serde_json::json!([format!(
+            "sluice check {other} --check 'cli:e2e' --branch bolt/x --again"
+        )])
+    );
+    assert_eq!(f.world.version("main"), version, "nothing was asked for");
+
+    // Beside its pass, a request of its own waits.
+    from_the_pool(&f, &revision, "cli:tools", true, ASKED_AT, 372_000);
+    let args = [short, "--check", "cli:tools", "--json"];
+    let read = |out: &str| -> serde_json::Value { serde_json::from_str(out).unwrap() };
+    let (_, out, _) = check(&f, &args, none);
+    assert_eq!(read(&out)["checks"][0]["state"], "passed");
+    assert_eq!(read(&out).get("request"), None);
+    let (code, out, _) = check(&f, &[&args[..], &["--again"]].concat(), none);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(read(&out)["checks"][0]["state"], "waiting");
+    assert!(read(&out)["request"].is_string(), "{out}");
+    let args = [short, "--check", "cli:tools", "--again", "--wait"];
+    let (code, out, _) = check(&f, &args, |_| false);
+    assert_eq!(code, sluice::STOPPED, "the pass there ends no wait: {out}");
+}
+
+/// A submit to a branch whose policy names no push, where the policy of the
+/// repository's default branch names one, is taken with a warning that names
+/// `[cache] push` and the branch's file. Nothing is said where both name a
+/// push, where neither does, and of the default branch.
+#[test]
+fn a_submit_to_a_branch_with_no_push_is_warned() {
+    let policy = |push: bool| {
+        let policy = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
+                      [branches.\"*\"]\nrequire = [\"#gate\"]\n";
+        match push {
+            true => format!("{policy}\n[cache]\npush = \"push {{folder}}\"\n"),
+            false => policy.to_string(),
+        }
+    };
+    for (default, branch, to, warned) in [
+        (true, false, "x", true),
+        (true, true, "x", false),
+        (false, false, "x", false),
+        (false, true, "main", false),
+        (true, false, "main", false),
+    ] {
+        let f = Fakes::new();
+        f.world
+            .init("main", &[(POLICY_PATH, &policy(default)), ("lib", "1")]);
+        f.world
+            .init("x", &[(POLICY_PATH, &policy(branch)), ("lib", "1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&f.world.tip(to), &[("lib", Some("2"))]);
+        f.world.session("unit/a", "agent-a", &head);
+        let (code, out) = sluice(&f, &["submit", to, "--worktree", "unit/a", "--no-wait"]);
+        assert_eq!(code, 0, "{out}");
+        let warning = "warning: x's .config/sluice.toml names no [cache] push, and main's does";
+        assert_eq!(
+            out.contains(warning),
+            warned,
+            "{default} {branch} {to}: {out}"
+        );
+        assert_eq!(out.contains("[cache]"), warned, "{out}");
+    }
 }
 
 /// satisfies: `a-read-of-sluice-changes-nothing`: `sluice check --status`

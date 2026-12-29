@@ -170,18 +170,18 @@ impl Sluice<'_> {
         home: Option<&str>,
         now: &str,
     ) -> Result<()> {
-        let wanted: Vec<(String, Rev)> = line
+        let wanted: Vec<(String, Rev, bool)> = line
             .doc
             .asked
             .iter()
             .filter(|a| a.checks.iter().any(|c| c.wanted))
-            .map(|a| (a.id.clone(), a.revision.clone()))
+            .map(|a| (a.id.clone(), a.revision.clone(), a.again))
             .collect();
-        for (ask, revision) in wanted {
+        for (ask, revision, again) in wanted {
             let open = asks::OpenAsked {
                 gate: self.gate_at(line, rules, home)?,
                 ask,
-                results: self.asked_results(&line.branch, &revision)?,
+                results: self.asked_results(&line.branch, &revision, again)?,
             };
             self.settle(line, now, Request::OpenAsked(open))
                 .or_waits()?;

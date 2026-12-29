@@ -424,6 +424,9 @@ pub struct CheckAsk {
     pub wait: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub json: bool,
+    /// Each check runs once more, whatever is known of it there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
 }
 
 fn is_zero(n: &i64) -> bool {

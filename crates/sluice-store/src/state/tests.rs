@@ -71,7 +71,7 @@ impl Git for FakeGit {
     fn sign(&self, _: &str, _: &[u8]) -> Result<Vec<SignedRun>> {
         Ok(Vec::new())
     }
-    fn verified(&self, _: &str, _: &[SignedRun]) -> Result<Vec<ResultLine>> {
+    fn verified(&self, _: &str, _: &[SignedRun]) -> Result<Vec<Vec<ResultLine>>> {
         Ok(Vec::new())
     }
     fn lists(&self, _: &str, _: &Rev, _: &Signs) -> Result<bool> {

@@ -518,7 +518,7 @@ claim as its one subject, by the SHA-256 of the claim's text.
 A result that failed, or that the task runner replayed, SHALL name no
 file, and a signed run SHALL name one file once. A run that breaks either
 SHALL count for nothing
-(`a-run-ends-with-the-push-of-its-cache-entries@ee8b1cb91132`, point 3).
+(`a-run-ends-with-the-push-of-its-cache-entries@f90f88c1f612`, point 3).
 
 #### Scenario: A failed check that names a file
 - **WHEN** a signed run's `cli:test` failed and names a file under its key
@@ -531,26 +531,6 @@ SHALL count for nothing
 #### Scenario: One file named by two results
 - **WHEN** two checks of a signed run hold one key and both have the subject `<key>.tar.gz`
 - **THEN** the run counts for nothing, and the warning names the file
-
-### Requirement: A signed run says whether it pushed its files
-A signed run in which a check names a file SHALL say in the annotation
-`pushed` of its executor whether
-the run pushed the files its results name, `true` or `false`. A run whose
-results name no file SHALL have no `pushed`. A run that breaks either
-SHALL count for nothing
-(`a-run-ends-with-the-push-of-its-cache-entries@ee8b1cb91132`, point 4).
-
-#### Scenario: A run that pushed, and one that did not
-- **WHEN** two signed runs name the same file, one with `pushed` true and one with `pushed` false
-- **THEN** sluice reads both, each with what it says
-
-#### Scenario: Files with no word of the push
-- **WHEN** a signed run names a file and has no `pushed`
-- **THEN** the run counts for nothing, and the warning says that it names files and does not say whether it pushed them
-
-#### Scenario: A push of no file
-- **WHEN** a signed run names no file and has `pushed`
-- **THEN** the run counts for nothing, and the warning says so
 
 ### Requirement: A landing passes a check that its combination cannot change with no signed result
 A landing SHALL pass a check by name that no trusted signer signed a
@@ -846,15 +826,15 @@ core.41).
 
 ### Requirement: A run counts the same whether or not it names its files
 
-sluice SHALL count each result of a signed run that names files as it
-counts the same result in the same run with no file and no `pushed`,
-whether the run pushed them or not and whether the policy names a push
-or not. A signed run MAY hold neither.
+On a branch that does not push its runs' files, sluice SHALL count each
+result of a signed run that names files as it counts the same result in
+the same run with no file, whether the run pushed them or not. On every
+branch it SHALL count so each result of a check that makes no file.
 
 #### Scenario: A run that names files
 
 - **WHEN** a signer `main` trusts signed a run whose `cli:build` passed
-  and names its file with `pushed` true, whose `cli:lint` passed, whose
+  and names its file, whose `cli:lint` passed, whose
   `cli:test` failed and whose `site:archive` was replayed
 - **THEN** a host reads the four results, each with the check, key,
   outcome, system, executor, limits and signer it reads from the same
@@ -862,7 +842,7 @@ or not. A signed run MAY hold neither.
 
 #### Scenario: Files that were not pushed
 
-- **WHEN** the same run says `pushed` false
+- **WHEN** the record says that the same run pushed nothing
 - **THEN** a host reads the same four results
 
 #### Scenario: A pool's run that names files
@@ -874,5 +854,49 @@ or not. A signed run MAY hold neither.
 
 #### Scenario: A run that names no files
 
-- **WHEN** a host reads a signed run with no file and no `pushed`
+- **WHEN** a host reads a signed run with no file
 - **THEN** it reads its results as those of any run
+
+### Requirement: A signed run says nothing of the push
+A signed run SHALL say nothing of a push, which comes after the signature.
+Whether its files were pushed SHALL be read from the record of its end
+alone. A check that made a file SHALL name it whether or not the policy
+names a push
+(`a-run-ends-with-the-push-of-its-cache-entries@f90f88c1f612`, point 4).
+
+#### Scenario: A run that made a file
+- **WHEN** a run's `cli:build` passed and left a file, on a branch whose policy names no push
+- **THEN** its signed result names the file with its digest, and says nothing of a push
+
+#### Scenario: A statement that says pushed
+- **WHEN** a signed run has an annotation `pushed`, `true` or `false`
+- **THEN** it is passed over as any annotation that sluice does not know, and the record of the run's end says whether its files were pushed (`a_signed_run_says_nothing_of_its_push` in `crates/sluice/src/signing/statement.rs`)
+
+### Requirement: A signed result has one stored form
+sluice SHALL write a signed result in one form, whether a host's key or a
+forge's workflow signed it: its one envelope, as JSON with the keys of each
+object sorted and no space between its parts. What a push writes and what
+the records give back SHALL be the same bytes
+(`a-landing-commit-names-the-signed-result-of-each-check-that-makes-files@1ba0b71e8f78`).
+
+#### Scenario: A host's result, from its record
+- **WHEN** a host signed a run, pushed it, and another host writes the result again from the records
+- **THEN** both are the same bytes
+
+#### Scenario: A bundle that the action wrote with other spacing
+- **WHEN** the bundle of a sign job has its keys in another order and spaces between them
+- **THEN** the push writes the envelope of it in the one form, with the material beside the signature, and the lead writes the same bytes from its record (`a_signed_result_has_one_stored_form_on_every_host` in `crates/sluice/src/signing/runs.rs`)
+
+### Requirement: The results that name files are in one signed result
+Where a run's results take more than one statement, those that name files
+SHALL be in the first, and the push SHALL write that one alone. Where they
+do not fit in one statement, the run SHALL be lost, naming the size and
+the bound.
+
+#### Scenario: A run of two statements
+- **WHEN** a host's run has 900,000 bytes of results, of which `cli:build` alone names a file
+- **THEN** the push writes the one signed result that holds `cli:build`, and the records hold each of them
+
+#### Scenario: A check reported twice
+- **WHEN** a run reports `cli:build` twice, and the later pass names its file
+- **THEN** the first signed result holds that pass, and the push writes it (`a_check_reported_twice_is_signed_in_two_statements` in `crates/sluice/src/signing/runs.rs`)

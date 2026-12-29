@@ -428,19 +428,20 @@ impl sluice_store::Git for BranchGit {
         }
     }
 
-    fn verified(&self, branch: &str, runs: &[SignedRun]) -> Result<Vec<ResultLine>> {
+    fn verified(&self, branch: &str, runs: &[SignedRun]) -> Result<Vec<Vec<ResultLine>>> {
         if runs.is_empty() {
             return Ok(Vec::new());
         }
         let signers = self.signers_of(branch)?;
-        let mut lines = Vec::new();
+        let mut each = Vec::new();
         for run in runs {
-            let Some(key) = signers.get(&run.signer) else {
-                continue;
+            let lines = match signers.get(&run.signer) {
+                Some(key) => self.verified_once(branch, run, key)?,
+                None => None,
             };
-            lines.extend(self.verified_once(branch, run, key)?.into_iter().flatten());
+            each.push(lines.unwrap_or_default());
         }
-        Ok(lines)
+        Ok(each)
     }
 
     /// As a run's signature names the key.

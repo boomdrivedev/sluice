@@ -125,8 +125,8 @@ Git SHALL hold the commits that the decisions made with their trailers,
 the lead ref, and the refs of submitted heads and combinations. A run's
 output and a list too long for its event SHALL be on the disk of the
 host that made them, under their digest, and the event SHALL name the
-digest and the host. The signed bundle of a pool's run SHALL be whole in
-the event of the run's end.
+digest and the host. The signed result of a pool's run SHALL be in the
+event of the run's end, with all that proves its signature.
 
 #### Scenario: A failed check
 

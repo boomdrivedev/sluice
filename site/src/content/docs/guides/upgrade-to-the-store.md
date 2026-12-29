@@ -111,6 +111,49 @@ host process start afresh as the new one, whatever is queued.
     it read of a branch by the branch's version, and the versions begin
     again.
 
+## Move every computer and the pool's action together
+
+This holds for every repository, whatever its policy says of a
+[`[cache]`](/reference/configuration/#cache-the-push-of-a-runs-files). Every
+computer that serves the repository, and the `action` of its
+[pool](/guides/pools/#github-actions), move to this version at once.
+
+This sluice names the files of each passed test in the result it signs, on a
+branch that pushes nothing too. An older sluice doesn't take such a result.
+If one runs the queue, it reads the good run of a newer one as signed by
+nobody, and blames the submission. One required test that makes files, such
+as a site's build, is enough for that. An older sluice also reads a
+`sluice check --again` as a plain `sluice check`.
+
+## Name the push, in this order
+
+Skip this if your policy has no
+[`[cache]`](/reference/configuration/#cache-the-push-of-a-runs-files) and
+needs none.
+
+Every landing commit of this sluice has a
+[`Sluice-Signed-Result`](/reference/state/#the-signed-results-a-landing-names)
+trailer. Once a branch has a landing with one, a release refuses a later
+landing without it. An older sluice writes none, so one host left behind
+stops your releases. Move every computer of the repository at once, then go
+on:
+
+1. **The computers.** Install the new sluice on each one that serves the
+   repository, by the steps above.
+2. **The workflow's action.** Set the pool's `action` to the release for this
+   version, as step 7 says.
+3. **The push on the default branch.** Add `[cache]` to its
+   `.config/sluice.toml`. The workflow runs from this branch, so a pool pushes
+   by this file.
+4. **The push on each open bolt.** Add the same table there. A bolt without
+   it lands with `Sluice-Signed-Result: none`, and `sluice submit` warns
+   of it.
+
+If you name the push on a bolt first, its pool gets no run of a test that
+makes files until the default branch names it too. `sluice status` says so.
+The first landing on each branch after its push is named runs each test that
+makes files once, whatever it changes.
+
 ## What was open
 
 An old record holds one file for each submission that wasn't finished, and

@@ -321,7 +321,8 @@ pub struct CandidateView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tasks: Option<Vec<TaskProgress>>,
     /// Each host that turned down a run of it still open, for what it lacks
-    /// of what the run asks of it, with why: what the combination waits
+    /// of what the run asks of it, and each pool that takes none of it while
+    /// its workflow pushes no file, with why: what the combination waits
     /// for (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waiting: BTreeMap<String, String>,
@@ -520,6 +521,7 @@ pub fn branch_view(read: BranchRead) -> Result<BranchView> {
                 .iter()
                 .filter(|r| r.state == RunState::Open && r.claim.is_none())
                 .flat_map(|r| r.declined.clone())
+                .chain(line.unpushing(&c.id))
                 .collect(),
             lost: c.runs.iter().filter_map(|r| r.lost.clone()).collect(),
             runs: c.runs.iter().map(RunView::of).collect(),
@@ -1291,6 +1293,7 @@ mod tests {
                 settings: Vec::new(),
                 unproven: Vec::new(),
                 quarantine_unread: None,
+                files_pushed: None,
             }
         };
         let run = |state: RunState, end: Option<bool>| {

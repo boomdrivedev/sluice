@@ -277,6 +277,7 @@ pub(crate) fn with_none(none: &[NotRun], now: &str) -> Ended {
         settings: Vec::new(),
         unproven: Vec::new(),
         quarantine_unread: None,
+        files_pushed: None,
     }
 }
 
@@ -295,6 +296,7 @@ pub(crate) fn failing(named: &[FailedTask], now: &str) -> Ended {
         settings: Vec::new(),
         unproven: Vec::new(),
         quarantine_unread: None,
+        files_pushed: None,
     }
 }
 
@@ -359,6 +361,10 @@ pub(crate) const NO_CLONE: &str = "its host has no clone of the repository any m
 /// with no outcome. The words hold nothing from outside, which the store can
 /// have refused.
 pub(crate) const RESULT_REFUSED: &str = "the store did not take its result";
+
+/// What the words begin with of a run whose push did not finish; what the
+/// command said follows them.
+pub(crate) const PUSH_FAILED: &str = "the push of its files failed: ";
 
 /// Why a run whose end holds no outcome, where a pass would name one, has
 /// none.

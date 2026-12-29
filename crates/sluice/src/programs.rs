@@ -35,6 +35,8 @@ pub struct Programs {
     host: Option<String>,
     /// What starts a run's supervisor.
     supervisors: Arc<dyn crate::runs::Supervisors>,
+    /// The ends of runs whose files are pushed.
+    ends: Arc<crate::run_push::Ends>,
 }
 
 impl std::fmt::Debug for Programs {
@@ -58,7 +60,20 @@ impl Programs {
             run,
             host,
             supervisors,
+            ends: Arc::default(),
         }
+    }
+
+    /// The same programs, each run's files pushed by `workers`.
+    pub fn with_workers(mut self, workers: Arc<dyn crate::run_push::Workers>) -> Programs {
+        self.ends = Arc::new(crate::run_push::Ends::by(workers));
+        self
+    }
+
+    /// The ends of runs whose files are pushed, one table for each clone of
+    /// these programs, so a repository bound afresh finds the ends that go.
+    pub fn ends(&self) -> &Arc<crate::run_push::Ends> {
+        &self.ends
     }
 
     /// What starts a run's supervisor.
@@ -138,9 +153,14 @@ impl Programs {
     }
 
     /// `call` run to its end or its limit through the child call, as it
-    /// ended. sluice halts no call of a program: its limit alone stops one.
+    /// ended: its limit alone stops it.
     pub fn ended(&self, call: Call) -> io::Result<Ended> {
-        self.run.output(call, &Halt::default())
+        self.ended_unless(call, &Halt::default())
+    }
+
+    /// As [`Programs::ended`], stopped too where `halt` is set.
+    pub fn ended_unless(&self, call: Call, halt: &Halt) -> io::Result<Ended> {
+        self.run.output(call, halt)
     }
 }
 

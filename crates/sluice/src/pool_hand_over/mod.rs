@@ -24,8 +24,8 @@ use crate::profiles::github::keyless::{self, Identity};
 use crate::signing::dsse::IN_TOTO;
 
 pub use documents::{
-    keep_files, results_of, unpack, FailedStart, HandOver, Of, RunEnd, RunInputs, SignedRun, Start,
-    Told, Unstarted, FILES, PROOF,
+    keep_files, left_by, results_of, unpack, FailedStart, HandOver, Of, RunEnd, RunInputs,
+    SignedRun, Start, Told, Unstarted, FILES, PROOF,
 };
 
 /// The bytes of the statement that `bundle` holds, as they were signed. Its

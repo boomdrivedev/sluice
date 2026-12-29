@@ -280,6 +280,11 @@ notify-debouncer-full = "=0.6.0"
 zip = { version = "=9.2.1", default-features = false, features = [
   "deflate-flate2-zlib-rs",
 ] }
+# moon's archive of a task, written again without the log in it. The release
+# that zip takes, with the same backend.
+flate2 = { version = "=1.1.11", default-features = false, features = [
+  "zlib-rs",
+] }
 
 # Every sluice process raises its soft limit on open files to its hard
 # limit as it starts, as far as the system lets one process open (macOS's

@@ -86,9 +86,9 @@ does, with three differences:
 - **The targets.** sluice runs the tasks the branch's `require` names
   that the combination affects, with everything that depends on them, where
   `moon ci` runs every affected task.
-- **Base and head.** sluice sets `MOON_BASE` and `MOON_HEAD` to the
+- **The change.** sluice hands moon the files that differ between the
   branch's tested revision and the combination, so moon never has to
-  guess them from a CI provider.
+  guess a base and a head from a CI provider.
 - **No sharding.** sluice splits work by system and host, never with
   `--job`.
 
@@ -864,6 +864,14 @@ trusts recorded a pass for the same inputs on the same system. When
 none has, the test runs again without the cache. `"cache"`, which once
 let any replay count, is ignored, and `sluice status` warns of it.
 
+A test that makes files asks more of an earlier pass, on a branch that
+[pushes them](#cache-the-push-of-a-runs-files). The earlier run must have
+pushed its files, and its result must have been signed at most 7 days ago.
+Otherwise the test runs again without the cache, and pushes them. sluice asks
+this when a run ends and again when the work lands. A pass that grew too old
+between the two runs that test once more, and blames nobody. A run of the
+combination itself counts whatever its age.
+
 ### `confined`
 
 On a branch with a `remote`, in a policy with `[signers]`,
@@ -1117,14 +1125,38 @@ the run's files, so write it where your command takes that folder.
 sluice refuses a `[cache]` with no `push`, a `push` that isn't a string or
 has no `{folder}`, and any other key, naming `[cache]` and the key.
 
-A [pool on GitHub](/guides/pools/#github-actions) runs the push, in the
-job that signs the run and before it signs. It pushes the files that the
-run's passed checks made, each named by its check's key, and runs none of
-the combination's code. The command is the one named at the commit that the
-workflow runs from, `GITHUB_SHA`, and runs in a checkout of that commit. So
-a push named on the branch of the signer's `ref`, such as `main`, serves the
-runs of every branch. A push that fails fails the job, so nothing of the run is
-signed. A host runs no push.
+Every run of the branch whose checks made files ends with this push, once,
+on a computer and in a [pool](/guides/pools/#github-actions) alike. sluice
+first signs the run's result, then pushes, and only then records the run. The
+folder holds:
+
+- each file that a passed check of the run made, named by the check's key.
+  With moon, that is the archive of a task that declares `outputs`, without
+  the log that moon keeps in it. What the check printed stays on the machine
+  that ran it, so a check restored from the cache shows no log.
+- `signed-result.json`, the run's signed result, which names each file with
+  its SHA-256.
+
+On a computer, the command is the one that the policy names at the branch's
+current revision, and it runs in a checkout of that revision. In a pool it's
+the one named at the commit that the workflow runs from, `GITHUB_SHA`, in a
+checkout of that commit. So name the push on your default branch as well as on
+each branch that pushes. A submission that changes the command changes no push
+of its own run. The branch keeps testing other work while a run pushes.
+
+A push has 15 minutes, and a run's files can be 2 GiB together. A push that
+exits with another status than 0, takes longer, or has more to push gives the
+run no result: nothing of it is recorded as passed, and its tests run again.
+After three such runs in a row, the combination fails, and the submission
+shows what the command said.
+
+These runs push nothing:
+
+- a run whose passed checks made no file
+- a run of a branch whose policy names no push
+- a run of a branch whose results count unsigned, with no `remote` or signer
+- `sluice exec` in your own worktree
+- a pull request's own run on its head
 
 A sluice older than the release that reads `[cache]` refuses the whole
 policy for it, as it refuses every table it does not know. Add the table

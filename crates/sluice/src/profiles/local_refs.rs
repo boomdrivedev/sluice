@@ -1123,6 +1123,15 @@ impl Branch for LocalRefs {
         Ok(self.base(rev, tip)? == Some(rev))
     }
 
+    fn message(&self, rev: &Rev) -> Result<String> {
+        let id = self.id(rev)?;
+        let failed = |e: &dyn std::fmt::Display| anyhow!("reading the message of {rev}: {e}");
+        let repo = self.repo();
+        let commit = repo.find_commit(id).map_err(|e| failed(&e))?;
+        let message = commit.message_raw().map_err(|e| failed(&e))?;
+        Ok(message.to_string())
+    }
+
     fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>> {
         let (onto_id, head_id) = (self.id(onto)?, self.id(head)?);
         let failed = |e: &dyn std::fmt::Display| anyhow!("the commits of {head} {onto} lacks: {e}");

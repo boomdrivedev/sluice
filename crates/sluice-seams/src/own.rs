@@ -96,6 +96,10 @@ pub struct Own {
     /// The open runs that no live executor may take, as the lead last looked:
     /// each by the combination or the ask that has it, and its place there.
     pub unplaceable: BTreeSet<(String, usize)>,
+    /// The pools that take none of an open run, since it holds a check that
+    /// makes files and the policy that the pool's workflow runs from names no
+    /// push, each by the run and the pool, with why, as the lead last looked.
+    pub unpushing: BTreeMap<(String, usize, String), String>,
     /// The keys of the outcomes whose push to a session its carrier refused:
     /// each waits in its inbox, and is pushed no more.
     pub unhanded: BTreeSet<String>,

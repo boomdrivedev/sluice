@@ -237,6 +237,7 @@ fn start_of(launch: &seams::Launch) -> Start {
             revision: launch.combination.clone(),
             checks: launch.checks.clone(),
             since: launch.since.clone(),
+            always: launch.always.clone(),
             system: launch.system.clone(),
             no_replay: launch.no_replay,
         },
@@ -329,6 +330,17 @@ impl Pooled {
             "--out",
             &self.path("sign"),
         ];
+        self.of_workflow(|| sluice_with(&self.f, true, &args))
+    }
+
+    /// `sluice job bundle` of the bundle that the action made of what the sign
+    /// job wrote, with `files` as the folder of the run's files.
+    fn job_bundle(&self, files: Option<&str>) -> anyhow::Result<(i32, String)> {
+        let path = self.path("attestation.json");
+        std::fs::write(&path, bundle(&self.signed())).unwrap();
+        let event = self.event();
+        let mut args = vec!["job", "bundle", "--event", &event, "--bundle", &path];
+        args.extend(files.iter().flat_map(|files| ["--files", files]));
         let checkout = Checkouts {
             of: &self.f.checkout,
             dir: self.dir.join("places"),
@@ -338,6 +350,25 @@ impl Pooled {
             ..self.f.seams()
         };
         self.of_workflow(|| sluice_on(&self.f, seams, true, &args))
+    }
+
+    /// `sluice job sign`, then `sluice job bundle` with the folder that it
+    /// left, as sluice's action runs them.
+    fn signs_and_hands_over(&self) -> anyhow::Result<String> {
+        let (code, said) = self.job_sign()?;
+        assert_eq!(code, 0, "{said}");
+        let (code, then) = self.job_bundle(Some(&self.path("sign/files")))?;
+        assert_eq!(code, 0, "{then}");
+        Ok(said + &then)
+    }
+
+    /// The files of the checks that the sign job signed, by name.
+    fn named(&self) -> Vec<String> {
+        let results = self.signed().run.results;
+        results
+            .iter()
+            .flat_map(|r| r.files.keys().cloned())
+            .collect()
     }
 
     /// `f` as a job of a workflow run that was started on `main`.
@@ -532,8 +563,79 @@ impl Launcher for LeftBy {
         Ok(Some(Handed {
             signed,
             at: Some(self.1.clone()),
+            commit: None,
         }))
     }
+}
+
+/// The same, of a workflow run that GitHub says ran from this commit.
+struct FromCommit(LeftBy, Rev);
+
+impl Launcher for FromCommit {
+    fn launch(&self, launch: &sluice_seams::Launch) -> anyhow::Result<()> {
+        self.0.launch(launch)
+    }
+
+    fn job(
+        &self,
+        kind: &(String, Setting),
+        runners: &std::collections::BTreeMap<String, String>,
+        claim: &str,
+        remote: Option<&str>,
+    ) -> anyhow::Result<sluice_seams::Job> {
+        self.0.job(kind, runners, claim, remote)
+    }
+
+    fn wake(&self, k: &(String, Setting), b: &str, r: Option<&str>) -> anyhow::Result<()> {
+        self.0.wake(k, b, r)
+    }
+
+    fn handed(&self, asked: &Asked<'_>) -> anyhow::Result<Option<Handed>> {
+        let commit = Some(self.1.clone());
+        let handed = self.0.handed(asked)?;
+        Ok(handed.map(|handed| Handed { commit, ..handed }))
+    }
+}
+
+/// `a-run-ends-with-the-push-of-its-cache-entries@f90f88c1f612`: whether a
+/// pool's run pushed its files is what the policy says at the commit that
+/// GitHub names with the workflow run, one that names the pool and a push. The
+/// job's own signed result is the same each time. A run that names no file
+/// says nothing of a push.
+#[test]
+fn a_pools_push_is_read_from_the_workflow_runs_commit() {
+    support::in_kit(|kit| {
+        let pushing = format!("{POLICY}\n[cache]\npush = \"touch {{folder}}/pushed\"\n");
+        let of_no_pool = pushing.replace("[pools.forge]", "[pools.other]");
+        for (name, at, makes, says) in [
+            ("commit-pushes", pushing.as_str(), true, Some(true)),
+            ("commit-pushes-nothing", POLICY, true, Some(false)),
+            ("commit-of-no-pool", of_no_pool.as_str(), true, Some(false)),
+            ("commit-and-no-file", pushing.as_str(), false, None),
+        ] {
+            let p = Pooled::under(&kit, name, &pushing);
+            let (code, said) = p.job_run(true);
+            assert_eq!(code, 0, "{said}");
+            if makes {
+                p.leaves_a_file();
+            }
+            p.signs_and_hands_over().unwrap();
+            assert_eq!(p.named().is_empty(), !makes, "{name}");
+            let world = &p.f.world;
+            let commit = world.work(&world.tip("main"), &[(POLICY_PATH, Some(at))]);
+            let left = LeftBy(Ok(p.signed()), LOG.into());
+            recorded_from(&p.f, Box::new(FromCommit(left, commit)));
+            let ends: Vec<Option<bool>> = world
+                .events()
+                .into_iter()
+                .filter_map(|e| match e {
+                    sluice_events::Event::RunFinished(e) => Some(e.files_pushed),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ends, [says], "{name}");
+        }
+    });
 }
 
 /// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another@89dc85db267d`:
@@ -557,6 +659,62 @@ fn a_run_job_reads_and_writes_no_record() {
         world.refuse_state_reads("main", None);
         assert_eq!(world.version("main"), version, "no state written");
         assert_eq!(world.results_log(), results, "nothing recorded");
+    });
+}
+
+/// `a-landing-commit-names-the-signed-result-of-each-check-that-makes-files@1ba0b71e8f78`:
+/// a pool's run of work on a revision that names no signed result of a check
+/// that makes files is given that check as one that always runs, and its job
+/// runs it though the work does not change it, and no other. The inputs of a
+/// run with no such check do not have the key.
+#[test]
+fn a_run_job_runs_the_checks_that_no_trailer_names() {
+    support::in_kit(|kit| {
+        let p = Pooled::new(&kit, "no-check-always-runs");
+        let inputs = p.start.inputs().unwrap();
+        assert!(!inputs["run"].contains("always"), "{inputs:?}");
+
+        // `main` lands the push, judged by the gate before it, on a host.
+        let f = Fakes::new();
+        let files = [(POLICY_PATH, POLICY), ("a/lib", "a1"), ("b/lib", "b1")];
+        f.world.init("main", &files);
+        f.world.task("a:test", "a/");
+        f.world.task("b:test", "b/");
+        f.world.makes_files("b:test");
+        f.world.be_host("a");
+        f.world.signs_as("box");
+        let policy = format!("{POLICY}\n[cache]\npush = \"push {{folder}}\"\n");
+        let work = |name: &str, path: &str, content: &str| {
+            let head = f.world.work(&f.world.tip("main"), &[(path, Some(content))]);
+            f.world.session(name, "agent", &head);
+            submit(&f, name)
+        };
+        let named = work("unit/push", POLICY_PATH, &policy);
+        let landed = |id: u64| lead(&f).state(id).unwrap().unwrap().landed_as;
+        for _ in 0..16 {
+            lead(&f).step("main").unwrap();
+        }
+        assert!(landed(named).is_some(), "{:?}", lead(&f).state(named));
+
+        f.world.no_room();
+        work("unit/page", "docs/page", "1");
+        lead(&f).step("main").unwrap();
+        let launches = f.world.launches();
+        let launch = launches.last().expect("a job is started");
+        assert_eq!(launch.since, Some(f.world.tip("main")));
+        assert_eq!(launch.always, ["b:test"]);
+        let start = start_of(launch);
+        assert!(start.inputs().unwrap()["run"].contains(r#""always":["b:test"]"#));
+        f.world.be_host("runner");
+        let dir = support::folder(&kit, "always-runs").as_path().to_path_buf();
+        let p = Pooled { f, start, dir };
+        let (code, out) = p.job_run(true);
+        assert_eq!(code, 0, "{out}");
+        let RunEnd::Reported(report) = p.left() else {
+            panic!("the run ended with no report");
+        };
+        let ran: Vec<&str> = report.tasks.iter().map(|t| t.task.as_str()).collect();
+        assert_eq!(ran, ["b:test"]);
     });
 }
 
@@ -902,7 +1060,6 @@ fn a_sign_job_runs_no_file_of_the_tree() {
         assert_eq!(signed.run.claim.as_deref(), Some(p.start.claim.as_str()));
         assert_eq!(signed.run.combination, p.start.run.revision);
         assert_eq!(signed.run.claims.system, "macos-arm64");
-        assert_eq!(signed.run.pushed, None);
     });
 }
 
@@ -969,35 +1126,45 @@ fn a_failed_check_is_signed_as_a_fail() {
     });
 }
 
-/// satisfies: `a-run-ends-with-the-push-of-its-cache-entries@62a8b66bb680`: a
-/// push of the run's files that fails fails the sign job, and nothing is
-/// signed of any check; the checkout it was to run in is released.
+/// satisfies: `a-run-takes-the-same-steps-on-every-machine@3b672e481dce`: the
+/// sign job signs and leaves the run's files, and the push comes after. One
+/// that fails fails the job, so nothing is handed over, in the command's
+/// words; the checkout that it ran in is released.
 #[test]
 fn a_failed_step_voids_the_run() {
     support::in_kit(|kit| {
-        let policy = format!("{POLICY}\n[cache]\npush = \"false {{folder}}\"\n");
+        let push = "echo 'quota exceeded' >&2; false {folder}";
+        let policy = format!("{POLICY}\n[cache]\npush = \"{push}\"\n");
         let p = Pooled::under(&kit, "sign-push-fails", &policy);
         assert_eq!(p.job_run(true).0, 0);
         p.leaves_a_file();
-        let why = p.job_sign().expect_err("the push fails");
+        assert_eq!(p.job_sign().unwrap().0, 0);
+        let files = p.path("sign/files");
+        let why = p.job_bundle(Some(&files)).expect_err("the push fails");
         let why = format!("{why:#}");
-        assert!(why.contains("pushing the run's files: false "), "{why}");
-        assert!(!p.dir.join("sign/statement.json").exists());
+        assert!(why.contains("pushing the run's files: "), "{why}");
+        assert!(why.contains("quota exceeded"), "{why}");
         let pushed = p.f.world.made_places().last().cloned().unwrap();
         assert!(pushed.ends_with("/push"), "{pushed}");
         assert!(p.f.world.released_places().contains(&pushed));
     });
 }
 
-/// satisfies: `a-run-ends-with-the-push-of-its-cache-entries@62a8b66bb680`: the
-/// sign job runs the push that the policy names at the commit its workflow
-/// runs from, in a checkout of that commit, for a run of any branch. A push
-/// that the branch of the run names is not run.
+/// satisfies: `a-run-takes-the-same-steps-on-every-machine@3b672e481dce`:
+/// the job that signs pushes the files by the command that the policy names
+/// at the commit its workflow runs from, in a checkout of that commit, for a
+/// run of any branch, once the result is signed. It pushes them with that
+/// signed result. A push that the branch of the run names is not run. A file
+/// is named in the signed result whether or not a push is named.
 #[test]
 fn a_sign_job_pushes_by_the_commit_its_workflow_runs_from() {
     support::in_kit(|kit| {
         let push = |by: &str| {
-            format!("{POLICY}\n[cache]\npush = \"cp revision {{folder}}/../../../../{by}\"\n")
+            let to = "{folder}/../../..";
+            format!(
+                "{POLICY}\n[cache]\npush = \"cp revision {to}/{by}; ls {{folder}} > {to}/{by}.held\"\n"
+            )
+            .replace("{to}", to)
         };
         for (name, main, pushes) in [
             ("push-of-main", push("of-main"), true),
@@ -1005,14 +1172,76 @@ fn a_sign_job_pushes_by_the_commit_its_workflow_runs_from() {
         ] {
             let p = Pooled::for_a_branch(&kit, name, &main, &push("of-x"));
             p.leaves_a_file();
-            let (code, said) = p.job_sign().unwrap();
+            let left = |by: &str| std::fs::read_to_string(p.dir.join("sign").join(by)).ok();
+            assert_eq!(p.job_sign().unwrap().0, 0);
+            assert_eq!(left("of-main"), None, "the signing pushes nothing");
+            let named = p.named();
+            let [file] = &named[..] else {
+                panic!("one file is named: {named:?}");
+            };
+            assert!(p.dir.join("sign/files").join(file).is_file());
+            let (code, said) = p.job_bundle(Some(&p.path("sign/files"))).unwrap();
             assert_eq!(code, 0, "{said}");
-            assert_eq!(p.signed().run.pushed, pushes.then_some(true), "{said}");
-            let left = |by: &str| std::fs::read_to_string(p.dir.join(by)).ok();
             let tip = p.f.world.tip("main").to_string();
             assert_eq!(left("of-main"), pushes.then_some(tip));
+            let held = format!("{file}\nsigned-result.json\n");
+            assert_eq!(left("of-main.held"), pushes.then_some(held));
             assert_eq!(left("of-x"), None, "{said}");
         }
+    });
+}
+
+/// A run that made files is not handed over where the policy names a push and
+/// the job gives no folder, or one whose file is not the one that was signed.
+/// The words say which.
+#[test]
+fn a_sign_job_pushes_only_the_files_it_signed() {
+    support::in_kit(|kit| {
+        let push = format!("{POLICY}\n[cache]\npush = \"touch {{folder}}/../../../ran\"\n");
+        let p = Pooled::under(&kit, "push-of-another-file", &push);
+        assert_eq!(p.job_run(true).0, 0);
+        p.leaves_a_file();
+        assert_eq!(p.job_sign().unwrap().0, 0);
+        let why = format!("{:#}", p.job_bundle(None).expect_err("no folder"));
+        assert!(why.contains("--files"), "{why}");
+        let file = p.named().remove(0);
+        std::fs::write(p.dir.join("sign/files").join(&file), "another").unwrap();
+        let files = p.path("sign/files");
+        let why = format!(
+            "{:#}",
+            p.job_bundle(Some(&files)).expect_err("another file")
+        );
+        assert!(why.contains(&format!("{file} has the digest")), "{why}");
+        assert!(!p.dir.join("sign/ran").exists(), "nothing is pushed");
+    });
+}
+
+/// satisfies: `a-run-takes-the-same-steps-on-every-machine@3b672e481dce`: the
+/// key of a file holds under the policy of the workflow's own commit too,
+/// whatever runner the branch of the run names. A result whose key that
+/// refuses is left out with its file, and the log says why; one that names no
+/// file is signed by the policy at the run's base.
+#[test]
+fn a_sign_job_holds_a_files_key_by_its_own_commits_policy() {
+    support::in_kit(|kit| {
+        let of_main = POLICY.replace("runner = \"fake\"", "runner = \"moon\"");
+        let p = Pooled::for_a_branch(&kit, "key-by-own-policy", &of_main, POLICY);
+        p.leaves_a_file();
+        let RunEnd::Reported(report) = p.left() else {
+            panic!("the run reported");
+        };
+        let making = report.tasks[0].task.clone();
+        p.f.world.refuses_under("moon", &making);
+        let (code, said) = p.job_sign().unwrap();
+        assert_eq!(code, 0, "{said}");
+        let why = format!("not signed: {making}: moon does not bear out the key");
+        assert!(said.contains(&why), "{said}");
+        let signed = p.signed();
+        let checks: Vec<_> = signed.run.results.iter().map(|r| &r.check).collect();
+        assert_eq!(checks, [&report.tasks[1].task]);
+        assert!(p.named().is_empty());
+        assert!(!p.dir.join("sign/files").exists());
+        assert_eq!(signed.told.left[0].task, making);
     });
 }
 
@@ -1033,11 +1262,10 @@ fn a_sign_job_of_a_pool_that_its_own_commit_does_not_name_signs() {
             let setup = ["job", "setup", "--event", &p.event(), "--sign", "--json"];
             let (code, said) = p.of_workflow(|| sluice_with(&p.f, true, &setup)).unwrap();
             assert_eq!((code, said.trim()), (0, r#"{"pool":"forge","setup":[]}"#));
-            let (code, said) = p.job_sign().unwrap();
-            assert_eq!(code, 0, "{name}: {said}");
+            let said = p.signs_and_hands_over().unwrap();
+            assert!(!said.contains("pushed"), "{name}: {said}");
             let signed = p.signed();
             assert_eq!(signed.run.results.len(), 2, "{name}");
-            assert_eq!(signed.run.pushed, None, "{name}");
         }
     });
 }
@@ -1196,6 +1424,7 @@ impl Launcher for Leaves {
                 bundle: self.1.clone(),
             })),
             at: Some(LOG.into()),
+            commit: None,
         }))
     }
 }

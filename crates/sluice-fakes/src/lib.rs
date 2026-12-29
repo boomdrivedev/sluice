@@ -26,7 +26,7 @@ use sluice_core::machine::log::read::{read, Place as EventPlace};
 use sluice_core::machine::log::results::{self, OfRun};
 use sluice_core::machine::{new_id, with_kept, Branch as QueueBranch, BranchKey, Brought, Turn};
 use sluice_core::policy::POLICY_PATH;
-use sluice_core::records::{parse_lines, to_line, ResultKind, ResultLine};
+use sluice_core::records::{parse_lines, to_line, Made, ResultKind, ResultLine};
 use sluice_core::{Clock, Seams, Sluice};
 use sluice_events::host::Event as HostEvent;
 use sluice_events::{v8, Event};
@@ -36,7 +36,7 @@ use sluice_seams::NumberedEvent;
 use sluice_seams::{
     ActCame, Adopted, Alive, Approval, Approvals, AtBound, BaseCheck, BesideWhy, Branch, Changes,
     CheckFigures, CheckedOut, Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery,
-    Driver, Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, Hand, Holder,
+    Driver, Ending, Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, Hand, Holder,
     HostCopy, HostRun, KeptHere, KeptOutTask, Landed, LandingCommit, LastResult, Listed, Listing,
     Looked, Merges, Moved, Network, NextNumber, NotRun, Notification, OpenAct, Outcome, Over, Own,
     Part, Place, PreviewEnd, PreviewPlace, Progress, Proof, Pushing, ReadRefused, Reading, Reads,
@@ -365,6 +365,22 @@ struct Inner {
     /// Tasks that print nothing of their own, as a `[tests] command`'s
     /// do: only the run's output names them.
     silent: BTreeSet<String>,
+    /// The tasks that declare outputs, whose passes make files.
+    makes_files: BTreeSet<String>,
+    /// The runners, as a policy names them, that bear out no key of a task.
+    refused_under: BTreeSet<(String, String)>,
+    /// The words each push fails with, while set.
+    push_fails: Option<String>,
+    /// Each push that is started does not end, while set.
+    push_waits: bool,
+    /// Each push of a run's files, in the order they were started.
+    run_pushes: Vec<RunPush>,
+    /// How each run's end stands, by its run: the push that it started, and
+    /// how that ended.
+    ending: BTreeMap<String, Ending>,
+    /// The signed results of each run that wait for its end, with the results
+    /// that the end records once it stands, by the run.
+    signed_runs: BTreeMap<String, (Vec<Vec<u8>>, Option<Vec<ResultLine>>)>,
     skip: BTreeSet<String>,
     kept_out: BTreeSet<String>,
     /// Asking the runner which required checks it keeps out of CI fails,
@@ -2785,6 +2801,41 @@ impl World {
         })
     }
 
+    /// From now, `task` declares outputs: each pass of it that runs makes a
+    /// file.
+    pub fn makes_files(&self, task: &str) {
+        self.0.locked().makes_files.insert(task.into());
+    }
+
+    /// From now, no key of `task` that a run job hands over is borne out
+    /// under the runner `runner` of a policy.
+    pub fn refuses_under(&self, runner: &str, task: &str) {
+        let mut inner = self.0.locked();
+        inner.refused_under.insert((runner.into(), task.into()));
+    }
+
+    /// From now, each push of a run's files fails with `words`; `None` lets
+    /// it end well again.
+    pub fn push_fails(&self, words: Option<&str>) {
+        self.0.locked().push_fails = words.map(str::to_string);
+    }
+
+    /// Whether each push of a run's files that is started goes on.
+    pub fn push_waits(&self, waits: bool) {
+        self.0.locked().push_waits = waits;
+    }
+
+    /// The host process stops while each push that goes is going: what it
+    /// signed is on no record, and nothing says that it was pushed.
+    pub fn stops_in_its_pushes(&self) {
+        self.0.locked().ending.clear();
+    }
+
+    /// Each push of a run's files that was started, in order.
+    pub fn run_pushes(&self) -> Vec<RunPush> {
+        self.0.locked().run_pushes.clone()
+    }
+
     /// With `Some(store)`, from now on each ran pass of a run is unkept,
     /// its record not in `store`, naming its own key as the missing
     /// record's, and no longer proven; fails, the tasks a check was failed
@@ -3009,7 +3060,7 @@ impl World {
                     .chain(old.keys())
                     .filter(|p| prefixes.iter().any(|x| p.starts_with(x)))
                     .any(|p| tree.get(p) != old.get(p));
-                if !changed {
+                if !changed && !request.always.contains(&t.name) {
                     continue;
                 }
             }
@@ -3395,12 +3446,62 @@ impl World {
         Ok(counted)
     }
 
+    /// Those of `tasks` that declare outputs.
+    fn making(inner: &Inner, tasks: &[String]) -> Vec<String> {
+        let making = tasks.iter().filter(|t| inner.makes_files.contains(*t));
+        making.cloned().collect()
+    }
+
+    /// `lines` as this host signs them. The payload holds the results that the
+    /// gate reads, as hexadecimal digits, and a key that no policy lists signs
+    /// none.
+    fn signed(inner: &Inner, lines: &[u8]) -> Result<Signed> {
+        let counted = World::counted(inner, lines)?;
+        if let Some(task) = &inner.too_large {
+            if parse_lines::<ResultLine>(lines)?
+                .iter()
+                .any(|l| l.task == *task)
+            {
+                let words = format!("the result of {task} is too large");
+                return Err(sluice_seams::too_large::ResultTooLarge(words).into());
+            }
+        }
+        let runs = inner.signer.iter().filter(|_| !counted.is_empty());
+        let runs: Vec<SignedRun> = runs
+            .map(|signer| SignedRun {
+                signer: signer.clone(),
+                payload_type: FAKE_RESULTS.into(),
+                payload: counted.iter().map(|b| format!("{b:02x}")).collect(),
+                signatures: vec![(None, "ZmFrZQ==".into())],
+                material: None,
+            })
+            .collect();
+        let counted = match runs.first() {
+            Some(run) => payload_of(&run.payload),
+            None => counted,
+        };
+        Ok(Signed { runs, counted })
+    }
+
     /// The results of `run` stand, unless something asks that they are signed:
     /// then those stand that a signature bears out.
     fn record(inner: &mut Inner, branch: &str, run: OfRun) {
         let own = World::kept(inner, branch).starts_with("here@");
         if own || inner.signer.is_none() {
             inner.results.extend(run.lines.iter().flat_map(to_line));
+        }
+    }
+
+    /// The signed results of the run `id` stand among the results once its end
+    /// does, which says whether its files were pushed.
+    fn join(inner: &mut Inner, id: &str) {
+        let Some((signed, Some(ended))) = inner.signed_runs.get_mut(id) else {
+            return;
+        };
+        for lines in std::mem::take(signed) {
+            let lines = parse_lines(&lines).expect("result lines");
+            let lines = results::of_signed(lines, ended);
+            inner.results.extend(lines.iter().flat_map(to_line));
         }
     }
 
@@ -3480,6 +3581,15 @@ impl World {
         if !counts {
             return false;
         }
+        let ended = match (event, &run) {
+            (Event::RunFinished(e), Some(run)) => Some((&e.run_id, run.lines.clone())),
+            (Event::AgentRunFinished(e), _) => Some((&e.run_id, results::of_agent(e, files).lines)),
+            _ => None,
+        };
+        if let Some((id, lines)) = ended {
+            inner.signed_runs.entry(id.clone()).or_default().1 = Some(lines);
+            World::join(inner, id);
+        }
         if let Some(run) = run {
             World::record(inner, &line.branch, run);
         }
@@ -3487,10 +3597,9 @@ impl World {
         match event {
             // A run that a forge signed is read by the results beside it.
             Event::RunResultSigned(e) if e.payload_type == FAKE_RESULTS => {
-                let digit = |b: u8| (b as char).to_digit(16).unwrap_or_default() as u8;
-                let pairs = e.payload.as_bytes().chunks(2);
-                let bytes = pairs.map(|p| digit(p[0]) << 4 | digit(p[1]));
-                inner.results.extend(bytes);
+                let run = inner.signed_runs.entry(e.run_id.clone()).or_default();
+                run.0.push(payload_of(&e.payload));
+                World::join(inner, &e.run_id);
             }
             Event::ExternalCallStarted(e) => {
                 inner.acts_begun.insert(e.call_id.clone());
@@ -4731,6 +4840,13 @@ impl Branch for FakeBranch {
         Ok(made)
     }
 
+    fn message(&self, rev: &Rev) -> Result<String> {
+        let inner = self.0 .0.locked();
+        let commit = inner.commits.get(rev);
+        let commit = commit.ok_or_else(|| anyhow!("{rev} is no commit here"))?;
+        Ok(commit.message.clone())
+    }
+
     /// As a clone answers it: a `tip` that this host lacks cannot be read,
     /// and a `rev` that it lacks is in nothing read here.
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool> {
@@ -5502,6 +5618,16 @@ impl Tests for FakeTests {
         }
     }
 
+    fn workflow_branch(&self, signer: &(String, sluice_seams::Setting)) -> Option<String> {
+        let sluice_seams::Setting::Tables(of) = &signer.1 else {
+            return None;
+        };
+        match of.first()?.get("ref")? {
+            sluice_seams::Setting::Text(r) => Some(r.trim_start_matches("refs/heads/").into()),
+            _ => None,
+        }
+    }
+
     fn cannot_ask(&self, _kind: &str) -> Option<String> {
         self.0 .0.locked().pools_unasked.clone()
     }
@@ -5636,6 +5762,7 @@ impl Tests for FakeTests {
                 None => proof.proven.push(t.task.clone()),
             }
         }
+        proof.makes_files = World::making(&inner, &proof.proven);
         for t in &report.dependencies {
             if let Some(r) = refuse(t) {
                 proof.refused.push(r);
@@ -5676,17 +5803,32 @@ impl Tests for FakeTests {
     fn proven_from(
         &self,
         dir: &std::path::Path,
+        _files: &std::path::Path,
         revision: &Rev,
-        _tests: &sluice_seams::Settings,
+        tests: &sluice_seams::Settings,
         report: &RunReport,
     ) -> Result<Proof> {
         let inner = self.0 .0.locked();
+        let runner = match tests.get("runner") {
+            Some(Setting::Text(runner)) => runner.clone(),
+            _ => String::new(),
+        };
         let keys = std::fs::read_to_string(dir.join("keys")).unwrap_or_default();
         let kept = |t: &TaskResult| keys.lines().any(|l| l == format!("{} {}", t.task, t.hash));
         let mut proof = Proof::default();
         for t in report.tasks.iter().chain(&report.dependencies) {
             if let Some(r) = World::key_refusal(&inner, t, revision) {
                 proof.refused.push(r);
+            } else if inner
+                .refused_under
+                .contains(&(runner.clone(), t.task.clone()))
+            {
+                proof.refused.push(sluice_seams::Refused {
+                    task: t.task.clone(),
+                    key: t.hash.clone(),
+                    why: format!("{runner} does not bear out the key of {}", t.task),
+                    file: None,
+                });
             } else if kept(t) {
                 proof.proven.push(t.task.clone());
             } else if matches!(t.source, Source::Ran { .. }) && t.outcome == Outcome::Pass {
@@ -5698,7 +5840,64 @@ impl Tests for FakeTests {
                 });
             }
         }
+        proof.makes_files = World::making(&inner, &proof.proven);
         Ok(proof)
+    }
+
+    fn files(
+        &self,
+        _: &RunHandle,
+        report: &RunReport,
+    ) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
+        let inner = self.0 .0.locked();
+        let made = report.tasks.iter().filter(|t| {
+            matches!(t.source, Source::Ran { .. })
+                && t.outcome == Outcome::Pass
+                && inner.makes_files.contains(&t.task)
+        });
+        Ok(made.map(|t| (t.hash.clone(), file_of(&t.hash))).collect())
+    }
+
+    /// The first ask starts the push, and a later one reads it as ended.
+    fn end(&self, run: &RunHandle, of: &sluice_seams::RunEnding<'_>) -> Result<Ending> {
+        if let Some(ending) = self.0 .0.locked().ending.get(&run.0).cloned() {
+            let waits = self.0 .0.locked().push_waits;
+            return Ok(match waits {
+                true => Ending::Going,
+                false => ending,
+            });
+        }
+        let checkout = (of.checkout)()?;
+        let files = self.files(run, of.report)?;
+        let mut inner = self.0 .0.locked();
+        let mut lines = parse_lines::<ResultLine>(of.lines)?;
+        for l in lines.iter_mut().filter(|l| l.kind == ResultKind::Ran) {
+            l.made = files.get(&l.hash).map(|files| Made {
+                files: files.clone(),
+                ..Made::default()
+            });
+        }
+        let lines: Vec<u8> = lines.iter().flat_map(to_line).collect();
+        let signed = World::signed(&inner, &lines)?.runs;
+        let at = inner.places.get(&checkout.name).cloned();
+        inner.run_pushes.push(RunPush {
+            run: run.0.clone(),
+            branch: of.branch.into(),
+            command: of.push.into(),
+            at: at.ok_or_else(|| anyhow!("no checkout {}", checkout.name))?,
+            files: files
+                .into_values()
+                .flatten()
+                .map(|(name, _)| name)
+                .collect(),
+            signed: signed.clone(),
+        });
+        let ending = match &inner.push_fails {
+            Some(words) => Ending::Failed(words.clone()),
+            None => Ending::Pushed(signed),
+        };
+        inner.ending.insert(run.0.clone(), ending);
+        Ok(Ending::Going)
     }
 
     fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
@@ -5828,10 +6027,20 @@ impl Tests for FakeTests {
                         .collect(),
                     None => vec![check.clone()],
                 };
-                let (kept_out, tasks) = named
+                let (kept_out, tasks): (Vec<_>, Vec<_>) = named
                     .into_iter()
                     .partition(|t| of.run_alone && inner.kept_out.contains(t));
-                (check.clone(), sluice_seams::TasksHeld { tasks, kept_out })
+                let makes_files = tasks
+                    .iter()
+                    .filter(|t| inner.makes_files.contains(*t))
+                    .cloned()
+                    .collect();
+                let held = sluice_seams::TasksHeld {
+                    tasks,
+                    kept_out,
+                    makes_files,
+                };
+                (check.clone(), held)
             })
             .collect())
     }
@@ -6671,6 +6880,51 @@ type BeforeCommit = Box<dyn FnOnce(&World) + Send>;
 /// The type of what the fakes sign: the results' lines, as hex.
 const FAKE_RESULTS: &str = "sluice/fake-results";
 
+/// The results that the payload of a fake's signature holds, each that names
+/// files with the name of the signed result.
+fn payload_of(payload: &str) -> Vec<u8> {
+    let digit = |b: u8| (b as char).to_digit(16).unwrap_or_default() as u8;
+    let pairs = payload.as_bytes().chunks(2);
+    let held: Vec<u8> = pairs.map(|p| digit(p[0]) << 4 | digit(p[1])).collect();
+    let mut lines = parse_lines::<ResultLine>(&held).expect("result lines");
+    for made in lines.iter_mut().filter_map(|l| l.made.as_mut()) {
+        made.signed = signed_name(payload);
+    }
+    lines.iter().flat_map(to_line).collect()
+}
+
+/// The name of the signed result with `payload`, 64 hexadecimal digits as a
+/// SHA-256 has.
+fn signed_name(payload: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let part = |n: u8| {
+        let mut of = std::collections::hash_map::DefaultHasher::new();
+        (n, payload).hash(&mut of);
+        format!("{:016x}", of.finish())
+    };
+    (0..4).map(part).collect()
+}
+
+/// The file that a pass under `key` makes, with its digest.
+fn file_of(key: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([(format!("{key}.tar.gz"), format!("sha256 of {key}"))])
+}
+
+/// One push of a run's files, as it was started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunPush {
+    pub run: String,
+    pub branch: String,
+    /// The policy's push, as written.
+    pub command: String,
+    /// The commit of the checkout that it ran in.
+    pub at: Rev,
+    /// Each file, by its name.
+    pub files: Vec<String>,
+    /// The signed results of the run, whose first the push gets.
+    pub signed: Vec<SignedRun>,
+}
+
 /// The name of `path` under the finished records, if it is one of them.
 fn finished_name(path: &str) -> Option<&str> {
     path.strip_prefix(sluice_seams::FINISHED)?.strip_prefix('/')
@@ -7424,32 +7678,17 @@ impl State for FakeState {
         Ok(self.0 .0.locked().another_clone)
     }
 
-    /// The payload holds the results that the gate reads, as hexadecimal
-    /// digits, and a key that no policy lists signs none.
     fn signed(&self, _: &str, lines: &[u8]) -> Result<Signed> {
-        let inner = self.0 .0.locked();
-        let counted = World::counted(&inner, lines)?;
-        if let Some(task) = &inner.too_large {
-            if parse_lines::<ResultLine>(lines)?
-                .iter()
-                .any(|l| l.task == *task)
-            {
-                let words = format!("the result of {task} is too large");
-                return Err(sluice_seams::too_large::ResultTooLarge(words).into());
-            }
-        }
-        let runs = inner.signer.iter().filter(|_| !counted.is_empty());
-        let runs = runs.map(|signer| SignedRun {
-            signer: signer.clone(),
-            payload_type: FAKE_RESULTS.into(),
-            payload: counted.iter().map(|b| format!("{b:02x}")).collect(),
-            signatures: vec![(None, "ZmFrZQ==".into())],
+        World::signed(&self.0 .0.locked(), lines)
+    }
 
-            material: None,
-        });
+    fn counted(&self, _: &str, runs: Vec<SignedRun>) -> Result<Signed> {
         Ok(Signed {
-            runs: runs.collect(),
-            counted,
+            counted: runs
+                .iter()
+                .flat_map(|run| payload_of(&run.payload))
+                .collect(),
+            runs,
         })
     }
 
@@ -8018,6 +8257,7 @@ mod tests {
                 revision: rev.clone(),
                 required: vec!["a:test".into()],
                 since: None,
+                always: Vec::new(),
                 beyond: Vec::new(),
                 limit: None,
                 limits: Default::default(),
@@ -8026,6 +8266,7 @@ mod tests {
                 replay: false,
                 listing: None,
                 system: None,
+                pushes: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             match f.tests.progress(&h).unwrap() {
@@ -8133,6 +8374,7 @@ mod tests {
                 revision: rev.clone(),
                 required: required.iter().map(|r| r.to_string()).collect(),
                 since: None,
+                always: Vec::new(),
                 beyond: Vec::new(),
                 limit: None,
                 limits: Default::default(),
@@ -8141,6 +8383,7 @@ mod tests {
                 replay: true,
                 listing: None,
                 system: None,
+                pushes: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             match f.tests.progress(&h).unwrap() {
@@ -8208,6 +8451,7 @@ mod tests {
             revision: rev2,
             required: vec!["root:integration".into()],
             since: None,
+            always: Vec::new(),
             beyond: Vec::new(),
             limit: None,
             limits: Default::default(),
@@ -8216,6 +8460,7 @@ mod tests {
             replay: true,
             listing: None,
             system: None,
+            pushes: false,
         };
         let h = f.tests.start(&request, queue_part(&f)).unwrap();
         let Progress::Finished(r) = f.tests.progress(&h).unwrap() else {
@@ -8251,6 +8496,7 @@ mod tests {
                 revision: rev.clone(),
                 required: vec!["a:test".into(), "b:test".into()],
                 since: None,
+                always: Vec::new(),
                 beyond: Vec::new(),
                 limit: None,
                 limits: Default::default(),
@@ -8259,6 +8505,7 @@ mod tests {
                 replay: false,
                 listing: None,
                 system: None,
+                pushes: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             match f.tests.progress(&h).unwrap() {
@@ -8313,6 +8560,7 @@ mod tests {
             revision: rev.clone(),
             required: vec!["a:test".into(), "b:test".into()],
             since: None,
+            always: Vec::new(),
             beyond: Vec::new(),
             limit: None,
             limits: Default::default(),
@@ -8321,6 +8569,7 @@ mod tests {
             replay: false,
             listing: None,
             system: None,
+            pushes: false,
         };
         let h = f.tests.start(&request, queue_part(&f)).unwrap();
         let Progress::Finished(r) = f.tests.progress(&h).unwrap() else {
@@ -8360,6 +8609,7 @@ mod tests {
                 revision: rev.clone(),
                 required: vec!["a:test".into(), "b:test".into()],
                 since: None,
+                always: Vec::new(),
                 beyond: Vec::new(),
                 limit: None,
                 limits: Default::default(),
@@ -8368,6 +8618,7 @@ mod tests {
                 replay: false,
                 listing: None,
                 system: None,
+                pushes: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             let Progress::Finished(r) = f.tests.progress(&h).unwrap() else {
@@ -8466,6 +8717,7 @@ mod tests {
             revision: rev.clone(),
             required: Vec::new(),
             since: None,
+            always: Vec::new(),
             beyond: Vec::new(),
             limit: None,
             limits: Default::default(),
@@ -8474,6 +8726,7 @@ mod tests {
             replay: true,
             listing: None,
             system: None,
+            pushes: false,
         }
     }
 
@@ -8627,6 +8880,7 @@ mod tests {
             revision: rev.clone(),
             required: Vec::new(),
             since: None,
+            always: Vec::new(),
             beyond: Vec::new(),
             limit: None,
             limits: Default::default(),
@@ -8635,6 +8889,7 @@ mod tests {
             replay: true,
             listing: None,
             system: None,
+            pushes: false,
         };
         f.tests
             .start(&request("sluice/try/main/1"), queue_part(&f))

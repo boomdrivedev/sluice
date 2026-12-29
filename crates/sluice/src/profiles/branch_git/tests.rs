@@ -176,6 +176,8 @@ fn passed_on(task: &str, branch: &str) -> ResultLine {
         attempts: None,
         tests: None,
         figures: Default::default(),
+        made: None,
+        again: false,
     }
 }
 
@@ -199,7 +201,7 @@ fn signed(
 
 /// The checks of those of `runs` that count for `branch`, in order.
 fn counted(git: &BranchGit, branch: &str, runs: &[SignedRun]) -> Vec<String> {
-    let lines = git.verified(branch, runs).unwrap();
+    let lines = git.verified(branch, runs).unwrap().concat();
     assert!(lines.iter().all(|l| l.signer.is_some()), "{lines:?}");
     let mut tasks: Vec<String> = lines.into_iter().map(|l| l.task).collect();
     tasks.sort();
@@ -884,7 +886,7 @@ fn reads_call_no_remote() {
             for branch in ["main", "release"] {
                 assert_eq!(git.remote(branch).unwrap().as_deref(), Some("origin"));
                 assert!(git.counts_signed(branch).unwrap());
-                assert_eq!(git.verified(branch, &runs).unwrap().len(), 1);
+                assert_eq!(git.verified(branch, &runs).unwrap().concat().len(), 1);
                 assert_eq!(git.highest_landing(branch).unwrap(), None);
                 assert_eq!(git.stale(branch), None);
             }

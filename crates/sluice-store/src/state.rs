@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::host_facts::HostFacts;
+use sluice_core::machine::log::results;
 use sluice_core::machine::{new_id, with_kept, BranchKey, Commit};
 use sluice_core::records::{parse_lines, submission_file, to_line, ResultLine, Submission};
 use sluice_core::told::Words;
@@ -101,10 +102,11 @@ pub trait Git: Send + Sync {
     /// statement for each run ([`State::signed`]).
     fn sign(&self, branch: &str, lines: &[u8]) -> Result<Vec<SignedRun>>;
 
-    /// The results of `runs` that verify with a key that the policy of
-    /// `branch` lists for their signer, and with no other
-    /// (`a-run-counts-only-through-a-signer-the-gate-trusts`).
-    fn verified(&self, branch: &str, runs: &[SignedRun]) -> Result<Vec<ResultLine>>;
+    /// The results of each of `runs`, in their order: those that verify with
+    /// a key that the policy of `branch` lists for their signer, and with no
+    /// other (`a-run-counts-only-through-a-signer-the-gate-trusts`); none for
+    /// a run that does not verify.
+    fn verified(&self, branch: &str, runs: &[SignedRun]) -> Result<Vec<Vec<ResultLine>>>;
 
     /// The SHA-256 fingerprint of the key that this computer signs with, as
     /// `SHA256:` and its base64; none where it signs nothing or its key does
@@ -1228,14 +1230,28 @@ impl State for StoreState {
     fn results_for(&self, branch: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
         let held = self.held()?;
         let found = read::results(&held.tables, &held.repository, ask).map_err(unread)?;
+        if !self.git.counts_signed(branch)? {
+            let bytes = own_lines(found, held.store.client_id())?;
+            return Ok(ask.answer(&bytes));
+        }
+        // What only the end of its run says of each signed result.
+        let mut taken = Vec::new();
+        let mut ended: BTreeMap<String, Vec<ResultLine>> = BTreeMap::new();
+        for result in found {
+            let line: ResultLine = serde_json::from_str(&result.line)?;
+            if ask.takes(line.again) {
+                ended.entry(result.run.clone()).or_default().push(line);
+                taken.push(result);
+            }
+        }
+        let signed = read::signed(&held.tables, &taken).map_err(unread)?;
+        let (of, runs): (Vec<String>, Vec<SignedRun>) = signed.into_iter().unzip();
         let mut bytes = Vec::new();
-        if self.git.counts_signed(branch)? {
-            let runs = read::signed(&held.tables, &found).map_err(unread)?;
-            for line in self.git.verified(branch, &runs)? {
+        for (id, lines) in of.iter().zip(self.git.verified(branch, &runs)?) {
+            let ended = ended.get(id).map(Vec::as_slice).unwrap_or_default();
+            for line in results::of_signed(lines, ended) {
                 bytes.extend(to_line(&line));
             }
-        } else {
-            bytes = own_lines(found, held.store.client_id())?;
         }
         Ok(ask.answer(&bytes))
     }
@@ -1277,9 +1293,16 @@ impl State for StoreState {
                 runs: Vec::new(),
             });
         }
-        let runs = self.git.sign(branch, lines)?;
-        let counted = self.git.verified(branch, &runs)?;
-        debug_assert!(counted.len() <= parse_lines::<ResultLine>(lines)?.len());
+        let signed = self.counted(branch, self.git.sign(branch, lines)?)?;
+        debug_assert!(
+            parse_lines::<ResultLine>(&signed.counted)?.len()
+                <= parse_lines::<ResultLine>(lines)?.len()
+        );
+        Ok(signed)
+    }
+
+    fn counted(&self, branch: &str, runs: Vec<sluice_seams::SignedRun>) -> Result<Signed> {
+        let counted = self.git.verified(branch, &runs)?.concat();
         Ok(Signed {
             counted: counted.iter().flat_map(to_line).collect(),
             runs,

@@ -152,8 +152,6 @@ struct OfExecutor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     claim: Option<String>,
     at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pushed: Option<bool>,
 }
 
 /// One run of a combination's checks on one system: what it observed and
@@ -175,10 +173,6 @@ pub struct Run {
     /// What the executor held the run to beyond its claims; `None` where it
     /// held it to nothing.
     pub held: Option<Held>,
-    /// Whether the run pushed the files its results name, all of them or
-    /// none; `None` where no result names a file, and only there
-    /// (`a-run-ends-with-the-push-of-its-cache-entries@ee8b1cb91132`).
-    pub pushed: Option<bool>,
 }
 
 /// What the executor held a run to beyond the claims, each absent where
@@ -297,7 +291,6 @@ impl Statement {
                 grant: held.grant,
                 claim: run.claim.clone(),
                 at: run.at.clone(),
-                pushed: run.pushed,
             })?,
         };
         Ok(Statement {
@@ -408,7 +401,6 @@ impl Statement {
             claim: of.claim,
             at: of.at,
             held: (held != Held::default()).then_some(held),
-            pushed: of.pushed,
         };
         run.checked()?;
         let again = Statement::written(&run)?;
@@ -621,9 +613,7 @@ impl Run {
         self.files_checked()
     }
 
-    /// Refuses files that no check of the run made, or in another form, and
-    /// a `pushed` that says other than whether the run names files. A run
-    /// that names none and says nothing of a push is held to nothing here.
+    /// Refuses files that no check of the run made, or in another form.
     fn files_checked(&self) -> Result<()> {
         let mut named = BTreeSet::new();
         for r in &self.results {
@@ -650,15 +640,7 @@ impl Run {
                 }
             }
         }
-        match self.pushed {
-            None if !named.is_empty() => {
-                bail!("the run names files and does not say whether it pushed them")
-            }
-            Some(_) if named.is_empty() => {
-                bail!("the run says whether it pushed its files and names no file")
-            }
-            _ => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -718,7 +700,6 @@ pub(crate) mod tests {
             claim: Some("main/c3/linux-x64".into()),
             at: "2026-10-19T12:00:00Z".into(),
             held: None,
-            pushed: None,
         }
     }
 
@@ -920,20 +901,19 @@ pub(crate) mod tests {
         c.to_string().repeat(64)
     }
 
-    /// [`run`], its passed `cli:build` naming `files` and its push `pushed`.
-    fn run_with(files: &[(&str, &str)], pushed: Option<bool>) -> Run {
+    /// [`run`], its passed `cli:build` naming `files`.
+    fn run_with(files: &[(&str, &str)]) -> Run {
         let mut run = run();
         run.results[0].files = files
             .iter()
             .map(|(name, sha)| (name.to_string(), sha.to_string()))
             .collect();
-        run.pushed = pushed;
         run
     }
 
     /// `a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`:
-    /// a signed run that this code did not write reads with its file, the
-    /// file's digest and its push, and is what this code would write of it.
+    /// a signed run that this code did not write reads with its file and the
+    /// file's digest, and is what this code would write of it.
     #[test]
     fn a_run_that_names_its_files_reads_whole() {
         let envelope: Envelope = serde_json::from_str(SIGNED_RUN).unwrap();
@@ -954,38 +934,32 @@ pub(crate) mod tests {
             )])
         );
         assert!(read.results[1..].iter().all(|r| r.files.is_empty()));
-        assert_eq!(read.pushed, Some(true));
         assert_eq!(json_of(&read), written);
     }
 
     /// A check's files are subjects right after its own, in the byte order
-    /// of their names, and a run reads with the push it says.
+    /// of their names.
     #[test]
     fn each_file_is_a_subject_after_its_check() {
         // `Z` is before `a` in byte order.
         let (a, z) = (sha('a'), sha('b'));
-        for pushed in [true, false] {
-            let run = run_with(
-                &[("6de6b709.a.tar.gz", &a), ("6de6b709.Z.tar.gz", &z)],
-                Some(pushed),
-            );
-            let s = Statement::of(&run).unwrap();
-            let subjects: Vec<(&str, &str)> = s
-                .subject
-                .iter()
-                .map(|s| (s.name.as_str(), s.digest.sha256.as_str()))
-                .collect();
-            assert_eq!(
-                subjects,
-                [
-                    ("cli:build@linux-x64", "6de6b709"),
-                    ("6de6b709.Z.tar.gz", z.as_str()),
-                    ("6de6b709.a.tar.gz", a.as_str()),
-                    ("cli:test@linux-x64", "4863a9af"),
-                ]
-            );
-            assert_eq!(read_back(&run), run);
-        }
+        let run = run_with(&[("6de6b709.a.tar.gz", &a), ("6de6b709.Z.tar.gz", &z)]);
+        let s = Statement::of(&run).unwrap();
+        let subjects: Vec<(&str, &str)> = s
+            .subject
+            .iter()
+            .map(|s| (s.name.as_str(), s.digest.sha256.as_str()))
+            .collect();
+        assert_eq!(
+            subjects,
+            [
+                ("cli:build@linux-x64", "6de6b709"),
+                ("6de6b709.Z.tar.gz", z.as_str()),
+                ("6de6b709.a.tar.gz", a.as_str()),
+                ("cli:test@linux-x64", "4863a9af"),
+            ]
+        );
+        assert_eq!(read_back(&run), run);
     }
 
     /// A statement whose parts say other than one another, or that lacks one
@@ -1084,7 +1058,7 @@ pub(crate) mod tests {
     /// The subjects of a run's files are held to their check and their order.
     #[test]
     fn a_files_subject_out_of_its_place_is_refused() {
-        let named = || json_of(&run_with(&[("6de6b709.tar.gz", &sha('a'))], Some(true)));
+        let named = || json_of(&run_with(&[("6de6b709.tar.gz", &sha('a'))]));
         let says = |change: &dyn Fn(&mut Vec<Value>), why: &str| {
             let mut s = named();
             change(s["subject"].as_array_mut().unwrap());
@@ -1097,18 +1071,29 @@ pub(crate) mod tests {
         says(&|s| s.swap(0, 1), "comes before any check");
         says(&|s| s.insert(1, s[1].clone()), "subjects are not");
         says(&|s| drop(s.remove(1)), "names no file");
-        let none = json_of(&run());
-        assert!(none["predicate"]["configuration"][1]["annotations"]
-            .get("pushed")
-            .is_none());
     }
 
-    /// `a-run-ends-with-the-push-of-its-cache-entries@ee8b1cb91132`, points
-    /// 3 and 4: files in another form, files of a check that did not run and
-    /// pass, a file named twice, and a push that says other than the files
-    /// do are neither read nor signed.
+    /// The push comes after the signature, so a signed run says nothing of it,
+    /// with files or without. One that does say `pushed` reads as if it did
+    /// not: whether its files were pushed is on the record of its end alone.
     #[test]
-    fn files_and_the_push_in_another_form_are_refused() {
+    fn a_signed_run_says_nothing_of_its_push() {
+        for run in [run(), run_with(&[("6de6b709.tar.gz", &sha('a'))])] {
+            let mut json = json_of(&run);
+            assert!(!json.to_string().contains("pushed"), "{json}");
+            for pushed in [true, false] {
+                let executor = &mut json["predicate"]["configuration"][1];
+                executor["annotations"]["pushed"] = pushed.into();
+                assert_eq!(Statement::read(json.clone()).unwrap().run().unwrap(), run);
+            }
+        }
+    }
+
+    /// `a-run-ends-with-the-push-of-its-cache-entries`: files in another form,
+    /// files of a check that did not run and pass, and a file named twice are
+    /// refused, though the subjects agree with the results.
+    #[test]
+    fn files_in_another_form_are_refused() {
         let good = sha('a');
         let says = |run: Run, words: &[&str]| {
             let written = serde_json::to_value(Statement::written(&run).unwrap()).unwrap();
@@ -1120,7 +1105,7 @@ pub(crate) mod tests {
             }
         };
         // Its key alone is a name.
-        read_back(&run_with(&[("6de6b709", &good)], Some(false)));
+        read_back(&run_with(&[("6de6b709", &good)]));
         for name in [
             "4863a9af.tar.gz",
             "6de6b709/web.js",
@@ -1131,37 +1116,29 @@ pub(crate) mod tests {
             "6de6b709.é",
         ] {
             says(
-                run_with(&[(name, &good)], Some(true)),
+                run_with(&[(name, &good)]),
                 &["cli:build", &format!("{name:?}"), "is not its key 6de6b709"],
             );
         }
         for digest in ["", &good[1..], &sha('A'), &sha('g'), &format!("{good}a")] {
             says(
-                run_with(&[("6de6b709.tar.gz", digest)], Some(true)),
+                run_with(&[("6de6b709.tar.gz", digest)]),
                 &["cli:build", "6de6b709.tar.gz", "64 lowercase hex digits"],
             );
         }
 
         let file = |name: &str| BTreeMap::from([(name.to_string(), sha('a'))]);
-        let mut failed = run_with(&[], Some(true));
+        let mut failed = run_with(&[]);
         failed.results[1].files = file("4863a9af.tar.gz");
         says(failed, &["cli:test", "4863a9af.tar.gz", "that passed"]);
-        let mut replayed = run_with(&[("6de6b709.tar.gz", &good)], Some(true));
+        let mut replayed = run_with(&[("6de6b709.tar.gz", &good)]);
         replayed.results[0].replayed = true;
         says(replayed, &["cli:build", "6de6b709.tar.gz", "replayed"]);
-        let mut twice = run_with(&[("6de6b709.tar.gz", &good)], Some(true));
+        let mut twice = run_with(&[("6de6b709.tar.gz", &good)]);
         twice.results[1] = RunResult {
             check: "cli:dist".into(),
             ..twice.results[0].clone()
         };
         says(twice, &["cli:dist", "6de6b709.tar.gz", "another result"]);
-
-        says(
-            run_with(&[("6de6b709.tar.gz", &good)], None),
-            &["names files and does not say whether it pushed them"],
-        );
-        for pushed in [true, false] {
-            says(run_with(&[], Some(pushed)), &["names no file"]);
-        }
     }
 }

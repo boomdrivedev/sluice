@@ -251,6 +251,9 @@ pub struct Policies {
     /// round after round while the work ahead has not landed. A reading that
     /// failed is asked again.
     unaffected: Used<ChangeKey, machine::checks::Unaffected>,
+    /// The tasks of the required checks at a revision, of a branch that
+    /// pushes its runs' files, as every round asks which of them make files.
+    held: Used<(Rev, Vec<String>), BTreeMap<String, sluice_seams::TasksHeld>>,
     /// The outcomes whose delivery is known to be done with.
     delivered: Delivered,
 }
@@ -348,6 +351,7 @@ impl Policies {
         self.settings.next_pass();
         self.missing.next_pass();
         self.unaffected.next_pass();
+        self.held.next_pass();
     }
 }
 

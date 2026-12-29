@@ -216,7 +216,8 @@ pub fn s11_a_landing_names_its_verdict_and_leaves_the_session_place(h: &impl Rig
             "chore(land): #{id} unit/touches\n\nSluice-Submission: {id}\n\
              Sluice-From: crw-1-unit-1 (unit/touches)\nSluice-Tested: {tested}\n\
              Sluice-Result: passed (3 run, 0 replayed)\n\
-             Sluice-Judged-At: {before}\n"
+             Sluice-Judged-At: {before}\n\
+             Sluice-Signed-Result: none\n"
         )
     );
     assert_eq!(h.judged_at(&landed), before);

@@ -451,6 +451,7 @@ impl Sluice<'_> {
             revision: head.clone(),
             required,
             since,
+            always: Vec::new(),
             beyond,
             limit: plan.rules.timeout,
             limits: plan.policy.limits.clone(),
@@ -459,6 +460,7 @@ impl Sluice<'_> {
             replay: matches!(work, SessionWork::Checks { .. }),
             listing: None,
             system: None,
+            pushes: false,
         }
     }
 
@@ -775,6 +777,9 @@ impl Sluice<'_> {
             &[],
             &plan.held(),
             &crate::verdict::List::Off,
+            // A run in a worktree pushes nothing, so an older pass proves its
+            // replay as for any check.
+            crate::verdict::Files::NONE,
         );
         for t in report
             .tasks

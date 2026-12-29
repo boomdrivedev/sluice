@@ -17,7 +17,7 @@ use super::super::wire::{self, event_id};
 use super::super::Change;
 use super::write::{in_parts, named, number, same_form};
 use crate::line::Line;
-use crate::records::{RecordedTests, ResultKind, ResultLine, RESULT_SCHEMA};
+use crate::records::{Made, RecordedTests, ResultKind, ResultLine, RESULT_SCHEMA};
 
 /// `of` in the form `T`, whose fields are the same.
 fn form<T: DeserializeOwned>(of: impl Serialize) -> Option<T> {
@@ -198,6 +198,10 @@ struct Run<'a> {
     unmeasured: Unmeasured,
     /// It is an agent's own.
     own: bool,
+    /// It pushed the files that its results name.
+    pushed: bool,
+    /// It was asked for with `--again`.
+    again: bool,
 }
 
 /// The lines of the run that `end` ends, which counts in `line`, the branch
@@ -221,6 +225,8 @@ pub fn of_run(line: &Line, end: &v8::RunFinished, files: &dyn Files) -> Option<O
         ),
         unmeasured: Unmeasured::of(&end.run_id, files),
         own: false,
+        pushed: end.files_pushed == Some(true),
+        again: owner.again,
     };
     let results = all_of(line, end);
     Some(OfRun {
@@ -248,6 +254,8 @@ pub fn of_agent(end: &v8::AgentRunFinished, files: &dyn Files) -> OfRun {
         ),
         unmeasured: Unmeasured::of(&end.run_id, files),
         own: true,
+        pushed: false,
+        again: false,
     };
     let results = end.check_results.iter().filter_map(form::<Item>);
     let lines = results.filter_map(|c| run.line(&c, files)).collect();
@@ -293,8 +301,31 @@ impl Run<'_> {
             attempts: c.attempt_count.and_then(|n| n.try_into().ok()),
             tests: tests_of(c, files).filter(|_| ran),
             figures: self.unmeasured.figures(c, self.host),
+            // Which files, the signed result alone says.
+            made: self.pushed.then(|| Made {
+                pushed: true,
+                ..Made::default()
+            }),
+            again: self.again,
         })
     }
+}
+
+/// `lines`, which one signed result of a run bears out, with what the events
+/// alone say of that run: whether it pushed its files, and whether it was
+/// asked for with `--again`. `ended` are its results as its end records them;
+/// a run with no end pushed nothing.
+pub fn of_signed(mut lines: Vec<ResultLine>, ended: &[ResultLine]) -> Vec<ResultLine> {
+    let pushed = |l: &ResultLine| l.made.as_ref().is_some_and(|made| made.pushed);
+    let pushed = ended.iter().any(pushed);
+    let again = ended.iter().any(|l| l.again);
+    for line in &mut lines {
+        line.again = again;
+        if let Some(made) = &mut line.made {
+            made.pushed = pushed;
+        }
+    }
+    lines
 }
 
 /// What the test report of `c` said: the one that is kept, where this
@@ -541,6 +572,8 @@ mod tests {
                 peak_memory: Some(2048),
                 ..CheckFigures::default()
             },
+            made: None,
+            again: false,
         }
     }
 
@@ -609,6 +642,54 @@ mod tests {
             read.extend(of_agent(end, &files).lines);
         }
         assert_eq!(read, found);
+    }
+
+    /// `a-run-ends-with-the-push-of-its-cache-entries@f90f88c1f612`: a line
+    /// names its files by its signed result, and says whether they were pushed
+    /// and whether `--again` asked for them by the events alone, whatever the
+    /// signed result says of it. A run with no end pushed nothing.
+    #[test]
+    fn a_result_line_says_what_its_run_pushed() {
+        let run = |pushed, again| Run {
+            at: "2026-12-25T12:00:00Z",
+            branch: "main",
+            host: "studio",
+            revision: Rev::new("b".repeat(40)),
+            system: Some("linux-x64"),
+            executor: enforced(),
+            unmeasured: Unmeasured::default(),
+            own: false,
+            pushed,
+            again,
+        };
+        let none = Brought::default();
+        let made = |pushed| Made {
+            files: BTreeMap::from([("k1.tar.gz".into(), "d".repeat(64))]),
+            pushed,
+            signed: "e".repeat(64),
+        };
+        // What the signed result says of the push is what its reader made up.
+        let signed = [
+            ResultLine {
+                made: Some(made(true)),
+                ..line()
+            },
+            ResultLine {
+                task: "a:lint".into(),
+                ..line()
+            },
+        ];
+        for (pushed, again) in [(true, false), (false, false), (true, true), (false, true)] {
+            let ended = run(pushed, again).line(&item(&line()), &none).unwrap();
+            assert_eq!(ended.again, again);
+            let read = of_signed(signed.to_vec(), std::slice::from_ref(&ended));
+            assert_eq!(read[0].made, Some(made(pushed)));
+            assert_eq!(read[1].made, None, "it made no file");
+            assert!(read.iter().all(|l| l.again == again));
+        }
+        let read = of_signed(signed.to_vec(), &[]);
+        assert_eq!(read[0].made, Some(made(false)));
+        assert!(!read[0].again);
     }
 
     /// What is not known is said as that: no count of failed tests with no
