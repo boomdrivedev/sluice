@@ -13,7 +13,7 @@ use crate::line::Line;
 use crate::machine::checks::{in_a_row, NOT_RUN_BOUND};
 use crate::machine::forming::Gate;
 use crate::machine::runs::no_result;
-use crate::machine::{asks, Request};
+use crate::machine::{asks, Change, Request};
 use crate::policy::{CheckPlace, Flaky, Policy, Pool, Rules};
 use crate::records::{
     AskedChecks, CheckOutcome, Ended, FailedTask, ResultKind, ResultLine, RunState, SystemRun,
@@ -30,6 +30,13 @@ pub struct Asked {
     /// Who asks, where it is written: the agent whose session it is, and else
     /// `operator`.
     pub by: String,
+    /// `--again`: each check runs once more, whatever is known of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
+    /// The id of the request with `--again` that a wait follows; none until
+    /// it is written, and for an ask that joins what is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 /// A check asked for, and the tasks it has at the revision, sorted.
@@ -184,6 +191,9 @@ pub enum Cause {
 pub struct Answer {
     pub branch: String,
     pub checks: Vec<CheckAnswer>,
+    /// The request with `--again` that this answers alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
     pub revision: Rev,
 }
 
@@ -283,6 +293,8 @@ impl Answer {
             revision: self.revision.clone(),
             checks: self.checks.iter().map(of).collect(),
             by: String::new(),
+            again: self.request.is_some(),
+            request: self.request.clone(),
         }
     }
 }
@@ -337,6 +349,8 @@ pub(crate) struct ReadFrom<'r> {
     pub entry: Option<&'r AskedChecks>,
     /// This host, by whose own claim a run of its own files is held.
     pub host: &'r str,
+    /// Each pool that takes none of the entry's open runs, with why.
+    pub unpushing: Vec<(String, String)>,
 }
 
 /// The chains of `runs`, each a run and those that follow it up, in order.
@@ -631,6 +645,16 @@ impl ReadFrom<'_> {
                 return Standing::Live(*chain.last().expect("a chain holds a run"));
             }
         }
+        // One by `--again` stands by its own runs, whatever else is known.
+        if self.entry.is_some_and(|e| e.again) {
+            return match chain {
+                Some((e, chain)) if e.passed(&chain, tasks) => {
+                    Standing::Settled(self.passed_again(e, &chain, tasks))
+                }
+                Some((e, chain)) => Standing::Unanswered(self.ended(e, &chain, tasks)),
+                None => Standing::Unanswered(None),
+            };
+        }
         // On any one system, the one the results answer best.
         let systems: Vec<Option<&str>> = match system {
             Some(s) => vec![Some(s)],
@@ -665,6 +689,35 @@ impl ReadFrom<'_> {
             return Standing::Settled(run);
         }
         Standing::Unanswered(ended.or_else(|| records.into_iter().map(|(r, _)| r).next()))
+    }
+
+    /// Whether `r` is of a run of `chain`: two requests with `--again` can
+    /// each have a result of one check at the revision.
+    fn is_of(&self, e: &AskedChecks, chain: &[usize], r: &ResultLine) -> bool {
+        let mut ends = chain.iter().filter_map(|n| e.runs[*n].ended.as_ref());
+        !e.again || ends.any(|end| end.at == r.at)
+    }
+
+    /// The pass of `tasks` by `chain`, of a request with `--again`.
+    fn passed_again(&self, e: &AskedChecks, chain: &[usize], tasks: &[String]) -> RunAnswer {
+        let last = &e.runs[*chain.last().expect("a chain holds a run")];
+        let passes: Vec<&ResultLine> = self
+            .results
+            .iter()
+            .filter(|r| r.combination == *self.revision && r.outcome == Outcome::Pass)
+            .filter(|r| tasks.contains(&r.task) && self.is_of(e, chain, r))
+            .filter(|r| {
+                last.system.is_none() || r.system_as_read(self.home) == last.system.as_deref()
+            })
+            .collect();
+        let took: Vec<u64> = passes.iter().filter_map(|r| r.took_ms).collect();
+        RunAnswer {
+            ended_at: last.ended.as_ref().map(|end| end.at.clone()),
+            took_ms: (!took.is_empty()).then(|| took.iter().sum()),
+            signer: passes.last().and_then(|r| r.signer.clone()),
+            ..RunAnswer::of(Stands::Passed, last.system.as_deref())
+        }
+        .on(Some(last.holder().unwrap_or(self.host)))
     }
 
     /// How a chain that holds nothing of `tasks` more ended for them, where
@@ -759,6 +812,7 @@ impl ReadFrom<'_> {
             .results
             .iter()
             .filter(|r| r.combination == *self.revision && r.worktree.is_none())
+            .filter(|r| self.is_of(e, chain, r))
             .filter(|r| r.kind == ResultKind::Ran && failed.iter().any(|f| f.task == r.task))
             .filter(|r| {
                 run.system.is_none() || r.system_as_read(self.home) == run.system.as_deref()
@@ -926,6 +980,8 @@ impl Sluice<'_> {
                 revision: rev,
                 checks: asked,
                 by: crate::told::name(&self.seams.driver.named("operator")?.agent),
+                again: false,
+                request: None,
             }),
         })
     }
@@ -947,7 +1003,9 @@ impl Sluice<'_> {
     /// The ask written to the branch's records, as a submission is, for the
     /// round of the host that leads the branch: each check that no run of
     /// the revision holds and no result there answers is wanted. Nothing is
-    /// written where none is. The answer is what stands after it.
+    /// written where none is. The answer is what stands after it. With
+    /// `--again` each check is wanted once more, by a request of its own that
+    /// the answer names, and is read from that request's runs alone.
     pub fn ask_checks(&self, asked: &Asked) -> Result<Answer> {
         let turned = self.turn(&asked.branch, |line| {
             let (tip, rules, home) = self.asked_rules(&asked.branch)?;
@@ -964,13 +1022,22 @@ impl Sluice<'_> {
                 revision: asked.revision.clone(),
                 checks: asked.checks.clone(),
                 by: asked.by.clone(),
-                results: self.asked_results(&asked.branch, &asked.revision)?,
+                results: self.asked_results(&asked.branch, &asked.revision, asked.again)?,
+                again: asked.again,
             }))
         })?;
-        if let Err(refusal) = turned {
-            return crate::turns::not_its_own(&asked.branch, &refusal);
-        }
-        self.answer(asked)
+        let turned = match turned {
+            Ok(turned) => turned,
+            Err(refusal) => return crate::turns::not_its_own(&asked.branch, &refusal),
+        };
+        let written = turned.changes.iter().find_map(|change| match change {
+            Change::ChecksAsked { ask, again, .. } => again.then(|| ask.clone()),
+            _ => None,
+        });
+        self.answer(&Asked {
+            request: written,
+            ..asked.clone()
+        })
     }
 
     /// Where each check of `asked` stands, from the branch's records and the
@@ -999,7 +1066,7 @@ impl Sluice<'_> {
             Err(refusal) => return Ok(Err(refusal)),
         };
         let line = self.read_line(branch)?;
-        let entry = line.doc.asked.iter().find(|a| a.revision == rev);
+        let entry = line.doc.asked_at(&rev);
         // The tasks of a tag are those its ask recorded: only the runner
         // knows them otherwise.
         let tasks = |check: &String| {
@@ -1021,6 +1088,8 @@ impl Sluice<'_> {
                 .collect(),
             revision: rev,
             by: String::new(),
+            again: false,
+            request: None,
         };
         self.answer_from(&line, &asked, For::Status).map(Ok)
     }
@@ -1029,8 +1098,11 @@ impl Sluice<'_> {
     fn answer_from(&self, line: &Line, asked: &Asked, to: For) -> Result<Answer> {
         let (tip, rules, home) = self.asked_rules(&asked.branch)?;
         let pools = self.policy_at(&tip)?.map(|p| p.pools).unwrap_or_default();
-        let results = self.asked_results(&asked.branch, &asked.revision)?;
-        let entry = line.doc.asked.iter().find(|a| a.revision == asked.revision);
+        let results = self.asked_results(&asked.branch, &asked.revision, asked.again)?;
+        let entry = match &asked.request {
+            Some(id) => line.doc.asked.iter().find(|a| a.id == *id),
+            None => line.doc.asked_at(&asked.revision),
+        };
         let from = ReadFrom {
             branch: &asked.branch,
             rules: &rules,
@@ -1039,6 +1111,7 @@ impl Sluice<'_> {
             results: &results,
             entry,
             host: &self.peer.name,
+            unpushing: entry.map(|e| line.unpushing(&e.id)).unwrap_or_default(),
         };
         let unled = self.unled(line, &tip, &rules)?;
         let checks = asked
@@ -1055,6 +1128,7 @@ impl Sluice<'_> {
         Ok(Answer {
             branch: asked.branch.clone(),
             checks,
+            request: asked.request.clone(),
             revision: asked.revision.clone(),
         })
     }
@@ -1107,7 +1181,12 @@ impl Sluice<'_> {
                     (Some(error), _) => format!("the last round could not go on with it: {error}"),
                     (None, RunState::Open) => {
                         let names = &e.runs[e.root_of(n)].checks;
+                        let unpushing = || {
+                            let (pool, why) = from.unpushing.first()?;
+                            Some(format!("the pool {pool} takes none of it: {why}"))
+                        };
                         no_place(from.rules, names)
+                            .or_else(unpushing)
                             .or_else(|| {
                                 run.no_executor
                                     .then(|| no_machine(from.rules, pools, names, run))
@@ -1183,8 +1262,18 @@ impl Sluice<'_> {
         Ok((tip, rules, home))
     }
 
-    /// The results of `revision`, with every one of the keys they name.
-    pub(crate) fn asked_results(&self, branch: &str, revision: &Rev) -> Result<Vec<ResultLine>> {
+    /// The results of `revision`, with every one of the keys they name; with
+    /// `again`, those that its runs by `--again` recorded there, alone.
+    pub(crate) fn asked_results(
+        &self,
+        branch: &str,
+        revision: &Rev,
+        again: bool,
+    ) -> Result<Vec<ResultLine>> {
+        if again {
+            let ask = ResultAsk::default().combination(revision).of_again();
+            return self.results_for(branch, &ask);
+        }
         let here = self.results_for(branch, &ResultAsk::default().combination(revision))?;
         let ask = here
             .iter()

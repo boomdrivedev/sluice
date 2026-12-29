@@ -70,14 +70,14 @@ pub fn private_key(path: &Path) -> Result<PrivateKey> {
     Ok(key)
 }
 
-/// Sign `envelope` with `key`, naming the key by its fingerprint.
-pub fn sign(envelope: &mut Envelope, key: &PrivateKey) -> Result<()> {
+/// Sign `envelope` as `signer` with `key`, naming the key by its fingerprint.
+pub fn sign(envelope: &mut Envelope, signer: &str, key: &PrivateKey) -> Result<()> {
     let msg = envelope.signed_bytes()?;
     let sig = key
         .sign(NAMESPACE, HashAlg::Sha512, &msg)
         .context("signing the run's statement")?;
     let keyid = key.public_key().fingerprint(HashAlg::Sha256).to_string();
-    envelope.sign_with(&keyid, sig.to_pem(LineEnding::LF)?.as_bytes());
+    envelope.sign_with(signer, &keyid, sig.to_pem(LineEnding::LF)?.as_bytes());
     Ok(())
 }
 
@@ -120,7 +120,7 @@ mod tests {
     fn a_listed_key_verifies_and_names_its_principal() {
         let k = key();
         let mut e = Envelope::new(IN_TOTO, b"{\"run\":1}");
-        sign(&mut e, &k).unwrap();
+        sign(&mut e, "box", &k).unwrap();
         let list = allowed(&format!("# the box\n\n{}\n", line("exec@build-1", &k))).unwrap();
         assert_eq!(
             verify(&e, &list).unwrap().unwrap().principal,
@@ -132,7 +132,7 @@ mod tests {
     fn a_key_not_listed_verifies_nothing() {
         let (k, other) = (key(), key());
         let mut e = Envelope::new(IN_TOTO, b"{\"run\":1}");
-        sign(&mut e, &k).unwrap();
+        sign(&mut e, "box", &k).unwrap();
         let list = allowed(&line("host-b", &other)).unwrap();
         assert!(verify(&e, &list).unwrap().is_none());
     }
@@ -141,7 +141,7 @@ mod tests {
     fn a_tampered_statement_verifies_nothing() {
         let k = key();
         let mut e = Envelope::new(IN_TOTO, b"{\"outcome\":\"fail\"}");
-        sign(&mut e, &k).unwrap();
+        sign(&mut e, "box", &k).unwrap();
         let list = allowed(&line("box", &k)).unwrap();
         let mut forged = Envelope::new(IN_TOTO, b"{\"outcome\":\"pass\"}");
         forged.signatures = e.signatures.clone();
@@ -158,7 +158,7 @@ mod tests {
         let sig = k
             .sign("git", HashAlg::Sha512, &e.signed_bytes().unwrap())
             .unwrap();
-        e.sign_with("", sig.to_pem(LineEnding::LF).unwrap().as_bytes());
+        e.sign_with("box", "", sig.to_pem(LineEnding::LF).unwrap().as_bytes());
         let list = allowed(&line("box", &k)).unwrap();
         assert!(verify(&e, &list).unwrap().is_none());
     }

@@ -191,30 +191,34 @@ impl Git for FakeGit {
             payload: STANDARD.encode(lines),
             signatures: vec![(None, STANDARD.encode(format!("signed by {signer}")))],
 
-            bundle: None,
+            material: None,
         });
         Ok(run.collect())
     }
 
     /// The lines of each run whose signer the policy names, and whose
     /// results are those that were signed.
-    fn verified(&self, _: &str, runs: &[SignedRun]) -> Result<Vec<ResultLine>> {
+    fn verified(&self, _: &str, runs: &[SignedRun]) -> Result<Vec<Vec<ResultLine>>> {
         let (signers, changed) = {
             let shared = self.shared();
             (shared.signers.clone(), shared.changed.clone())
         };
-        let mut counted = Vec::new();
-        for run in runs.iter().filter(|run| signers.contains(&run.signer)) {
+        let mut each = Vec::new();
+        for run in runs {
             let lines: Vec<ResultLine> = parse_lines(&STANDARD.decode(&run.payload)?)?;
-            if lines.iter().any(|line| changed.contains(&line.combination)) {
-                continue;
-            }
-            counted.extend(lines.into_iter().map(|line| ResultLine {
-                signer: Some(run.signer.clone()),
-                ..line
-            }));
+            let changed = lines.iter().any(|line| changed.contains(&line.combination));
+            let counts = signers.contains(&run.signer) && !changed;
+            let lines = lines.into_iter().filter(|_| counts);
+            each.push(
+                lines
+                    .map(|line| ResultLine {
+                        signer: Some(run.signer.clone()),
+                        ..line
+                    })
+                    .collect(),
+            );
         }
-        Ok(counted)
+        Ok(each)
     }
 
     fn key_fingerprint(&self) -> Option<String> {

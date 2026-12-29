@@ -4796,6 +4796,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "clap",
+ "flate2",
  "futures-util",
  "gix",
  "http",
@@ -4873,6 +4874,7 @@ name = "sluice-core"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "serde",
  "serde_json",

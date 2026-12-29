@@ -1030,6 +1030,8 @@ impl Sluice<'_> {
         if !refused.is_empty() {
             return Ok(Some(Err(refused)));
         }
+        let no_push = self.names_no_push(&req.branch);
+        warnings.iter_mut().for_each(|w| w.extend(no_push.clone()));
         // Each place's runner is asked which of the gate's required checks
         // it keeps out of CI; a place that keeps one out is refused, and
         // the act with it. A branch named has no worktree to ask, so is
@@ -1306,6 +1308,25 @@ impl Sluice<'_> {
             return refused(own);
         }
         Ok(Ok(waits(held)))
+    }
+
+    /// The warning of a submit to `branch` where the policy of the
+    /// repository's default branch names a push and that of `branch` names
+    /// none; none where both or neither do, and where either is not read.
+    pub fn names_no_push(&self, branch: &str) -> Option<String> {
+        let names = |of: &str| {
+            let at = self.seams.branch.held(of).ok()??;
+            Some(self.policy_at(&at).ok()??.cache.is_some())
+        };
+        let default = self.seams.quarantine.default_branch()?;
+        let lacks = default != branch && names(&default)? && !names(branch)?;
+        lacks.then(|| {
+            format!(
+                "{branch}'s .config/sluice.toml names no [cache] push, and {default}'s does: a \
+                 pass of a check that makes files answers nothing on {default}; add the line to \
+                 {branch}"
+            )
+        })
     }
 
     /// The revision of `branch` that `head` was cut from, its merge base with
@@ -2923,6 +2944,10 @@ mod tests {
             unreachable!("a submit reads no history")
         }
 
+        fn message(&self, _: &Rev) -> Result<String> {
+            unreachable!("a submit reads no commit's message")
+        }
+
         fn lacked(&self, _: &Rev, _: &Rev) -> Result<Vec<Rev>> {
             unreachable!("a submit reads no history")
         }
@@ -3125,6 +3150,10 @@ mod tests {
 
         fn shows(&self, _: sluice_seams::Alive) -> Result<()> {
             unreachable!("a submit shows no sign of life")
+        }
+
+        fn counted(&self, _: &str, _: Vec<sluice_seams::SignedRun>) -> Result<Signed> {
+            unreachable!("a submit counts no result")
         }
 
         fn signed(&self, _: &str, _: &[u8]) -> Result<Signed> {

@@ -37,9 +37,11 @@ use crate::pool_hand_over::{
     FILES, PROOF,
 };
 use crate::profiles::checks::{Asked, Gone, Handed};
+use crate::run_push::{self, Pushed};
 use crate::signing::runs::bundled_run;
 use crate::signing::statement::{Claims, Held, Run, RunResult};
 use crate::{JobCommand, Pause, FAILED, INTERNAL, STOPPED};
+use weir_resident::children::Halt;
 
 /// What the words of a start that failed begin with.
 const COULD_NOT_START: &str = "could not start: ";
@@ -67,11 +69,9 @@ const GONE_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 /// record holds of one.
 const BUNDLE_MOST: u64 = 4 * 1024 * 1024;
 
-/// The files of a sign job's directory that sluice's action reads: the
-/// subjects, as `sha256sum` writes them, the predicate, and its type.
-pub const SUBJECTS: &str = "subjects";
-pub const PREDICATE: &str = "predicate.json";
-pub const PREDICATE_TYPE: &str = "predicate-type";
+/// The file of a sign job's directory that sluice's action signs, as it is:
+/// the run's statement.
+pub const STATEMENT: &str = "statement.json";
 
 /// One `sluice job` command.
 ///
@@ -151,11 +151,15 @@ pub fn run(
             out: dir,
         } => {
             let given = Given::of_event(&s, &event)?;
-            sign(&s, host, &given, &Own::here(&s)?, &from, &dir, clock, out)
+            sign(&s, &given, &Own::here(&s)?, &from, &dir, clock, out)
         }
-        JobCommand::Bundle { event, bundle } => {
+        JobCommand::Bundle {
+            event,
+            bundle,
+            files,
+        } => {
             let given = Given::of_event(&s, &event)?;
-            check_bundle(&given, &bundle, out)
+            hand_over(&s, host, &given, &bundle, files.as_deref(), out)
         }
     }
 }
@@ -424,6 +428,7 @@ impl Work {
                     revision: &run.revision,
                     checks: &run.checks,
                     since: run.since.as_ref(),
+                    always: &run.always,
                     system: run.system.as_deref(),
                     no_replay: run.no_replay,
                 })
@@ -540,9 +545,7 @@ impl Work {
                 std::fs::create_dir_all(dir)
                     .with_context(|| format!("making the job's directory {}", dir.display()))?;
                 tests.keep_proof(run, report, &dir.join(PROOF))?;
-                if given.policy.cache.is_some() {
-                    tests.keep_files(run, report, &dir.join(FILES))?;
-                }
+                tests.keep_files(run, report, &dir.join(FILES))?;
                 shown(report, out)?;
                 leave(dir, given, RunEnd::Reported(Box::new(report.clone())))
             }
@@ -565,6 +568,7 @@ fn leave(dir: &Path, given: &Given, end: RunEnd) -> Result<i32> {
         .with_context(|| format!("making the job's directory {}", dir.display()))?;
     HandOver {
         claim: given.start.claim.clone(),
+        platform: crate::instance::this_platform(),
         end,
     }
     .write(dir)?;
@@ -607,9 +611,9 @@ struct Ran<'a> {
     executor: &'a Enforced,
 }
 
-/// `ran`'s run as a pool's sign job signs it, with its `results`, and
-/// whether it `pushed` the files they name.
-fn run_of(ran: Ran<'_>, results: Vec<RunResult>, pushed: Option<bool>, clock: &dyn Clock) -> Run {
+/// `ran`'s run on `platform` as a pool's sign job signs it, with its
+/// `results`.
+fn run_of(ran: Ran<'_>, platform: String, results: Vec<RunResult>, clock: &dyn Clock) -> Run {
     let e = ran.executor;
     let held = Held {
         memory: e.memory,
@@ -624,6 +628,7 @@ fn run_of(ran: Ran<'_>, results: Vec<RunResult>, pushed: Option<bool>, clock: &d
             confined: e.confined,
             system: ran.system.unwrap_or_default().into(),
         },
+        platform,
         branch: ran.branch.into(),
         combination: ran.revision.clone(),
         claim: Some(ran.claim.into()),
@@ -631,7 +636,6 @@ fn run_of(ran: Ran<'_>, results: Vec<RunResult>, pushed: Option<bool>, clock: &d
             .now()
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         held: (held != Held::default()).then_some(held),
-        pushed,
     }
 }
 
@@ -647,7 +651,6 @@ fn run_of(ran: Ran<'_>, results: Vec<RunResult>, pushed: Option<bool>, clock: &d
 #[allow(clippy::too_many_arguments)]
 fn sign(
     s: &Sluice<'_>,
-    host: &dyn crate::exec::Host,
     given: &Given,
     own: &Own,
     from: &Path,
@@ -663,7 +666,8 @@ fn sign(
     let zip = std::fs::File::open(from).with_context(|| format!("reading {}", from.display()))?;
     documents::unpack(zip, &artifact)?;
     let revision = given.tree(s)?;
-    let signed = match HandOver::read_in(&artifact, &given.start.claim)?.end {
+    let HandOver { platform, end, .. } = HandOver::read_in(&artifact, &given.start.claim)?;
+    let signed = match end {
         RunEnd::Unstarted(why) => {
             let kind = given.policy.limits.executor.as_deref().unwrap_or("open");
             let none = Enforced {
@@ -675,34 +679,63 @@ fn sign(
                 docker: false,
                 grant: None,
             };
-            let run = run_of(given.ran(&none), Vec::new(), None, clock);
+            let run = run_of(given.ran(&none), platform, Vec::new(), clock);
             SignedRun::unstarted(run, &given.start.run, why)
         }
         RunEnd::Reported(report) => {
             let tests = &given.policy.tests;
-            let proof =
-                s.seams()
-                    .tests
-                    .proven_from(&artifact.join(PROOF), revision, tests, &report)?;
-            let (mut results, left) =
+            let proof = s.seams().tests.proven_from(
+                &artifact.join(PROOF),
+                &artifact.join(FILES),
+                revision,
+                tests,
+                &report,
+            )?;
+            let (mut results, mut left) =
                 documents::results_of(&report, &proof, &|task| given.holds(task));
+            let files = artifact.join(FILES);
+            for dropped in documents::keep_files(&files, &mut results)? {
+                writeln!(out, "not handed over: {dropped}")?;
+            }
+            // The base can be any branch's, and a runner of one command bears
+            // out every key, so the policy of the workflow's own commit holds
+            // the key of each file too.
+            let named = |r: &RunResult| !r.files.is_empty();
+            if let Some(policy) = own.policy.as_ref().filter(|_| results.iter().any(named)) {
+                let proof = s.seams().tests.proven_from(
+                    &artifact.join(PROOF),
+                    &files,
+                    revision,
+                    &policy.tests,
+                    &report,
+                )?;
+                let (kept, refused) = std::mem::take(&mut results)
+                    .into_iter()
+                    .partition(|r| !named(r) || proof.proven.contains(&r.check));
+                results = kept;
+                for r in &refused {
+                    for name in r.files.keys() {
+                        std::fs::remove_file(files.join(name))
+                            .with_context(|| format!("removing {name}"))?;
+                    }
+                    left.push(documents::left_by(r, &proof));
+                }
+            }
             for n in &left {
                 writeln!(out, "not signed: {}: {}", n.task, n.reason)?;
             }
-            let pushed = push_files(
-                s,
-                host,
-                given,
-                own,
-                &artifact.join(FILES),
-                &mut results,
-                out,
-            )?;
-            let run = run_of(given.ran(&report.executor), results, pushed, clock);
+            if results.iter().any(named) {
+                let handed = dir.join(FILES);
+                std::fs::rename(&files, &handed)
+                    .with_context(|| format!("leaving the files in {}", handed.display()))?;
+            }
+            let run = run_of(given.ran(&report.executor), platform, results, clock);
             SignedRun::reported(run, &given.start.run, left, &report)
         }
     };
-    signed.to_sign()?.write(dir)?;
+    let path = dir.join(STATEMENT);
+    std::fs::write(&path, signed.to_sign()?)
+        .with_context(|| format!("writing {}", path.display()))?;
     writeln!(
         out,
         "signs {} results that the tree of {revision} bears out",
@@ -711,34 +744,67 @@ fn sign(
     Ok(0)
 }
 
-/// Push the files in `folder` that bear the key of a check that ran and
-/// passed, by the command that the policy of the job's `own` commit names, and
-/// name each in `results`; whether it pushed any, `None` where there was none.
-/// The command runs in a checkout of that commit. A push
-/// that fails is an error, so its run is not signed
-/// (`a-run-ends-with-the-push-of-its-cache-entries@62a8b66bb680`).
+/// `sluice job bundle --event <file> --bundle <file> [--files <folder>]`: the
+/// last step before a signed result is handed over. It holds the bundle that
+/// sluice's action made to what the host that leads the branch can record
+/// ([`check_bundle`]), then pushes the run's files with it.
+fn hand_over(
+    s: &Sluice<'_>,
+    host: &dyn crate::exec::Host,
+    given: &Given,
+    bundle: &Path,
+    files: Option<&Path>,
+    out: &mut dyn Write,
+) -> Result<i32> {
+    let signed = check_bundle(given, bundle)?;
+    let named = crate::signing::runs::files_of(&signed)?.len();
+    if named > 0 {
+        push_files(s, host, given, &Own::here(s)?, &signed, files, out)?;
+    }
+    writeln!(
+        out,
+        "the signed result of {}'s run can be recorded",
+        given.start.claim
+    )?;
+    Ok(0)
+}
+
+/// Push the files that the signed result `signed` names, taken from `files`,
+/// the folder that `sluice job sign` left them in, by the command that the
+/// policy of the job's `own` commit names; nothing where that names none. The
+/// command runs in a checkout of that commit. A push that fails is an error,
+/// so its run is not handed over
+/// (`a-run-takes-the-same-steps-on-every-machine@3b672e481dce`).
 fn push_files(
     s: &Sluice<'_>,
     host: &dyn crate::exec::Host,
     given: &Given,
     own: &Own,
-    folder: &Path,
-    results: &mut [RunResult],
+    signed: &sluice_seams::SignedRun,
+    files: Option<&Path>,
     out: &mut dyn Write,
-) -> Result<Option<bool>> {
+) -> Result<()> {
     let Some((policy, cache)) = own
         .policy_of(&given.pool.name)
         .and_then(|p| Some((p, p.cache.as_ref()?)))
     else {
-        return Ok(None);
+        return Ok(());
     };
-    for dropped in documents::keep_files(folder, results)? {
-        writeln!(out, "not pushed: {dropped}")?;
-    }
-    let files: usize = results.iter().map(|r| r.files.len()).sum();
-    if files == 0 {
-        return Ok(None);
-    }
+    let Some(files) = files else {
+        bail!(
+            "the run made files, and the policy at {} names a push of them: give the folder \
+             {FILES}/ that `sluice job sign` left with --files",
+            own.at
+        );
+    };
+    let files = files
+        .canonicalize()
+        .with_context(|| format!("reading {}", files.display()))?;
+    let beside = files.parent().unwrap_or(&files);
+    let made = tempfile::tempdir_in(beside).context("making the folder of the push")?;
+    let folder = made.path().join("push");
+    let count = run_push::folder(&files, signed, &folder, run_push::MOST)
+        .context("pushing the run's files")?;
     let checkout = s.seams().checkout;
     let name = format!(
         "{}/push",
@@ -747,60 +813,32 @@ fn push_files(
     let pushed = checkout
         .materialize(&name, &own.at, &policy.checkout)
         .and_then(|place| {
-            let programs = host.programs()?;
-            let mut command = programs.command("/bin/sh");
-            command
-                .arg("-c")
-                .arg(cache.push.replace("{folder}", &shell_word(folder)))
-                .current_dir(&place.path)
-                .envs(&place.env);
-            let ended = programs.output("the push of the run's files", command)?;
-            if !ended.status.success() {
-                bail!(
-                    "{}, {}: {}",
-                    cache.push,
-                    ended.status,
-                    String::from_utf8_lossy(&ended.stderr).trim()
-                );
+            let (programs, halt) = (host.programs()?, Halt::default());
+            let within = run_push::WITHIN;
+            match run_push::push(&programs, &cache.push, &folder, &place, within, &halt) {
+                Pushed::Done => Ok(()),
+                Pushed::Failed(words) => bail!("{words}"),
+                Pushed::Stopped => bail!("it was stopped"),
             }
-            Ok(())
         })
         .context("pushing the run's files");
-    release_checkout(checkout, &name, "sluice job sign", out)?;
+    release_checkout(checkout, &name, "sluice job bundle", out)?;
     pushed?;
-    writeln!(out, "pushed {files} files")?;
-    Ok(Some(true))
+    writeln!(out, "pushed {count} files")?;
+    Ok(())
 }
 
-/// `path` as one word of a shell's command.
-fn shell_word(path: &Path) -> String {
-    let path = path.display().to_string();
-    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-');
-    match path.bytes().all(plain) {
-        true => path,
-        false => format!("'{}'", path.replace('\'', "'\\''")),
-    }
-}
-
-/// `sluice job bundle --event <file> --bundle <file>`: whether the bundle that
-/// sluice's action made is one that the host that leads the branch can record.
-/// Refused where it is of another run than the one this job was given, and
-/// where its proof is larger than a record holds, with its size.
-fn check_bundle(given: &Given, bundle: &Path, out: &mut dyn Write) -> Result<i32> {
+/// The bundle in the file `bundle`, which sluice's action made, as the host
+/// that leads the branch can record it. Refused where it is of another run
+/// than the one this job was given, and where its proof is larger than a
+/// record holds, with its size.
+fn check_bundle(given: &Given, bundle: &Path) -> Result<sluice_seams::SignedRun> {
     let mut bytes = Vec::new();
     std::fs::File::open(bundle)
         .and_then(|f| f.take(BUNDLE_MOST).read_to_end(&mut bytes))
         .with_context(|| format!("reading {}", bundle.display()))?;
-    let statement = serde_json::from_slice(&documents::statement_in(&bytes)?)
-        .context("the statement of the signed result")?;
-    SignedRun::of_statement(statement)?.is_of(&given.of())?;
-    bundled_run(&given.pool.signer, &bytes)?;
-    writeln!(
-        out,
-        "the signed result of {}'s run can be recorded",
-        given.start.claim
-    )?;
-    Ok(0)
+    SignedRun::of_statement(&documents::statement_in(&bytes)?)?.is_of(&given.of())?;
+    bundled_run(&given.pool.signer, &bytes)
 }
 
 /// Whose tree names a job's setup
@@ -1002,14 +1040,31 @@ mod entering {
             self.inner.keep_files(run, report, dir)
         }
 
+        fn files(
+            &self,
+            run: &RunHandle,
+            report: &RunReport,
+        ) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
+            self.inner.files(run, report)
+        }
+
+        fn end(
+            &self,
+            run: &RunHandle,
+            ending: &sluice_seams::RunEnding<'_>,
+        ) -> Result<sluice_seams::Ending> {
+            self.inner.end(run, ending)
+        }
+
         fn proven_from(
             &self,
             dir: &Path,
+            files: &Path,
             revision: &Rev,
             tests: &Settings,
             report: &RunReport,
         ) -> Result<Proof> {
-            self.inner.proven_from(dir, revision, tests, report)
+            self.inner.proven_from(dir, files, revision, tests, report)
         }
 
         fn session_runs(&self) -> Result<Vec<HostRun>> {
@@ -1313,7 +1368,22 @@ pub fn record_ended(
             signer: &pool.signer,
             revision: &owner.revision,
         };
-        match record(s, &to, &handed) {
+        // By the policy that the job pushed by, and never by its own word.
+        // One that cannot be read is read again.
+        let pushed = match &handed.commit {
+            Some(commit) => match s.pool_pushed(&signer.identity, commit, &pool.name) {
+                Ok(pushed) => Some(pushed),
+                Err(e) => {
+                    said.push(format!(
+                        "{claim}'s run of {branch} could not be recorded: whether it pushed its \
+                         files is not known: {e:#}"
+                    ));
+                    continue;
+                }
+            },
+            None => None,
+        };
+        match record(s, &to, &handed, pushed) {
             Ok(lines) => said.extend(lines.into_iter().map(|l| format!("{l}{at}"))),
             Err(e) => said.push(format!(
                 "{claim}'s run of {branch} could not be recorded{at}: {e:#}"
@@ -1338,7 +1408,13 @@ struct Recorded<'a> {
 /// and left no result that counts ends the run too, with no outcome and
 /// saying why, since no later read of its pool would answer otherwise. What
 /// it said, one line each.
-fn record(s: &Sluice<'_>, to: &Recorded<'_>, handed: &Handed) -> Result<Vec<String>> {
+/// `pushed` says whether the run pushed the files that its results name.
+fn record(
+    s: &Sluice<'_>,
+    to: &Recorded<'_>,
+    handed: &Handed,
+    pushed: Option<bool>,
+) -> Result<Vec<String>> {
     let Recorded {
         branch,
         claim,
@@ -1367,7 +1443,7 @@ fn record(s: &Sluice<'_>, to: &Recorded<'_>, handed: &Handed) -> Result<Vec<Stri
         Ok(got) => {
             let run = &got.run;
             let signed = run.signed();
-            let why = match &run.unstarted {
+            let why = match &run.told.unstarted {
                 Some(Unstarted::Failed(f)) => format!("{COULD_NOT_START}{}", f.words),
                 Some(Unstarted::Settings(refused)) => settings_words(refused),
                 None if signed.is_empty() => NOTHING_SIGNED.into(),
@@ -1375,7 +1451,7 @@ fn record(s: &Sluice<'_>, to: &Recorded<'_>, handed: &Handed) -> Result<Vec<Stri
             };
             (
                 signed,
-                run.left.clone(),
+                run.told.left.clone(),
                 why,
                 run.unsigned(),
                 run.report(),
@@ -1390,6 +1466,10 @@ fn record(s: &Sluice<'_>, to: &Recorded<'_>, handed: &Handed) -> Result<Vec<Stri
             (Vec::new(), none, why.clone(), Unsigned::Lost, None, None)
         }
     };
+    let names_files = match &handed.signed {
+        Ok(got) => got.run.run.results.iter().any(|r| !r.files.is_empty()),
+        Err(_) => false,
+    };
     let read = JobRead {
         report: report.as_ref(),
         at: handed.at.as_deref(),
@@ -1399,6 +1479,7 @@ fn record(s: &Sluice<'_>, to: &Recorded<'_>, handed: &Handed) -> Result<Vec<Stri
             (None, None) => JobStart::Unsaid,
         },
         signature: signature.as_ref(),
+        files_pushed: pushed.filter(|_| names_files),
     };
     if !s.end_read(branch, claim, &signed, &left, &why, unsigned, read)? {
         said.push(format!(
@@ -1546,19 +1627,6 @@ mod tests {
         crate::Cli::try_parse_from(std::iter::once("sluice").chain(words.iter().copied())).unwrap()
     }
 
-    /// The folder of a run's files is one word of the push command, whatever
-    /// its path holds.
-    #[test]
-    fn a_folder_is_one_word_of_the_push_command() {
-        for (path, word) in [
-            ("/tmp/run-1/files", "/tmp/run-1/files"),
-            ("/tmp/my run/files", "'/tmp/my run/files'"),
-            ("/tmp/it's/$(x)", "'/tmp/it'\\''s/$(x)'"),
-        ] {
-            assert_eq!(shell_word(Path::new(path)), word);
-        }
-    }
-
     /// A sign job leaves no bundle but one of the run it was given, and none
     /// whose proof is larger than a record holds: it fails with the size.
     #[test]
@@ -1585,6 +1653,7 @@ mod tests {
                     revision: rev("b"),
                     checks: vec!["#gate".into()],
                     since: None,
+                    always: Vec::new(),
                     system: Some("linux-x64".into()),
                     no_replay: false,
                 },
@@ -1613,11 +1682,13 @@ mod tests {
                 claim,
                 ..given.ran(&none)
             };
-            let run = run_of(ran, Vec::new(), None, &sluice_core::SystemClock);
+            let linux = "x86_64-linux".to_string();
+            let run = run_of(ran, linux, Vec::new(), &sluice_core::SystemClock);
             let signed = SignedRun::unstarted(run, &given.start.run, why);
-            let payload = base64::engine::general_purpose::STANDARD
-                .encode(signed.statement().unwrap().to_string());
+            let payload =
+                base64::engine::general_purpose::STANDARD.encode(signed.to_sign().unwrap());
             let held = serde_json::json!({
+                "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
                 "dsseEnvelope": {
                     "payload": payload,
                     "payloadType": "application/vnd.in-toto+json",
@@ -1626,9 +1697,11 @@ mod tests {
                 "verificationMaterial": "x".repeat(proof),
             });
             std::fs::write(&bundle, held.to_string()).unwrap();
-            check_bundle(&given, &bundle, &mut Vec::new()).map_err(|e| format!("{e:#}"))
+            check_bundle(&given, &bundle)
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
         };
-        assert_eq!(checked(own, 9_000), Ok(0));
+        assert_eq!(checked(own, 9_000), Ok(()));
         let why = checked("pool/forge/9-bbbbbbbbbbbb", 9_000).unwrap_err();
         assert!(why.contains("pool/forge/9"), "{why}");
         let why = checked(own, 60_000).unwrap_err();

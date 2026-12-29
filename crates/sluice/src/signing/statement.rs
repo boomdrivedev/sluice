@@ -1,23 +1,42 @@
-//! A run's results as an in-toto statement (v1): one subject per check
-//! and system, named `<check>@<system>` with the task runner's key as its
-//! digest, each followed by one per file the check's result names, and a
-//! predicate holding each outcome, the claims the signer makes of the run
-//! and whether the run pushed its files.
+//! A run's results as an in-toto statement (v1) of in-toto's own kind for a
+//! run of checks, its Test Result
+//! (`every-record-a-signer-signs-is-a-kind-from-in-totos-catalogue@f002c5157e5b`).
+//!
+//! Each check is a subject, named `<check>@<system>` with the task runner's
+//! key as its digest, and each file that the check made is one more, right
+//! after it. `passedTests` and `failedTests` name the checks that ran; one
+//! that was replayed is in neither, and its subject says so. The combination
+//! and the executor are the two entries of `configuration`. What a Test
+//! Result has no field for is in the annotations of the entry or the subject
+//! that it is about.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use sluice_core::records::RecordedTests;
 use sluice_seams::too_large::ResultTooLarge;
-use sluice_seams::{Network, Outcome, Rev};
+use sluice_seams::{CheckFigures, Network, Outcome, Rev};
 
 use super::dsse::{Envelope, IN_TOTO};
 
 pub const STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
 
-/// What a run's predicate is.
-pub const RUN_PREDICATE: &str = "https://agentplot.github.io/sluice/run/v1";
+/// The kind of statement that a run's is.
+pub const TEST_RESULT: &str = "https://in-toto.io/attestation/test-result/v0.1";
+
+/// The entries of `configuration`: the revision under test, and what ran the
+/// checks.
+const COMBINATION: &str = "combination";
+const EXECUTOR: &str = "executor";
+
+/// `result` of a run in which each check passed, and of any other.
+const PASSED: &str = "PASSED";
+const FAILED: &str = "FAILED";
 
 /// The most bytes that a statement's JSON holds, so that its base64 fits in
 /// one event of the store, of 900,000, beside what a publish that carries it
@@ -29,46 +48,131 @@ pub const MOST_BYTES: usize = 400_000;
 /// list of quarantined tests decides the check.
 pub const MOST_FLAKY: usize = 50;
 
+/// A run's statement as it is signed. A member that sluice does not know is
+/// passed over, as in-toto's rules for a reader say.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Statement {
     #[serde(rename = "_type")]
-    pub type_: String,
-    pub subject: Vec<Subject>,
-    pub predicate_type: String,
-    pub predicate: Run,
+    type_: String,
+    subject: Vec<Subject>,
+    predicate_type: String,
+    predicate: TestResult,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Subject {
-    pub name: String,
-    pub digest: BTreeMap<String, String>,
+struct Subject {
+    name: String,
+    digest: Sha256,
+    #[serde(default, skip_serializing_if = "is_default")]
+    annotations: Observed,
 }
 
-/// The run's predicate: what it observed and what its signer claims of
-/// it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Sha256 {
+    sha256: String,
+}
+
+/// What a run says of a check beside its outcome, in its subject's
+/// annotations.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Observed {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    replayed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    took_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attempts: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tests: Option<RecordedTests>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    flaky_test_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cpu_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    peak_memory_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unmeasured: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_cpu_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_peak_memory_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TestResult {
+    result: String,
+    configuration: Vec<Entry>,
+    #[serde(default)]
+    passed_tests: Vec<String>,
+    #[serde(default)]
+    warned_tests: Vec<String>,
+    #[serde(default)]
+    failed_tests: Vec<String>,
+}
+
+/// An entry of `configuration`, a resource descriptor of in-toto's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Entry {
+    #[serde(default)]
+    name: String,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    digest: Map<String, Value>,
+    /// Its bytes, as base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content: Option<String>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    annotations: Map<String, Value>,
+}
+
+/// The annotations of the combination's entry.
+#[derive(Serialize, Deserialize)]
+struct OfCombination {
+    branch: String,
+}
+
+/// The annotations of the executor's entry that every run's statement has.
+#[derive(Serialize, Deserialize)]
+struct OfExecutor {
+    platform: String,
+    /// The policy's own name for the system, absent where the run was on
+    /// none that the policy names.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    system: String,
+    confined: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    memory_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    network: Option<Network>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    docker: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claim: Option<String>,
+    at: String,
+}
+
+/// One run of a combination's checks on one system: what it observed and
+/// what its signer claims of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     pub results: Vec<RunResult>,
     pub claims: Claims,
+    /// The system that the run was on, by Nix's name for it, such as
+    /// `x86_64-linux`, which a reader outside the repository knows.
+    pub platform: String,
     pub branch: String,
     pub combination: Rev,
     /// The claim it ran under; `None` for a run on a pull request's head
     /// or a session's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim: Option<String>,
     /// When it finished, RFC 3339, as the signer's host read its clock.
     pub at: String,
-    /// What the executor held the run to beyond its claims; `None` on a
-    /// statement signed before sluice recorded it, whose results read with
-    /// no limits and no grant.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// What the executor held the run to beyond its claims; `None` where it
+    /// held it to nothing.
     pub held: Option<Held>,
-    /// Whether the run pushed the files its results name, all of them or
-    /// none; `None` where no result names a file, and only there
-    /// (`a-run-ends-with-the-push-of-its-cache-entries@ee8b1cb91132`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pushed: Option<bool>,
 }
 
 /// What the executor held a run to beyond the claims, each absent where
@@ -77,23 +181,19 @@ pub struct Run {
 /// executor observed, as the system is, so it needs no allowance of the
 /// signer's, and a signed result's limits and grant are read from it
 /// alone. One statement holds one executor's limits and grant.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Held {
     /// The most memory the run could use, in bytes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<u64>,
     /// The network the executor held the run to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<Network>,
     /// The run could reach the host's container engine.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub docker: bool,
     /// What the executor let the run reach.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunResult {
     pub check: String,
     pub key: String,
@@ -101,43 +201,35 @@ pub struct RunResult {
     /// Answered from the task runner's cache, not run: no observation of
     /// the signer's, which counts only through a pass signed for its key
     /// (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replayed: bool,
     /// Each file the check made, by its name, the check's key alone or
     /// followed by `.` and an ending, with the SHA-256 of its bytes. Only
     /// a result that ran and passed names any
     /// (`a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<String, String>,
     /// How long the task runner says it took, in milliseconds, and how
     /// often it tried it. Shown with the result; no verifier or verdict
     /// reads them (`a-runners-own-figures-are-shown-and-never-read`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub took_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempts: Option<u32>,
     /// What the task's test report said of its tests, signed with the
     /// outcome: the tests that failed and were flaky, or why it was unread
     /// (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`).
-    /// `None` for a replay, a task with no report, and every statement
-    /// signed before tests were.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// `None` for a replay and a task with no report.
     pub tests: Option<RecordedTests>,
     /// What the check's processes measured as it ran, its CPU time and its
     /// peak memory, or why they were not, signed beside its time; none for
     /// a replay. No verifier or verdict reads them
     /// (`a-runners-own-figures-are-shown-and-never-read@15463dbdf7a0`).
-    #[serde(flatten)]
-    pub figures: sluice_seams::CheckFigures,
+    pub figures: CheckFigures,
     /// How many tests were flaky, where `tests` names the first
     /// [`MOST_FLAKY`] of them alone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flaky_test_count: Option<u64>,
 }
 
 /// What the signer claims of the run; each counts only when the policy
 /// lets the signer make it (`a-claim-counts-only-when-its-signer-may-make-it`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claims {
     /// The executor's kind.
     pub executor: String,
@@ -146,25 +238,73 @@ pub struct Claims {
 }
 
 impl Statement {
-    /// The statement of one run's results on `claims.system`: a subject for
-    /// each result, followed by one for each file it names, in the byte
-    /// order of their names.
-    pub fn of(run: Run) -> Statement {
-        let subject = run
-            .results
-            .iter()
-            .flat_map(|r| {
-                let check = format!("{}@{}", r.check, run.claims.system);
-                std::iter::once(Subject::of(&check, &r.key))
-                    .chain(r.files.iter().map(|(name, sha)| Subject::of(name, sha)))
-            })
-            .collect();
-        Statement {
+    /// The statement of `run`: a subject for each result, followed by one for
+    /// each file it names, in the byte order of their names. Refused where the
+    /// run is in no form that a statement holds.
+    pub fn of(run: &Run) -> Result<Statement> {
+        run.checked()?;
+        Statement::written(run)
+    }
+
+    /// [`Statement::of`], whatever the run says.
+    fn written(run: &Run) -> Result<Statement> {
+        let mut subject = Vec::new();
+        let (mut passed, mut failed) = (Vec::new(), Vec::new());
+        for r in &run.results {
+            let name = format!("{}@{}", r.check, run.claims.system);
+            match r.outcome {
+                _ if r.replayed => {}
+                Outcome::Pass => passed.push(name.clone()),
+                Outcome::Fail => failed.push(name.clone()),
+            }
+            subject.push(Subject {
+                annotations: Observed::of(r),
+                ..Subject::of(&name, &r.key)
+            });
+            subject.extend(r.files.iter().map(|(name, sha)| Subject::of(name, sha)));
+        }
+        // A statement needs a subject.
+        if run.results.is_empty() {
+            subject.extend(run.claim.as_deref().map(Subject::of_claim));
+        }
+        let all_passed = failed.is_empty() && !run.results.is_empty();
+        let held = run.held.clone().unwrap_or_default();
+        let combination = Entry {
+            name: COMBINATION.into(),
+            digest: annotations(&BTreeMap::from([("gitCommit", &run.combination)]))?,
+            content: None,
+            annotations: annotations(&OfCombination {
+                branch: run.branch.clone(),
+            })?,
+        };
+        let executor = Entry {
+            name: EXECUTOR.into(),
+            digest: Map::new(),
+            content: Some(STANDARD.encode(&run.claims.executor)),
+            annotations: annotations(&OfExecutor {
+                platform: run.platform.clone(),
+                system: run.claims.system.clone(),
+                confined: run.claims.confined,
+                memory_bytes: held.memory,
+                network: held.network,
+                docker: held.docker,
+                grant: held.grant,
+                claim: run.claim.clone(),
+                at: run.at.clone(),
+            })?,
+        };
+        Ok(Statement {
             type_: STATEMENT_TYPE.into(),
             subject,
-            predicate_type: RUN_PREDICATE.into(),
-            predicate: run,
-        }
+            predicate_type: TEST_RESULT.into(),
+            predicate: TestResult {
+                result: if all_passed { PASSED } else { FAILED }.into(),
+                configuration: vec![combination, executor],
+                passed_tests: passed,
+                warned_tests: Vec::new(),
+                failed_tests: failed,
+            },
+        })
     }
 
     /// An unsigned envelope of the statement, which every signature is made
@@ -188,11 +328,14 @@ impl Statement {
     /// Why the statement, of `bytes`, is not signed.
     fn too_large(&self, bytes: usize) -> Result<String> {
         let mut largest = (0, "");
-        for r in &self.predicate.results {
-            largest = largest.max((serde_json::to_vec(r)?.len(), r.check.as_str()));
+        let mut checks = 0;
+        for s in &self.subject {
+            if let Some((check, _)) = s.name.rsplit_once('@') {
+                checks += 1;
+                largest = largest.max((serde_json::to_vec(s)?.len(), check));
+            }
         }
         let (of_it, check) = largest;
-        let checks = self.predicate.results.len();
         Ok(format!(
             "the results of {checks} check{} make a statement of {bytes} bytes, and one of \
              more than {MOST_BYTES} is not signed: {check} alone takes {of_it}",
@@ -200,35 +343,221 @@ impl Statement {
         ))
     }
 
-    /// The statement an envelope holds, checked for being a run's: its
-    /// files and its push in the form a run's take, and its subjects
-    /// exactly its results on its system and their files, so neither can
-    /// say what the other does not.
+    /// The statement that an envelope holds.
     pub fn from_envelope(e: &Envelope) -> Result<Statement> {
         let body = e.payload_of(IN_TOTO)?;
-        let s: Statement =
-            serde_json::from_slice(&body).context("the envelope holds no in-toto statement")?;
-        Statement::checked(s)
+        let body = serde_json::from_slice(&body).context("the envelope holds no statement")?;
+        Statement::read(body)
     }
 
-    /// `s`, checked for being a run's statement as [`Statement::from_envelope`]
-    /// checks an envelope's: a keyless bundle's statement is held to the
-    /// same.
-    pub fn checked(s: Statement) -> Result<Statement> {
-        if s.type_ != STATEMENT_TYPE {
-            bail!("the statement is {}, not {STATEMENT_TYPE}", s.type_);
+    /// `statement`, where it is of the kind that a run's is. What it says of
+    /// the run is [`Statement::run`]'s to read.
+    pub fn read(statement: Value) -> Result<Statement> {
+        for (member, wanted) in [("_type", STATEMENT_TYPE), ("predicateType", TEST_RESULT)] {
+            let found = &statement[member];
+            if found != wanted {
+                bail!("the statement's {member} is {found}, not {wanted}, a run's");
+            }
         }
-        if s.predicate_type != RUN_PREDICATE {
+        serde_json::from_value(statement).context("the statement is no Test Result")
+    }
+
+    /// The run that it states. Refused where its subjects, its lists and what
+    /// it says of the files do not say one thing, so that none can say what
+    /// another does not.
+    pub fn run(&self) -> Result<Run> {
+        let combination = self.entry(COMBINATION)?;
+        let revision = combination.digest.get("gitCommit").and_then(Value::as_str);
+        let revision = revision.ok_or_else(|| anyhow!("{COMBINATION} names no gitCommit"))?;
+        let on: OfCombination = said_by(combination)?;
+        let executor = self.entry(EXECUTOR)?;
+        let kind = executor.content.as_deref().unwrap_or_default();
+        let kind = STANDARD.decode(kind).ok().map(String::from_utf8);
+        let Some(Ok(kind)) = kind else {
+            bail!("the content of {EXECUTOR} is no executor's kind in base64");
+        };
+        let of: OfExecutor = said_by(executor)?;
+        let held = Held {
+            memory: of.memory_bytes,
+            network: of.network,
+            docker: of.docker,
+            grant: of.grant,
+        };
+        let of_claim = of.claim.as_deref().map(Subject::of_claim);
+        let results = match &self.subject[..] {
+            [only] if of_claim.as_ref() == Some(only) => Vec::new(),
+            subjects => self.results(subjects, &of.system)?,
+        };
+        let run = Run {
+            results,
+            claims: Claims {
+                executor: kind,
+                confined: of.confined,
+                system: of.system,
+            },
+            platform: of.platform,
+            branch: on.branch,
+            combination: Rev::new(revision),
+            claim: of.claim,
+            at: of.at,
+            held: (held != Held::default()).then_some(held),
+        };
+        run.checked()?;
+        let again = Statement::written(&run)?;
+        if again.subject != self.subject {
+            bail!("the statement's subjects are not its checks and their files");
+        }
+        let (said, runs) = (&self.predicate, &again.predicate);
+        if !said.warned_tests.is_empty()
+            || sorted(&said.passed_tests) != sorted(&runs.passed_tests)
+            || sorted(&said.failed_tests) != sorted(&runs.failed_tests)
+        {
+            bail!("the statement's lists of tests are not the outcomes of its checks");
+        }
+        if said.result != runs.result {
             bail!(
-                "the statement's predicate is {}, not a run",
-                s.predicate_type
+                "the statement's result is {}, and its checks make it {}",
+                said.result,
+                runs.result
             );
         }
-        s.predicate.files_checked()?;
-        if Statement::of(s.predicate.clone()).subject != s.subject {
-            bail!("the statement's subjects are not its results and their files");
+        Ok(run)
+    }
+
+    /// The results that `subjects` hold: a check for each that has an `@`,
+    /// which no name of a file has, and the files of the check before it.
+    fn results(&self, subjects: &[Subject], system: &str) -> Result<Vec<RunResult>> {
+        let listed = |list: &[String], name: &str| list.iter().any(|n| n == name);
+        let mut results: Vec<RunResult> = Vec::new();
+        for s in subjects {
+            let Some((check, on)) = s.name.rsplit_once('@') else {
+                let Some(made_by) = results.last_mut() else {
+                    bail!("the file {:?} comes before any check", s.name);
+                };
+                made_by
+                    .files
+                    .insert(s.name.clone(), s.digest.sha256.clone());
+                continue;
+            };
+            if on != system {
+                bail!("{check} is on {on:?}, and {EXECUTOR} says the run was on {system:?}");
+            }
+            let outcome = if listed(&self.predicate.failed_tests, &s.name) {
+                Outcome::Fail
+            } else if s.annotations.replayed || listed(&self.predicate.passed_tests, &s.name) {
+                Outcome::Pass
+            } else {
+                bail!("{} has no outcome and is not marked replayed", s.name);
+            };
+            results.push(
+                s.annotations
+                    .clone()
+                    .result(check, &s.digest.sha256, outcome),
+            );
         }
-        Ok(s)
+        Ok(results)
+    }
+
+    /// The one entry of `configuration` named `name`.
+    fn entry(&self, name: &str) -> Result<&Entry> {
+        let mut named = self
+            .predicate
+            .configuration
+            .iter()
+            .filter(|e| e.name == name);
+        match (named.next(), named.next()) {
+            (Some(entry), None) => Ok(entry),
+            (None, _) => bail!("the statement's configuration has no {name}"),
+            _ => bail!("the statement's configuration has more than one {name}"),
+        }
+    }
+
+    /// The statement with each member of `beside` in the executor's
+    /// annotations, where [`Statement::beside`] reads them.
+    pub fn with(mut self, beside: &impl Serialize) -> Result<Statement> {
+        let beside = annotations(beside)?;
+        for entry in &mut self.predicate.configuration {
+            if entry.name == EXECUTOR {
+                entry.annotations.extend(beside.clone());
+            }
+        }
+        Ok(self)
+    }
+
+    /// What the executor's annotations say of the run beside what [`Run`]
+    /// holds.
+    pub fn beside<T: DeserializeOwned>(&self) -> Result<T> {
+        said_by(self.entry(EXECUTOR)?)
+    }
+
+    /// How many subjects it names.
+    pub fn subjects(&self) -> usize {
+        self.subject.len()
+    }
+}
+
+/// What the annotations of `entry` say.
+fn said_by<T: DeserializeOwned>(entry: &Entry) -> Result<T> {
+    serde_json::from_value(Value::Object(entry.annotations.clone()))
+        .with_context(|| format!("the annotations of {}", entry.name))
+}
+
+/// `said` as annotations: each of its members under its own name.
+fn annotations(said: &impl Serialize) -> Result<Map<String, Value>> {
+    match serde_json::to_value(said)? {
+        Value::Object(members) => Ok(members),
+        other => bail!("{other} is no set of annotations"),
+    }
+}
+
+fn sorted(names: &[String]) -> Vec<&String> {
+    let mut names: Vec<&String> = names.iter().collect();
+    names.sort();
+    names
+}
+
+fn is_default<T: Default + PartialEq>(of: &T) -> bool {
+    *of == T::default()
+}
+
+impl Observed {
+    fn of(r: &RunResult) -> Observed {
+        let figures = r.figures.clone();
+        Observed {
+            replayed: r.replayed,
+            took_ms: r.took_ms,
+            attempts: r.attempts,
+            tests: r.tests.clone(),
+            flaky_test_count: r.flaky_test_count,
+            cpu_ms: figures.cpu_ms,
+            peak_memory_bytes: figures.peak_memory,
+            unmeasured: figures.unmeasured,
+            run_cpu_ms: figures.run_cpu_ms,
+            run_peak_memory_bytes: figures.run_peak_memory,
+        }
+    }
+
+    /// The result of `check` under `key` that came to `outcome`, of which
+    /// this is the rest.
+    fn result(self, check: &str, key: &str, outcome: Outcome) -> RunResult {
+        RunResult {
+            check: check.into(),
+            key: key.into(),
+            outcome,
+            replayed: self.replayed,
+            files: BTreeMap::new(),
+            took_ms: self.took_ms,
+            attempts: self.attempts,
+            tests: self.tests,
+            figures: CheckFigures {
+                cpu_ms: self.cpu_ms,
+                peak_memory: self.peak_memory_bytes,
+                unmeasured: self.unmeasured,
+                run_cpu_ms: self.run_cpu_ms,
+                run_peak_memory: self.run_peak_memory_bytes,
+            },
+            flaky_test_count: self.flaky_test_count,
+        }
     }
 }
 
@@ -250,15 +579,41 @@ impl Subject {
     fn of(name: &str, sha256: &str) -> Subject {
         Subject {
             name: name.into(),
-            digest: BTreeMap::from([("sha256".to_string(), sha256.into())]),
+            digest: Sha256 {
+                sha256: sha256.into(),
+            },
+            annotations: Observed::default(),
         }
+    }
+
+    /// The subject of a run under `claim` with no result: the claim, by the
+    /// SHA-256 of its text.
+    fn of_claim(claim: &str) -> Subject {
+        Subject::of(claim, &super::sha256_hex(claim.as_bytes()))
     }
 }
 
 impl Run {
-    /// Refuses files that no check of the run made, or in another form, and
-    /// a `pushed` that says other than whether the run names files. A run
-    /// that names none and says nothing of a push is held to nothing here.
+    /// Refuses a run that no statement states: one with a check twice, one
+    /// with a replay that did not pass, since a replay is in no list and reads
+    /// as a pass, and one whose files are in another form.
+    fn checked(&self) -> Result<()> {
+        let mut named = BTreeSet::new();
+        for r in &self.results {
+            if !named.insert(&r.check) {
+                bail!("the run holds {} twice", r.check);
+            }
+            if r.replayed && r.outcome != Outcome::Pass {
+                bail!(
+                    "{} is a replay that failed, and only a pass is replayed",
+                    r.check
+                );
+            }
+        }
+        self.files_checked()
+    }
+
+    /// Refuses files that no check of the run made, or in another form.
     fn files_checked(&self) -> Result<()> {
         let mut named = BTreeSet::new();
         for r in &self.results {
@@ -285,15 +640,7 @@ impl Run {
                 }
             }
         }
-        match self.pushed {
-            None if !named.is_empty() => {
-                bail!("the run names files and does not say whether it pushed them")
-            }
-            Some(_) if named.is_empty() => {
-                bail!("the run says whether it pushed its files and names no file")
-            }
-            _ => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -317,115 +664,202 @@ fn is_sha256(digest: &str) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use serde_json::json;
 
     pub fn run() -> Run {
+        let build = RunResult {
+            check: "cli:build".into(),
+            key: "6de6b709".into(),
+            outcome: Outcome::Pass,
+            replayed: false,
+            files: BTreeMap::new(),
+            took_ms: Some(2_000),
+            attempts: Some(2),
+            tests: None,
+            figures: Default::default(),
+            flaky_test_count: None,
+        };
+        let test = RunResult {
+            check: "cli:test".into(),
+            key: "4863a9af".into(),
+            outcome: Outcome::Fail,
+            took_ms: None,
+            attempts: None,
+            ..build.clone()
+        };
         Run {
-            results: vec![
-                RunResult {
-                    check: "cli:build".into(),
-                    key: "6de6b709".into(),
-                    outcome: Outcome::Pass,
-                    replayed: false,
-                    files: BTreeMap::new(),
-                    took_ms: Some(2_000),
-                    attempts: Some(2),
-                    tests: None,
-                    figures: Default::default(),
-                    flaky_test_count: None,
-                },
-                RunResult {
-                    check: "cli:test".into(),
-                    key: "4863a9af".into(),
-                    outcome: Outcome::Fail,
-                    replayed: false,
-                    files: BTreeMap::new(),
-                    took_ms: None,
-                    attempts: None,
-                    tests: None,
-                    figures: Default::default(),
-                    flaky_test_count: None,
-                },
-            ],
+            results: vec![build, test],
             claims: Claims {
                 executor: "container".into(),
                 confined: true,
                 system: "linux-x64".into(),
             },
+            platform: "x86_64-linux".into(),
             branch: "main".into(),
             combination: Rev::new("c0ffee"),
             claim: Some("main/c3/linux-x64".into()),
             at: "2026-10-19T12:00:00Z".into(),
             held: None,
-            pushed: None,
         }
     }
 
-    /// A statement signed with no limits and no grant reads with none and
-    /// is written without them; one with limits and a grant reads them
-    /// back.
-    #[test]
-    fn a_statement_with_no_grant_reads_with_none() {
-        let s = Statement::of(run());
-        let json = serde_json::to_value(&s).unwrap();
-        assert!(json["predicate"].get("held").is_none(), "{json}");
-        let read = Statement::from_envelope(&s.envelope().unwrap()).unwrap();
-        assert_eq!(read.predicate.held, None);
-        assert_eq!(serde_json::to_value(&read).unwrap(), json);
+    /// [`run`] with a third check, answered from the cache.
+    fn with_a_replay() -> Run {
+        let mut run = run();
+        run.results.push(RunResult {
+            check: "site:archive".into(),
+            key: "f22f0a1d".into(),
+            outcome: Outcome::Pass,
+            replayed: true,
+            took_ms: None,
+            attempts: None,
+            ..run.results[0].clone()
+        });
+        run
+    }
 
-        let held = Held {
+    fn json_of(run: &Run) -> Value {
+        serde_json::to_value(Statement::of(run).unwrap()).unwrap()
+    }
+
+    /// `run`, written, put in an envelope and read from it.
+    fn read_back(run: &Run) -> Run {
+        let envelope = Statement::of(run).unwrap().envelope().unwrap();
+        Statement::from_envelope(&envelope).unwrap().run().unwrap()
+    }
+
+    /// Why `statement` counts for nothing.
+    fn refused(statement: Value) -> String {
+        match Statement::read(statement).and_then(|s| s.run()) {
+            Ok(run) => panic!("it was read: {run:?}"),
+            Err(e) => format!("{e:#}"),
+        }
+    }
+
+    /// satisfies: `every-record-a-signer-signs-is-a-kind-from-in-totos-catalogue@f002c5157e5b`:
+    /// a run is in-toto's Test Result. The checks that ran are in its lists, a
+    /// replay is in neither and its subject says so, and the combination and
+    /// the executor are its configuration, the executor's with the platform by
+    /// Nix's name.
+    #[test]
+    fn a_run_is_in_totos_test_result() {
+        assert_eq!(
+            json_of(&with_a_replay()),
+            json!({
+                "_type": "https://in-toto.io/Statement/v1",
+                "subject": [
+                    {
+                        "name": "cli:build@linux-x64",
+                        "digest": { "sha256": "6de6b709" },
+                        "annotations": { "took_ms": 2000, "attempts": 2 },
+                    },
+                    { "name": "cli:test@linux-x64", "digest": { "sha256": "4863a9af" } },
+                    {
+                        "name": "site:archive@linux-x64",
+                        "digest": { "sha256": "f22f0a1d" },
+                        "annotations": { "replayed": true },
+                    },
+                ],
+                "predicateType": "https://in-toto.io/attestation/test-result/v0.1",
+                "predicate": {
+                    "result": "FAILED",
+                    "configuration": [
+                        {
+                            "name": "combination",
+                            "digest": { "gitCommit": "c0ffee" },
+                            "annotations": { "branch": "main" },
+                        },
+                        {
+                            "name": "executor",
+                            "content": "Y29udGFpbmVy",
+                            "annotations": {
+                                "platform": "x86_64-linux",
+                                "system": "linux-x64",
+                                "confined": true,
+                                "claim": "main/c3/linux-x64",
+                                "at": "2026-10-19T12:00:00Z",
+                            },
+                        },
+                    ],
+                    "passedTests": ["cli:build@linux-x64"],
+                    "warnedTests": [],
+                    "failedTests": ["cli:test@linux-x64"],
+                },
+            })
+        );
+    }
+
+    /// Whatever a run says reads back as it was: what its executor held it to,
+    /// each figure of a check, its tests, a run on no named system, and a run
+    /// that found nothing, whose subject is its claim.
+    #[test]
+    fn a_run_reads_back_whole() {
+        let mut every = with_a_replay();
+        every.held = Some(Held {
             memory: Some(8 << 30),
             network: Some(Network::Localhost),
             docker: true,
             grant: Some("sb1:0123456789abcdef0123456789abcdef".into()),
+        });
+        every.results[0].figures = CheckFigures {
+            cpu_ms: Some(1),
+            peak_memory: Some(2),
+            unmeasured: Some("its host hid them".into()),
+            run_cpu_ms: Some(3),
+            run_peak_memory: Some(4),
         };
-        let s = Statement::of(Run {
-            held: Some(held.clone()),
-            ..run()
+        every.results[1].tests = Some(RecordedTests::Read {
+            failed: vec!["a".into()],
+            flaky: vec!["b".into()],
         });
-        let json = serde_json::to_value(&s).unwrap();
-        assert_eq!(json["predicate"]["held"]["network"], "localhost");
-        assert_eq!(json["predicate"]["held"]["docker"], true);
-        let read = Statement::from_envelope(&s.envelope().unwrap()).unwrap();
-        assert_eq!(read.predicate.held, Some(held));
-
-        let bare = Statement::of(Run {
-            held: Some(Held::default()),
-            ..run()
-        });
-        let json = serde_json::to_value(&bare).unwrap();
-        assert_eq!(json["predicate"]["held"], serde_json::json!({}));
+        every.results[1].flaky_test_count = Some(51);
+        let mut unread = run();
+        unread.results[0].tests = Some(RecordedTests::Unread { why: "none".into() });
+        let mut nowhere = run();
+        nowhere.claims.system = String::new();
+        nowhere.claim = None;
+        let mut nothing = run();
+        nothing.results.clear();
+        for run in [run(), every.clone(), unread, nowhere, nothing] {
+            assert_eq!(read_back(&run), run);
+        }
+        let json = json_of(&every);
+        let says = &json["predicate"]["configuration"][1]["annotations"];
+        assert_eq!(says["memory_bytes"], 8_589_934_592_u64);
+        assert_eq!(says["network"], "localhost");
+        assert_eq!(says["docker"], true);
+        let of = &json["subject"][0]["annotations"];
+        assert_eq!(of["peak_memory_bytes"], 2);
+        assert_eq!(of["run_peak_memory_bytes"], 4);
     }
 
+    /// `PASSED` says that each check that ran passed: a run that found
+    /// nothing does not say it.
     #[test]
-    fn a_runs_statement_names_each_check_on_its_system() {
-        let s = Statement::of(run());
-        assert_eq!(s.subject[0].name, "cli:build@linux-x64");
-        assert_eq!(s.subject[0].digest["sha256"], "6de6b709");
-        let json = serde_json::to_value(&s).unwrap();
-        assert_eq!(json["_type"], STATEMENT_TYPE);
-        assert_eq!(json["predicateType"], RUN_PREDICATE);
-        assert_eq!(json["predicate"]["claims"]["system"], "linux-x64");
-        let back = Statement::from_envelope(&s.envelope().unwrap()).unwrap();
-        assert_eq!(back, s);
+    fn a_result_is_passed_only_where_something_passed() {
+        let result = |change: &dyn Fn(&mut Run)| {
+            let mut run = with_a_replay();
+            change(&mut run);
+            json_of(&run)["predicate"]["result"].clone()
+        };
+        assert_eq!(result(&|_| {}), "FAILED");
+        assert_eq!(result(&|r| drop(r.results.remove(1))), "PASSED");
+        assert_eq!(result(&|r| drop(r.results.drain(..2))), "PASSED");
+        assert_eq!(result(&|r| r.results.clear()), "FAILED");
     }
 
+    /// A field, an annotation, a digest and an entry that sluice does not know
+    /// are passed over, as in-toto's rules for a reader say.
     #[test]
-    fn a_runners_detail_travels_signed_and_is_optional() {
-        let s = Statement::of(run());
-        let back = Statement::from_envelope(&s.envelope().unwrap()).unwrap();
-        assert_eq!(back.predicate.results[0].took_ms, Some(2_000));
-        assert_eq!(back.predicate.results[0].attempts, Some(2));
-        let json = serde_json::to_value(&s).unwrap();
-        assert!(json["predicate"]["results"][1].get("took_ms").is_none());
-        // A statement signed before the detail existed reads without it.
-        let mut old = json.clone();
-        old["predicate"]["results"][0]
-            .as_object_mut()
-            .unwrap()
-            .retain(|k, _| k != "took_ms" && k != "attempts");
-        let e = Envelope::new(IN_TOTO, &serde_json::to_vec(&old).unwrap());
-        let read = Statement::from_envelope(&e).unwrap();
-        assert_eq!(read.predicate.results[0].took_ms, None);
+    fn what_sluice_does_not_know_is_passed_over() {
+        let mut json = json_of(&run());
+        json["predicate"]["url"] = json!("https://example.com/runs/1");
+        json["subject"][0]["annotations"]["colour"] = json!("green");
+        json["subject"][0]["digest"]["sha512"] = json!("00");
+        let configuration = json["predicate"]["configuration"].as_array_mut().unwrap();
+        configuration[1]["annotations"]["cache"] = json!("warm");
+        configuration.push(json!({ "name": "cache", "uri": "https://example.com" }));
+        assert_eq!(Statement::read(json).unwrap().run().unwrap(), run());
     }
 
     /// A statement of exactly the most bytes has an envelope, and one byte
@@ -439,7 +873,7 @@ pub(crate) mod tests {
                 failed: vec!["t".repeat(more)],
                 flaky: vec![],
             });
-            Statement::of(run)
+            Statement::of(&run).unwrap()
         };
         let bytes = |s: &Statement| serde_json::to_vec(s).unwrap().len();
         let fits = MOST_BYTES - bytes(&sized(0));
@@ -449,7 +883,7 @@ pub(crate) mod tests {
         assert_eq!(envelope.payload.len(), 533_336);
 
         let said = sized(fits + 1).envelope().unwrap_err().to_string();
-        for named in ["cli:test", "400001 bytes", "more than 400000"] {
+        for named in ["2 checks", "cli:test", "400001 bytes", "more than 400000"] {
             assert!(said.contains(named), "{named}: {said}");
         }
         assert!(!said.contains("cli:build"), "{said}");
@@ -467,36 +901,27 @@ pub(crate) mod tests {
         c.to_string().repeat(64)
     }
 
-    /// [`run`], its passed `cli:build` naming `files` and its push `pushed`.
-    fn run_with(files: &[(&str, &str)], pushed: Option<bool>) -> Run {
+    /// [`run`], its passed `cli:build` naming `files`.
+    fn run_with(files: &[(&str, &str)]) -> Run {
         let mut run = run();
         run.results[0].files = files
             .iter()
             .map(|(name, sha)| (name.to_string(), sha.to_string()))
             .collect();
-        run.pushed = pushed;
         run
     }
 
-    /// Why `s` counts for nothing.
-    fn refused(s: Statement) -> String {
-        let e = Envelope::new(IN_TOTO, &serde_json::to_vec(&s).unwrap());
-        match Statement::from_envelope(&e) {
-            Ok(_) => panic!("it was read: {s:?}"),
-            Err(e) => format!("{e:#}"),
-        }
-    }
-
     /// `a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`:
-    /// a signed run that this code did not write reads with its file, the
-    /// file's digest and its push, and is what this code would write of it.
+    /// a signed run that this code did not write reads with its file and the
+    /// file's digest, and is what this code would write of it.
     #[test]
     fn a_run_that_names_its_files_reads_whole() {
         let envelope: Envelope = serde_json::from_str(SIGNED_RUN).unwrap();
-        let written: serde_json::Value = serde_json::from_str(STATEMENT).unwrap();
-        let read = Statement::from_envelope(&envelope).unwrap();
-        assert_eq!(serde_json::to_value(&read).unwrap(), written);
-        let build = &read.predicate.results[0];
+        let written: Value = serde_json::from_str(STATEMENT).unwrap();
+        let body: Value = serde_json::from_slice(&envelope.body().unwrap()).unwrap();
+        assert_eq!(body, written);
+        let read = Statement::from_envelope(&envelope).unwrap().run().unwrap();
+        let build = &read.results[0];
         assert_eq!(
             (build.check.as_str(), &build.key),
             ("cli:build", &build_key())
@@ -508,108 +933,179 @@ pub(crate) mod tests {
                 "e81556d3a54a48b644d8aef915838eb0083fbd34586446d1798344faf6b7407e".to_string()
             )])
         );
-        assert!(read.predicate.results[1..]
-            .iter()
-            .all(|r| r.files.is_empty()));
-        assert_eq!(read.predicate.pushed, Some(true));
-        let of = Statement::of(read.predicate);
-        assert_eq!(serde_json::to_value(&of).unwrap(), written);
-    }
-
-    /// A run that names no file is written with no `files` and no `pushed`,
-    /// and a statement with neither reads with none.
-    #[test]
-    fn a_run_with_no_files_says_nothing_of_them() {
-        let s = Statement::of(run());
-        let json = serde_json::to_value(&s).unwrap();
-        assert!(json["predicate"].get("pushed").is_none(), "{json}");
-        for r in json["predicate"]["results"].as_array().unwrap() {
-            assert!(r.get("files").is_none(), "{r}");
-        }
-        assert_eq!(s.subject.len(), 2, "a subject for each check alone");
-        let read = Statement::from_envelope(&s.envelope().unwrap()).unwrap();
-        assert!(read.predicate.results.iter().all(|r| r.files.is_empty()));
-        assert_eq!(read.predicate.pushed, None);
-        assert_eq!(read, s);
+        assert!(read.results[1..].iter().all(|r| r.files.is_empty()));
+        assert_eq!(json_of(&read), written);
     }
 
     /// A check's files are subjects right after its own, in the byte order
-    /// of their names, and a run reads with the push it says.
+    /// of their names.
     #[test]
     fn each_file_is_a_subject_after_its_check() {
         // `Z` is before `a` in byte order.
         let (a, z) = (sha('a'), sha('b'));
-        for pushed in [true, false] {
-            let run = run_with(
-                &[("6de6b709.a.tar.gz", &a), ("6de6b709.Z.tar.gz", &z)],
-                Some(pushed),
-            );
-            let s = Statement::of(run);
-            let subjects: Vec<(&str, &str)> = s
-                .subject
-                .iter()
-                .map(|s| (s.name.as_str(), s.digest["sha256"].as_str()))
-                .collect();
-            assert_eq!(
-                subjects,
-                [
-                    ("cli:build@linux-x64", "6de6b709"),
-                    ("6de6b709.Z.tar.gz", z.as_str()),
-                    ("6de6b709.a.tar.gz", a.as_str()),
-                    ("cli:test@linux-x64", "4863a9af"),
-                ]
-            );
-            let read = Statement::from_envelope(&s.envelope().unwrap()).unwrap();
-            assert_eq!(read.predicate.pushed, Some(pushed));
-            assert_eq!(read, s);
+        let run = run_with(&[("6de6b709.a.tar.gz", &a), ("6de6b709.Z.tar.gz", &z)]);
+        let s = Statement::of(&run).unwrap();
+        let subjects: Vec<(&str, &str)> = s
+            .subject
+            .iter()
+            .map(|s| (s.name.as_str(), s.digest.sha256.as_str()))
+            .collect();
+        assert_eq!(
+            subjects,
+            [
+                ("cli:build@linux-x64", "6de6b709"),
+                ("6de6b709.Z.tar.gz", z.as_str()),
+                ("6de6b709.a.tar.gz", a.as_str()),
+                ("cli:test@linux-x64", "4863a9af"),
+            ]
+        );
+        assert_eq!(read_back(&run), run);
+    }
+
+    /// A statement whose parts say other than one another, or that lacks one
+    /// that a run's has, is refused with what is wrong.
+    #[test]
+    fn a_statement_that_contradicts_itself_is_refused() {
+        type Change<'a> = &'a dyn Fn(&mut Value);
+        let lists = "lists of tests are not the outcomes";
+        let changes: &[(Change<'_>, &str)] = &[
+            (
+                &|s| s["predicateType"] = json!("https://slsa.dev/provenance/v1"),
+                "slsa.dev/provenance/v1\", not https://in-toto.io/attestation/test-result/v0.1",
+            ),
+            (&|s| s["_type"] = json!("x"), "the statement's _type is"),
+            (
+                &|s| s["predicate"]["passedTests"] = json!([]),
+                "cli:build@linux-x64 has no outcome",
+            ),
+            (
+                &|s| s["predicate"]["passedTests"] = json!(["cli:build@linux-x64", "x@linux-x64"]),
+                lists,
+            ),
+            (
+                &|s| {
+                    s["predicate"]["passedTests"] =
+                        json!(["cli:build@linux-x64", "cli:test@linux-x64"])
+                },
+                lists,
+            ),
+            (
+                &|s| {
+                    s["predicate"]["passedTests"] =
+                        json!(["cli:build@linux-x64", "cli:build@linux-x64"])
+                },
+                lists,
+            ),
+            (
+                &|s| s["predicate"]["warnedTests"] = json!(["cli:build@linux-x64"]),
+                lists,
+            ),
+            (
+                &|s| s["subject"][0]["annotations"] = json!({ "replayed": true }),
+                lists,
+            ),
+            (
+                &|s| s["subject"][1]["annotations"] = json!({ "replayed": true }),
+                "cli:test is a replay that failed",
+            ),
+            (
+                &|s| s["predicate"]["result"] = json!("PASSED"),
+                "result is PASSED, and its checks make it FAILED",
+            ),
+            (
+                &|s| s["subject"][0]["name"] = json!("cli:build@macos-arm64"),
+                "cli:build is on \"macos-arm64\"",
+            ),
+            (
+                &|s| s["subject"][1] = s["subject"][0].clone(),
+                "the run holds cli:build twice",
+            ),
+            (
+                &|s| s["predicate"]["configuration"][0]["digest"] = json!({}),
+                "combination names no gitCommit",
+            ),
+            (
+                &|s| s["predicate"]["configuration"][1]["name"] = json!("host"),
+                "configuration has no executor",
+            ),
+            (
+                &|s| {
+                    let configuration = s["predicate"]["configuration"].as_array_mut().unwrap();
+                    configuration.push(configuration[0].clone());
+                },
+                "more than one combination",
+            ),
+            (
+                &|s| {
+                    let executor = &mut s["predicate"]["configuration"][1];
+                    executor["annotations"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("platform");
+                },
+                "missing field `platform`",
+            ),
+            (&|s| s["subject"] = json!([]), "subjects are not"),
+        ];
+        for (change, why) in changes {
+            let mut statement = json_of(&run());
+            change(&mut statement);
+            let said = refused(statement);
+            assert!(said.contains(why), "{why:?} is not in {said:?}");
         }
     }
 
+    /// The subjects of a run's files are held to their check and their order.
     #[test]
-    fn subjects_that_say_other_than_the_results_are_refused() {
-        let mut s = Statement::of(run());
-        s.subject[0].digest.insert("sha256".into(), "beef".into());
-        let e = Envelope::new(IN_TOTO, &serde_json::to_vec(&s).unwrap());
-        assert!(Statement::from_envelope(&e).is_err());
-        let mut s = Statement::of(run());
-        s.predicate_type = "https://slsa.dev/provenance/v1".into();
-        let e = Envelope::new(IN_TOTO, &serde_json::to_vec(&s).unwrap());
-        assert!(Statement::from_envelope(&e).is_err());
-
-        // The run's files and their subjects say one thing, or it is refused.
-        let words = "the statement's subjects are not its results and their files";
-        let named = || Statement::of(run_with(&[("6de6b709.tar.gz", &sha('a'))], Some(true)));
-        Statement::checked(named()).unwrap();
-        for mut s in [Statement::of(run()), named()] {
-            s.subject.push(Subject::of("notes.txt", &sha('c')));
-            assert_eq!(refused(s), words, "a subject no result names");
-        }
-        let mut s = named();
-        s.subject[1] = Subject::of("6de6b709.tar.gz", &sha('c'));
-        assert_eq!(refused(s), words, "another digest");
-        let mut s = named();
-        s.subject.remove(1);
-        assert_eq!(refused(s), words, "a file with no subject");
-        let mut s = named();
-        s.subject.swap(0, 1);
-        assert_eq!(refused(s), words, "a file before its check");
+    fn a_files_subject_out_of_its_place_is_refused() {
+        let named = || json_of(&run_with(&[("6de6b709.tar.gz", &sha('a'))]));
+        let says = |change: &dyn Fn(&mut Vec<Value>), why: &str| {
+            let mut s = named();
+            change(s["subject"].as_array_mut().unwrap());
+            let said = refused(s);
+            assert!(said.contains(why), "{why:?} is not in {said:?}");
+        };
+        let notes = json!({ "name": "notes.txt", "digest": { "sha256": sha('c') } });
+        says(&|s| s.insert(1, notes.clone()), "\"notes.txt\"");
+        says(&|s| s.push(notes.clone()), "\"notes.txt\"");
+        says(&|s| s.swap(0, 1), "comes before any check");
+        says(&|s| s.insert(1, s[1].clone()), "subjects are not");
+        says(&|s| drop(s.remove(1)), "names no file");
     }
 
-    /// `a-run-ends-with-the-push-of-its-cache-entries@ee8b1cb91132`, points
-    /// 3 and 4: files in another form, files of a check that did not run and
-    /// pass, a file named twice, and a push that says other than the files
-    /// do are refused, though the subjects agree with the results.
+    /// The push comes after the signature, so a signed run says nothing of it,
+    /// with files or without. One that does say `pushed` reads as if it did
+    /// not: whether its files were pushed is on the record of its end alone.
     #[test]
-    fn files_and_the_push_in_another_form_are_refused() {
+    fn a_signed_run_says_nothing_of_its_push() {
+        for run in [run(), run_with(&[("6de6b709.tar.gz", &sha('a'))])] {
+            let mut json = json_of(&run);
+            assert!(!json.to_string().contains("pushed"), "{json}");
+            for pushed in [true, false] {
+                let executor = &mut json["predicate"]["configuration"][1];
+                executor["annotations"]["pushed"] = pushed.into();
+                assert_eq!(Statement::read(json.clone()).unwrap().run().unwrap(), run);
+            }
+        }
+    }
+
+    /// `a-run-ends-with-the-push-of-its-cache-entries`: files in another form,
+    /// files of a check that did not run and pass, and a file named twice are
+    /// refused, though the subjects agree with the results.
+    #[test]
+    fn files_in_another_form_are_refused() {
         let good = sha('a');
         let says = |run: Run, words: &[&str]| {
-            let said = refused(Statement::of(run));
-            for w in words {
-                assert!(said.contains(w), "{w:?} is not in {said:?}");
+            let written = serde_json::to_value(Statement::written(&run).unwrap()).unwrap();
+            let unsigned = format!("{:#}", Statement::of(&run).unwrap_err());
+            for said in [refused(written), unsigned] {
+                for w in words {
+                    assert!(said.contains(w), "{w:?} is not in {said:?}");
+                }
             }
         };
         // Its key alone is a name.
-        Statement::checked(Statement::of(run_with(&[("6de6b709", &good)], Some(false)))).unwrap();
+        read_back(&run_with(&[("6de6b709", &good)]));
         for name in [
             "4863a9af.tar.gz",
             "6de6b709/web.js",
@@ -620,37 +1116,29 @@ pub(crate) mod tests {
             "6de6b709.é",
         ] {
             says(
-                run_with(&[(name, &good)], Some(true)),
+                run_with(&[(name, &good)]),
                 &["cli:build", &format!("{name:?}"), "is not its key 6de6b709"],
             );
         }
         for digest in ["", &good[1..], &sha('A'), &sha('g'), &format!("{good}a")] {
             says(
-                run_with(&[("6de6b709.tar.gz", digest)], Some(true)),
+                run_with(&[("6de6b709.tar.gz", digest)]),
                 &["cli:build", "6de6b709.tar.gz", "64 lowercase hex digits"],
             );
         }
 
         let file = |name: &str| BTreeMap::from([(name.to_string(), sha('a'))]);
-        let mut failed = run_with(&[], Some(true));
+        let mut failed = run_with(&[]);
         failed.results[1].files = file("4863a9af.tar.gz");
         says(failed, &["cli:test", "4863a9af.tar.gz", "that passed"]);
-        let mut replayed = run_with(&[("6de6b709.tar.gz", &good)], Some(true));
+        let mut replayed = run_with(&[("6de6b709.tar.gz", &good)]);
         replayed.results[0].replayed = true;
         says(replayed, &["cli:build", "6de6b709.tar.gz", "replayed"]);
-        let mut twice = run_with(&[("6de6b709.tar.gz", &good)], Some(true));
+        let mut twice = run_with(&[("6de6b709.tar.gz", &good)]);
         twice.results[1] = RunResult {
             check: "cli:dist".into(),
             ..twice.results[0].clone()
         };
         says(twice, &["cli:dist", "6de6b709.tar.gz", "another result"]);
-
-        says(
-            run_with(&[("6de6b709.tar.gz", &good)], None),
-            &["names files and does not say whether it pushed them"],
-        );
-        for pushed in [true, false] {
-            says(run_with(&[], Some(pushed)), &["names no file"]);
-        }
     }
 }

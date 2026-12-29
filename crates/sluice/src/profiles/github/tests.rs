@@ -1329,12 +1329,12 @@ fn a_command_that_gives_the_refused_token_back_gives_none_afresh() {
 /// sigstore-rust's tests (prefix-dev/sigstore-example's `action.yaml`);
 /// `github`, a signature of GitHub's own instance, timestamped with no log
 /// entry; `staging`, one of Sigstore's staging instance, which sluice
-/// carries no root of.
-fn recorded_bundle(name: &str) -> String {
+/// carries no root of. Its envelope, as a signed run's.
+fn recorded(name: &str) -> crate::signing::dsse::Envelope {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/profiles/forge")
         .join(format!("{name}.sigstore.json"));
-    std::fs::read_to_string(&path).unwrap()
+    crate::profiles::github::keyless::envelope_of("forge", &std::fs::read(path).unwrap()).unwrap()
 }
 
 /// The identity of the workflow the public-good bundle was signed by, run
@@ -1353,12 +1353,10 @@ fn signers_workflow(git_ref: &str) -> crate::profiles::github::keyless::Identity
 /// holds its statement.
 #[test]
 fn a_bundle_from_the_signers_workflow_counts() {
-    use crate::profiles::github::keyless::verify;
-    let statement = verify(
-        &recorded_bundle("public-good"),
-        &signers_workflow("refs/heads/main"),
-    )
-    .unwrap();
+    let envelope = recorded("public-good");
+    let identity = signers_workflow("refs/heads/main");
+    crate::profiles::github::keyless::verify(&envelope, &identity).unwrap();
+    let statement: serde_json::Value = serde_json::from_slice(&envelope.body().unwrap()).unwrap();
     assert_eq!(
         statement["predicateType"],
         "https://schemas.conda.org/attestations-publish-1.schema.json"
@@ -1379,7 +1377,9 @@ fn a_bundle_of_githubs_own_instance_counts() {
         uri: "https://dotcom.releases.github.com".into(),
         issuer: None,
     };
-    let statement = verify(&recorded_bundle("github"), &identity).unwrap();
+    let envelope = recorded("github");
+    verify(&envelope, &identity).unwrap();
+    let statement: serde_json::Value = serde_json::from_slice(&envelope.body().unwrap()).unwrap();
     assert_eq!(
         statement["predicateType"],
         "https://in-toto.io/attestation/release/v0.2"
@@ -1388,7 +1388,7 @@ fn a_bundle_of_githubs_own_instance_counts() {
         uri: "https://github.com/o/r/.github/workflows/sluice.yml@refs/heads/main".into(),
         issuer: Some(crate::profiles::github::keyless::GITHUB_ISSUER.into()),
     };
-    assert!(verify(&recorded_bundle("github"), &other).is_err());
+    assert!(verify(&envelope, &other).is_err());
 }
 
 /// A bundle signed by the workflow on any ref but the signer's, a pull
@@ -1398,7 +1398,7 @@ fn a_bundle_of_githubs_own_instance_counts() {
 fn a_bundle_from_a_pull_requests_ref_counts_for_nothing() {
     use crate::profiles::github::keyless::verify;
     let err = verify(
-        &recorded_bundle("public-good"),
+        &recorded("public-good"),
         &signers_workflow("refs/pull/7/merge"),
     )
     .unwrap_err();
@@ -1415,14 +1415,12 @@ fn a_bundle_from_a_pull_requests_ref_counts_for_nothing() {
 /// instance, counts for nothing, with why.
 #[test]
 fn a_bundle_no_carried_root_verifies_counts_for_nothing() {
-    use crate::profiles::github::keyless::{statement_of, verify, Identity};
-    let bundle = recorded_bundle("staging");
-    assert!(statement_of(&bundle).is_ok(), "a statement it holds");
+    use crate::profiles::github::keyless::{verify, Identity};
     let identity = Identity {
         uri: "https://github.com/sigstore-conformance/extremely-dangerous-public-oidc-beacon/.github/workflows/extremely-dangerous-oidc-beacon.yml@refs/heads/main".into(),
         issuer: None,
     };
-    let said = format!("{:#}", verify(&bundle, &identity).unwrap_err());
+    let said = format!("{:#}", verify(&recorded("staging"), &identity).unwrap_err());
     assert!(said.contains("does not verify"), "{said}");
 }
 

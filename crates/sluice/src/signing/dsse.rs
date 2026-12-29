@@ -2,6 +2,10 @@
 //! payload, its type, and signatures over the pre-authentication
 //! encoding of the two, so a signature never verifies a payload read as
 //! another type.
+//!
+//! One form holds what a key signed and what a workflow signed. Each
+//! signature names its signer, and a workflow's has beside it what proves it,
+//! Sigstore's verification material.
 
 use anyhow::{bail, Context, Result};
 use base64::engine::general_purpose::STANDARD;
@@ -27,6 +31,13 @@ pub struct Signature {
     pub keyid: String,
     /// The signature, base64.
     pub sig: String,
+    /// Who signed it, by the name that a policy gives the signer.
+    pub signer: String,
+    /// What proves a workflow's signature, as Sigstore's
+    /// `verificationMaterial`: its certificate, and its entry in the log or
+    /// its timestamp. `None` for a key's, which needs the listed key alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<serde_json::Value>,
 }
 
 /// `PAE(type, body)`: what a DSSE signature signs.
@@ -64,11 +75,13 @@ impl Envelope {
         Ok(pae(&self.payload_type, &self.body()?))
     }
 
-    /// Add a signature, its bytes raw.
-    pub fn sign_with(&mut self, keyid: &str, sig: &[u8]) {
+    /// Add a key's signature by `signer`, its bytes raw.
+    pub fn sign_with(&mut self, signer: &str, keyid: &str, sig: &[u8]) {
         self.signatures.push(Signature {
             keyid: keyid.into(),
             sig: STANDARD.encode(sig),
+            signer: signer.into(),
+            material: None,
         });
     }
 
@@ -110,9 +123,20 @@ mod tests {
     #[test]
     fn an_envelope_round_trips_and_names_its_type() {
         let mut e = Envelope::new(IN_TOTO, b"{\"a\":1}");
-        e.sign_with("k", b"sig");
+        e.sign_with("box", "k", b"sig");
+        e.signatures.push(Signature {
+            keyid: String::new(),
+            sig: "c2ln".into(),
+            signer: "forge".into(),
+            material: Some(serde_json::json!({ "certificate": {} })),
+        });
         let json = serde_json::to_string(&e).unwrap();
-        assert!(json.contains("\"payloadType\":\"application/vnd.in-toto+json\""));
+        assert_eq!(
+            json,
+            "{\"payload\":\"eyJhIjoxfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\
+             \"signatures\":[{\"keyid\":\"k\",\"sig\":\"c2ln\",\"signer\":\"box\"},\
+             {\"sig\":\"c2ln\",\"signer\":\"forge\",\"material\":{\"certificate\":{}}}]}"
+        );
         let back: Envelope = serde_json::from_str(&json).unwrap();
         assert_eq!(back, e);
         assert_eq!(back.payload_of(IN_TOTO).unwrap(), b"{\"a\":1}");

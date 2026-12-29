@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, Write};
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -21,9 +21,7 @@ use sluice_seams::{
     StartFailed, TaskResult,
 };
 
-use crate::signing::statement::{
-    Run, RunResult, Statement, Subject, RUN_PREDICATE, STATEMENT_TYPE,
-};
+use crate::signing::statement::{Run, RunResult, Statement};
 
 /// The file of the run job's artifact that holds its [`HandOver`].
 pub const HAND_OVER: &str = "hand-over.json";
@@ -128,6 +126,10 @@ pub struct RunInputs {
     /// The revision the affected checks are taken against; `None` runs
     /// every one.
     pub since: Option<Rev>,
+    /// The tasks of the run's checks that run whether or not what changed
+    /// since `since` affects them; left out where there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub always: Vec<String>,
     /// The run's system, as the policy names it, or `None` for any.
     pub system: Option<String>,
     /// Whether every check runs, with no result replayed.
@@ -226,7 +228,13 @@ impl Start {
                 run.checks.len()
             );
         }
-        for check in &run.checks {
+        if run.always.len() > CHECKS_MOST {
+            bail!(
+                "the run holds {} tasks that always run, more than {CHECKS_MOST}",
+                run.always.len()
+            );
+        }
+        for check in run.checks.iter().chain(&run.always) {
             one_line("a check of the run", check, 128)?;
         }
         Ok(())
@@ -239,6 +247,8 @@ impl Start {
 pub struct HandOver {
     /// The claim the job ran under.
     pub claim: String,
+    /// The system of the job's machine, by Nix's name for it.
+    pub platform: String,
     pub end: RunEnd,
 }
 
@@ -307,6 +317,7 @@ impl HandOver {
         if handed.claim != claim {
             bail!("{HAND_OVER} is of another run than {claim}'s");
         }
+        one_line("the platform of the run", &handed.platform, 100)?;
         Ok(handed)
     }
 }
@@ -424,6 +435,17 @@ pub fn results_of(
     }
     left.extend(report.not_run.iter().filter(|n| holds(&n.task)).cloned());
     (results, left)
+}
+
+/// What a sign job says of `result`, which names files and whose key `proof`,
+/// of the workflow's own commit, does not bear out.
+pub fn left_by(result: &RunResult, proof: &Proof) -> NotRun {
+    NotRun {
+        task: result.check.clone(),
+        reason: unproven(proof, &result.check),
+        key: Some(result.key.clone()),
+        file: lacking(proof, &result.check),
+    }
 }
 
 /// The file that the key of `task` names and that the combination's tree does
@@ -549,14 +571,19 @@ fn sha256_of(path: &Path) -> Result<String> {
     Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// The predicate of a pool's signed result: the run as every signed result
-/// states it, and what the leading host needs beside it, so it reads no
-/// report. The sign job signs what the run job said of the rest; it proves
-/// none of it, and no check passes by it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A pool's signed result: the run as every signed result states it, and
+/// what the leading host needs beside it, so it reads no report.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedRun {
-    #[serde(flatten)]
     pub run: Run,
+    pub told: Told,
+}
+
+/// What a pool's signed result says beside its run, in the annotations of its
+/// executor. The sign job signs what the run job said of it; it proves none of
+/// it, and no check passes by it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Told {
     /// The checks that the run was given, as its start names them.
     pub checks: Vec<String>,
     /// The branch's revision by whose policy it ran.
@@ -604,26 +631,6 @@ pub struct Of<'a> {
     pub sinces: &'a [Rev],
 }
 
-/// What sluice's action reads to sign a [`SignedRun`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ToSign {
-    /// The subjects, a line each, as `sha256sum` writes them.
-    pub subjects: String,
-    /// The predicate, as JSON, of the type [`RUN_PREDICATE`].
-    pub predicate: Vec<u8>,
-}
-
-/// A run's statement as a bundle holds it.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Form {
-    #[serde(rename = "_type")]
-    type_: String,
-    subject: Vec<Subject>,
-    predicate_type: String,
-    predicate: SignedRun,
-}
-
 impl SignedRun {
     /// `run`, whose results [`results_of`] and [`keep_files`] kept of
     /// `report`, with what it was `given`, `left` and what `report` says of
@@ -634,7 +641,7 @@ impl SignedRun {
         left: Vec<NotRun>,
         report: &RunReport,
     ) -> SignedRun {
-        SignedRun {
+        let told = Told {
             checks: given.checks.clone(),
             base: given.base.clone(),
             since: given.since.clone(),
@@ -651,8 +658,8 @@ impl SignedRun {
             kept_out: report.kept_out.clone(),
             timed_out: report.timed_out,
             unstarted: None,
-            run,
-        }
+        };
+        SignedRun { run, told }
     }
 
     /// `run`, which holds no result, since it started none of the checks it was
@@ -673,8 +680,7 @@ impl SignedRun {
                     .collect(),
             ),
         };
-        SignedRun {
-            run,
+        let told = Told {
             checks: given.checks.clone(),
             base: given.base.clone(),
             since: given.since.clone(),
@@ -685,86 +691,52 @@ impl SignedRun {
             kept_out: Vec::new(),
             timed_out: false,
             unstarted: Some(why),
-        }
+        };
+        SignedRun { run, told }
     }
 
-    /// Its subjects: its results and their files, as any run's statement
-    /// names them; or, since a statement needs one, its claim by the
-    /// SHA-256 of the claim's text where it holds no result.
-    fn subjects(&self) -> Vec<Subject> {
-        if !self.run.results.is_empty() {
-            return Statement::of(self.run.clone()).subject;
-        }
-        let claim = self.run.claim.clone().unwrap_or_default();
-        let sha256 = crate::signing::sha256_hex(claim.as_bytes());
-        vec![Subject {
-            name: claim,
-            digest: BTreeMap::from([("sha256".into(), sha256)]),
-        }]
+    /// Its statement. One with no result names its claim as its subject.
+    pub fn statement(&self) -> Result<Statement> {
+        Statement::of(&self.run)?.with(&self.told)
     }
 
-    /// The statement that sluice's action makes of it.
-    pub fn statement(&self) -> Result<Value> {
-        Ok(serde_json::to_value(Form {
-            type_: STATEMENT_TYPE.into(),
-            subject: self.subjects(),
-            predicate_type: RUN_PREDICATE.into(),
-            predicate: self.clone(),
-        })?)
-    }
-
-    /// What the sign job signs, refused where it is not in the form that
-    /// the leading host reads, or larger than a result may be.
-    pub fn to_sign(&self) -> Result<ToSign> {
+    /// The bytes that sluice's action signs, refused where they are not in the
+    /// form that the leading host reads, or larger than a result may be.
+    pub fn to_sign(&self) -> Result<Vec<u8>> {
         let statement = self.statement()?;
-        let bytes = serde_json::to_vec(&statement)?.len();
-        if bytes > STATEMENT_MOST {
-            bail!("the signed result is {bytes} bytes, and one holds {STATEMENT_MOST} at most");
-        }
-        SignedRun::of_statement(statement)?;
-        let subjects = self.subjects();
-        if subjects.len() > SUBJECTS_MOST {
+        let bytes = serde_json::to_vec(&statement)?;
+        if bytes.len() > STATEMENT_MOST {
             bail!(
-                "the run has {} results and files, and one statement names {SUBJECTS_MOST} at most",
-                subjects.len()
+                "the signed result is {} bytes, and one holds {STATEMENT_MOST} at most",
+                bytes.len()
             );
         }
-        Ok(ToSign {
-            subjects: subjects
-                .iter()
-                .map(|s| format!("{}  {}\n", s.digest["sha256"], s.name))
-                .collect(),
-            predicate: serde_json::to_vec(self)?,
-        })
+        if statement.subjects() > SUBJECTS_MOST {
+            bail!(
+                "the run has {} results and files, and one statement names {SUBJECTS_MOST} at most",
+                statement.subjects()
+            );
+        }
+        SignedRun::of_statement(&bytes)?;
+        Ok(bytes)
     }
 
     /// The result that `statement`, one whose signature the caller verified,
-    /// holds: its subjects are exactly its results and their files, so
-    /// neither says what the other does not.
-    pub fn of_statement(statement: Value) -> Result<SignedRun> {
-        let form: Form =
-            serde_json::from_value(statement).context("the statement is no pool's run")?;
-        let signed = form.predicate;
-        for s in &form.subject {
-            one_line("a subject of the statement", &s.name, 300)?;
+    /// holds.
+    pub fn of_statement(statement: &[u8]) -> Result<SignedRun> {
+        let read = || -> Result<SignedRun> {
+            let statement = Statement::read(serde_json::from_slice(statement)?)?;
+            Ok(SignedRun {
+                run: statement.run()?,
+                told: statement.beside()?,
+            })
+        };
+        let signed = read().context("the statement is no pool's run")?;
+        for r in &signed.run.results {
+            one_line("a check of the statement", &r.check, 300)?;
         }
-        if !signed.run.results.is_empty() {
-            if signed.unstarted.is_some() {
-                bail!("the statement holds results of a run that it says did not start");
-            }
-            Statement::checked(Statement {
-                type_: form.type_,
-                subject: form.subject,
-                predicate_type: form.predicate_type,
-                predicate: signed.run.clone(),
-            })?;
-            return Ok(signed);
-        }
-        if form.type_ != STATEMENT_TYPE || form.predicate_type != RUN_PREDICATE {
-            bail!("the statement is no run's");
-        }
-        if form.subject != signed.subjects() {
-            bail!("the statement holds no result, and its subject is not its claim");
+        if signed.told.unstarted.is_some() && !signed.run.results.is_empty() {
+            bail!("the statement holds results of a run that it says did not start");
         }
         Ok(signed)
     }
@@ -792,13 +764,13 @@ impl SignedRun {
             );
         }
         let whole = match of.checks {
-            [] => self.checks.is_empty(),
-            checks => checks.iter().all(|c| self.checks.contains(c)),
+            [] => self.told.checks.is_empty(),
+            checks => checks.iter().all(|c| self.told.checks.contains(c)),
         };
         if !whole {
             bail!(
                 "the signed result is of a run given {:?}, and the run holds {:?}",
-                self.checks,
+                self.told.checks,
                 of.checks
             );
         }
@@ -806,14 +778,14 @@ impl SignedRun {
             [] => "none".to_string(),
             all => all.iter().map(Rev::as_str).collect::<Vec<_>>().join(" or "),
         };
-        if !of.bases.contains(&self.base) {
+        if !of.bases.contains(&self.told.base) {
             bail!(
                 "the signed result ran by the policy at {}, and the run by the one at {}",
-                self.base,
+                self.told.base,
                 named(of.bases)
             );
         }
-        if let Some(since) = self.since.as_ref().filter(|s| !of.sinces.contains(s)) {
+        if let Some(since) = self.told.since.as_ref().filter(|s| !of.sinces.contains(s)) {
             bail!(
                 "the signed result takes the affected checks against {since}, and the run \
                  against {}",
@@ -839,11 +811,11 @@ impl SignedRun {
     /// What the run came to for each check with nothing signed.
     pub fn unsigned(&self) -> Unsigned {
         let planned_none = self.run.results.is_empty()
-            && self.left.is_empty()
-            && self.missing.is_empty()
-            && self.failed_by.is_empty()
-            && !self.timed_out;
-        match &self.unstarted {
+            && self.told.left.is_empty()
+            && self.told.missing.is_empty()
+            && self.told.failed_by.is_empty()
+            && !self.told.timed_out;
+        match &self.told.unstarted {
             Some(Unstarted::Settings(refused)) => Unsigned::Settings(refused.clone()),
             Some(Unstarted::Failed(_)) => Unsigned::Uncounted,
             None if planned_none => Unsigned::PlannedNone,
@@ -854,7 +826,7 @@ impl SignedRun {
     /// The step that a run which could not start failed at, `start` where it
     /// names none that a job has.
     pub fn failed_start(&self) -> Option<StartFailed> {
-        let Some(Unstarted::Failed(f)) = &self.unstarted else {
+        let Some(Unstarted::Failed(f)) = &self.told.unstarted else {
             return None;
         };
         let step = StartFailed::OF_A_JOB
@@ -870,7 +842,7 @@ impl SignedRun {
     /// The report that the end of a pool's run reads beside the results:
     /// `None` where the run did not start.
     pub fn report(&self) -> Option<RunReport> {
-        if self.unstarted.is_some() {
+        if self.told.unstarted.is_some() {
             return None;
         }
         let held = self.run.held.clone().unwrap_or_default();
@@ -901,32 +873,17 @@ impl SignedRun {
                 docker: held.docker,
                 grant: held.grant,
             },
-            missing: self.missing.clone(),
-            not_run: self.left.clone(),
+            missing: self.told.missing.clone(),
+            not_run: self.told.left.clone(),
             dependencies: Vec::new(),
-            failed_by: self.failed_by.clone(),
-            timed_out: self.timed_out,
+            failed_by: self.told.failed_by.clone(),
+            timed_out: self.told.timed_out,
             detail: None,
-            kept_out: self.kept_out.clone(),
-            never_cached: self.never_cached.clone(),
+            kept_out: self.told.kept_out.clone(),
+            never_cached: self.told.never_cached.clone(),
             refusals_unread: None,
             refused: None,
         })
-    }
-}
-
-impl ToSign {
-    /// Write it in `dir`, as the files that sluice's action signs.
-    pub fn write(&self, dir: &Path) -> Result<()> {
-        let write = |name: &str, bytes: &[u8]| {
-            let path = dir.join(name);
-            File::create(&path)
-                .and_then(|mut f| f.write_all(bytes))
-                .with_context(|| format!("writing {}", path.display()))
-        };
-        write(crate::job::PREDICATE, &self.predicate)?;
-        write(crate::job::PREDICATE_TYPE, RUN_PREDICATE.as_bytes())?;
-        write(crate::job::SUBJECTS, self.subjects.as_bytes())
     }
 }
 
@@ -934,7 +891,7 @@ impl ToSign {
 mod tests {
     use super::*;
 
-    use std::io::Cursor;
+    use std::io::{Cursor, Write as _};
 
     use sluice_seams::{Refused, RunDetail};
 
@@ -959,6 +916,7 @@ mod tests {
                 revision: rev('b'),
                 checks: vec!["#gate".into()],
                 since: Some(rev('a')),
+                always: Vec::new(),
                 system: Some("linux-x64".into()),
                 no_replay: false,
             },
@@ -1013,12 +971,12 @@ mod tests {
                 confined: false,
                 system: "linux-x64".into(),
             },
+            platform: "x86_64-linux".into(),
             branch: "main".into(),
             combination: rev('b'),
             claim: Some(CLAIM.into()),
             at: "2026-12-25T12:00:00Z".into(),
             held: None,
-            pushed: None,
         }
     }
 
@@ -1111,6 +1069,7 @@ mod tests {
             fs::create_dir(&left).unwrap();
             let handed = HandOver {
                 claim: CLAIM.into(),
+                platform: "aarch64-darwin".into(),
                 end: RunEnd::Reported(Box::new(report(vec![task(
                     "a:test",
                     PASSED,
@@ -1285,18 +1244,9 @@ mod tests {
             file: None,
         }];
         let signed = SignedRun::reported(run(results), &start().run, left, &report);
-        let to_sign = signed.to_sign().unwrap();
-        assert_eq!(
-            to_sign.subjects,
-            "aa11  a:test@linux-x64\nbb22  b:test@linux-x64\n"
-        );
-        assert_eq!(
-            serde_json::from_slice::<SignedRun>(&to_sign.predicate).unwrap(),
-            signed
-        );
-        let read = SignedRun::of_statement(signed.statement().unwrap()).unwrap();
+        let read = SignedRun::of_statement(&signed.to_sign().unwrap()).unwrap();
         assert_eq!(read, signed);
-        let reason = &read.left[0].reason;
+        let reason = &read.told.left[0].reason;
         assert!(reason.chars().count() <= REASON_MOST, "{reason}");
         assert!(reason.ends_with("characters left out)"), "{reason}");
         assert_eq!(read.unsigned(), Unsigned::Uncounted);
@@ -1322,11 +1272,9 @@ mod tests {
         };
         read.is_of(&of).unwrap();
         let more = ["#gate".to_string(), "#slow".to_string()];
-        let whole = SignedRun {
-            checks: more.to_vec(),
-            since: None,
-            ..read.clone()
-        };
+        let mut whole = read.clone();
+        whole.told.checks = more.to_vec();
+        whole.told.since = None;
         whole.is_of(&of).unwrap();
         for not in [
             Of {
@@ -1389,9 +1337,9 @@ mod tests {
         );
         for signed in [&failed, &refused, &planned] {
             let to_sign = signed.to_sign().unwrap();
-            assert!(to_sign.subjects.ends_with(&format!("  {CLAIM}\n")));
-            let read = SignedRun::of_statement(signed.statement().unwrap()).unwrap();
-            assert_eq!(&read, signed);
+            let statement: Value = serde_json::from_slice(&to_sign).unwrap();
+            assert_eq!(statement["subject"][0]["name"], CLAIM);
+            assert_eq!(&SignedRun::of_statement(&to_sign).unwrap(), signed);
         }
         assert_eq!(failed.failed_start().unwrap().step, StartFailed::SETUP);
         assert!(failed.report().is_none());
@@ -1400,7 +1348,7 @@ mod tests {
         assert_eq!(planned.unsigned(), Unsigned::PlannedNone);
     }
 
-    /// A statement whose subjects are not its results, or that holds results
+    /// A statement that contradicts itself, or that holds results
     /// of a run that did not start, is no result; and one past its bound is
     /// not signed.
     #[test]
@@ -1409,20 +1357,23 @@ mod tests {
         let (results, _) = results_of(&all, &proven(&["a:test"]), &|_| true);
         let signed = SignedRun::reported(run(results), &start().run, Vec::new(), &all);
 
-        let mut other = signed.statement().unwrap();
-        other["subject"][0]["digest"]["sha256"] = "00".into();
-        assert!(SignedRun::of_statement(other).is_err());
+        let refused = |change: &dyn Fn(&mut Value)| {
+            let mut statement = serde_json::from_slice(&signed.to_sign().unwrap()).unwrap();
+            change(&mut statement);
+            let statement = serde_json::to_vec(&statement).unwrap();
+            format!("{:#}", SignedRun::of_statement(&statement).unwrap_err())
+        };
+        let why = refused(&|s| s["predicate"]["result"] = "FAILED".into());
+        assert!(why.contains("no pool's run"), "{why}");
+        let why = refused(&|s| s["subject"] = serde_json::json!([]));
+        assert!(why.contains("subjects are not"), "{why}");
 
         let mut both = signed.clone();
-        both.unstarted = Some(Unstarted::Settings(Vec::new()));
+        both.told.unstarted = Some(Unstarted::Settings(Vec::new()));
         assert!(both.to_sign().is_err());
 
-        let mut emptied = signed.statement().unwrap();
-        emptied["predicate"]["results"] = serde_json::json!([]);
-        assert!(SignedRun::of_statement(emptied).is_err());
-
         let mut large = signed;
-        large.missing = vec!["m".repeat(100); STATEMENT_MOST / 100];
+        large.told.missing = vec!["m".repeat(100); STATEMENT_MOST / 100];
         assert!(large.to_sign().is_err());
     }
 }

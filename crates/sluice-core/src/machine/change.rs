@@ -764,6 +764,8 @@ pub enum Change {
         ask: String,
         /// The revision.
         revision: Rev,
+        /// Whether it was asked for with `--again`.
+        again: bool,
         /// The checks.
         checks: Vec<AskedCheck>,
     },

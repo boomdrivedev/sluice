@@ -107,6 +107,7 @@ fn placed(dir: &Path, revision: &str, name: &str, tests: Settings) -> RunRequest
         revision: sluice_seams::Rev::new(revision),
         required: vec![],
         since: None,
+        always: Vec::new(),
         beyond: Vec::new(),
         limit: Some(Duration::from_secs(60)),
         limits: Limits::default(),
@@ -115,6 +116,7 @@ fn placed(dir: &Path, revision: &str, name: &str, tests: Settings) -> RunRequest
         replay: true,
         listing: None,
         system: None,
+        pushes: false,
     }
 }
 

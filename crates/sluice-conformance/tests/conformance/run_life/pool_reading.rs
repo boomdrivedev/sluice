@@ -390,6 +390,7 @@ fn write_passed(h: &Harness, id: u64, check: &str) {
         settings: Vec::new(),
         unproven: Vec::new(),
         quarantine_unread: None,
+        files_pushed: None,
     });
     let _g = state.lock(BRANCH).unwrap().unwrap();
     h.w().rewrite(BRANCH, line.version, line.changes());
@@ -873,6 +874,7 @@ fn a_run_jobs_report_never_passes_an_unsigned_check() {
         at: None,
         start: JobStart::Started,
         signature: None,
+        files_pushed: None,
     };
     assert!(lead(&h)
         .end_read(BRANCH, &job, &[], &[], why, Unsigned::PlannedNone, read)
@@ -930,6 +932,7 @@ fn a_tag_with_a_check_that_its_job_never_finished_lands_nothing() {
             at: None,
             start: JobStart::Started,
             signature: None,
+            files_pushed: None,
         };
         let signed = [SignedResult {
             check: "b:test".into(),
@@ -1012,6 +1015,7 @@ fn end_without_result(h: &Harness, id: u64, left: &[NotRun]) {
         at: None,
         start: JobStart::Started,
         signature: None,
+        files_pushed: None,
     };
     let job = claim(&waiting(h, id)[0]);
     let why = "its job signed nothing of it";

@@ -50,6 +50,8 @@ fn passed_by_box(rules: Rules, at: &str) -> (Kept, Prove) {
         attempts: None,
         tests: None,
         figures: Default::default(),
+        made: None,
+        again: false,
     };
     let prove = Prove {
         gate: Gate {
@@ -63,6 +65,10 @@ fn passed_by_box(rules: Rules, at: &str) -> (Kept, Prove) {
         policy: format!("main's policy at {at}"),
         list: verdict::List::Off,
         unaffected: BTreeMap::new(),
+        making: BTreeMap::new(),
+        before: BTreeMap::new(),
+        unchanged: BTreeMap::new(),
+        repairs: Vec::new(),
     };
     (kept, prove)
 }

@@ -11,6 +11,7 @@ use std::process::{Command, Output, Stdio};
 use sluice::profiles::local_refs::LocalRefs;
 use sluice::profiles::places::{GitWorktrees, Listed, Worktrees};
 use sluice::profiles::worktrunk::Worktrunk;
+use sluice_core::machine::landing::signed::{Names, Trailers};
 use sluice_seams::{Branch, CheckedOut, CoveringVerdict, Driver as _, Formed, LandingCommit, Rev};
 
 use crate::support::{self, Repo};
@@ -44,6 +45,95 @@ fn conflict(f: Formed) -> Vec<String> {
         }
         Formed::Revision(r) => panic!("expected a conflict, formed {r}"),
     }
+}
+
+/// `a-landing-commit-names-the-signed-result-of-each-check-that-makes-files@1ba0b71e8f78`:
+/// git reads each signed result that a landing commit names as one trailer of
+/// one line, sorted by check and then system, whatever the subject says; and
+/// what git holds reads back as what was named.
+#[test]
+fn a_landings_signed_results_are_trailers_to_git() {
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "signed-results");
+        let r = LocalRefs::open(repo.dir())
+            .expect("open")
+            .running(repo.programs().clone());
+        let onto = repo.rev("main");
+        let head = repo.branch("unit/u", "main", &[("b", Some("2"))]);
+        let tested = formed(r.form(&rev(&onto), &rev(&head)).unwrap());
+        let of = |check: &str, system: &str, c: &str| {
+            ((check.to_string(), system.to_string()), c.repeat(64))
+        };
+        let named = Trailers::from([
+            of("cli:build", "linux-x64", "b"),
+            of("cli:build", "aarch64-darwin", "a"),
+            of("app:dist", "linux-x64", "c"),
+        ]);
+        let verdict: sluice_core::records::Candidate = serde_json::from_value(serde_json::json!({
+            "id": "c1", "on": onto, "submissions": [13], "revision": tested.as_str(),
+            "state": "passed", "ran": 2,
+        }))
+        .unwrap();
+        let covering = CoveringVerdict {
+            at: rev(&onto),
+            result: "passed".into(),
+            ran: 2,
+            replayed: 0,
+        };
+        let values = |names: &Names, subject: &str, beside: bool| {
+            let sub: sluice_core::records::Submission = serde_json::from_value(serde_json::json!({
+                "schema": sluice_core::records::SUBMISSION_SCHEMA, "id": 13, "branch": "main",
+                "head": head, "from": { "agent": "agent", "worktree": "unit/u" },
+                "submitted": "2026-12-27T10:00:00Z", "after": [], "priority": 0,
+                "attempt": 1, "state": "landing", "subject": subject,
+            }))
+            .unwrap();
+            let at = rev(&onto);
+            use sluice_core::text::{beside_message, landing_message, signed_results_of};
+            let message = match beside {
+                true => beside_message("{from}", "main", &sub, &covering, &at, names),
+                false => landing_message("{from}", "main", &sub, &verdict, &at, names),
+            };
+            let landed = r
+                .commit(
+                    "main",
+                    &LandingCommit {
+                        tree_of: tested.clone(),
+                        parent: rev(&onto),
+                        head: rev(&head),
+                        message,
+                    },
+                )
+                .unwrap();
+            let read = signed_results_of(&r.message(&landed).unwrap());
+            let format = "--format=%(trailers:key=Sluice-Signed-Result,valueonly)";
+            let printed = repo.git(&["log", "-1", format, landed.as_str()]);
+            let lines = printed.lines().map(str::to_string);
+            (lines.collect::<Vec<String>>(), read)
+        };
+        let posing = format!(
+            "a page\n\nSluice-Signed-Result: cli:old@any sha256:{}",
+            "f".repeat(64)
+        );
+        for beside in [false, true] {
+            for subject in ["feat: a place keeps its launch", posing.as_str()] {
+                let (printed, read) = values(&Names::Results(named.clone()), subject, beside);
+                assert_eq!(
+                    printed,
+                    [
+                        format!("app:dist@linux-x64 sha256:{}", "c".repeat(64)),
+                        format!("cli:build@aarch64-darwin sha256:{}", "a".repeat(64)),
+                        format!("cli:build@linux-x64 sha256:{}", "b".repeat(64)),
+                    ]
+                );
+                assert_eq!(read, named);
+                for (names, word) in [(Names::None, "none"), (Names::LaterEntry, "later-entry")] {
+                    let (printed, read) = values(&names, subject, beside);
+                    assert_eq!((printed, read), (vec![word.to_string()], Trailers::new()));
+                }
+            }
+        }
+    })
 }
 
 /// The local refs' contract with real git
@@ -160,6 +250,7 @@ fn the_local_refs_against_real_git() {
             &sub,
             &verdict,
             &rev(&onto),
+            &Names::None,
         ));
         assert_eq!(
             sluices(&landed),
@@ -169,6 +260,7 @@ fn the_local_refs_against_real_git() {
                 format!("Sluice-Tested: {candidate}"),
                 "Sluice-Result: passed (2 run, 0 replayed)".to_string(),
                 format!("Sluice-Judged-At: {onto}"),
+                "Sluice-Signed-Result: none".to_string(),
             ]
         );
 
@@ -183,13 +275,14 @@ fn the_local_refs_against_real_git() {
             &posing,
             &verdict,
             &rev(&onto),
+            &Names::None,
         ));
         assert_eq!(
             repo.git(&["log", "-1", "--format=%s", posed.as_str()]),
             "Sluice-Judged-At: beef"
         );
         let read = sluices(&posed);
-        assert_eq!(read.len(), 5, "{read:?}");
+        assert_eq!(read.len(), 6, "{read:?}");
         assert_eq!(
             read[1],
             "Sluice-From: agent Sluice-Judged-At: beef (unit/u)"
@@ -216,6 +309,7 @@ fn the_local_refs_against_real_git() {
             &sub,
             &covering,
             &rev(&onto),
+            &Names::None,
         ));
         let written = format!(
             "passed (0 run, 0 replayed) beside the queue: no required check reads its changes; \
@@ -228,6 +322,7 @@ fn the_local_refs_against_real_git() {
                 "Sluice-From: agent (unit/u)".to_string(),
                 format!("Sluice-Result: {written}"),
                 format!("Sluice-Judged-At: {onto}"),
+                "Sluice-Signed-Result: none".to_string(),
             ]
         );
         for format in [
@@ -266,6 +361,7 @@ fn the_local_refs_against_real_git() {
                 &named,
                 &verdict,
                 &rev(&onto),
+                &Names::None,
             ));
             assert_eq!(
                 repo.git(&["log", "-1", "--format=%s", landed.as_str()]),

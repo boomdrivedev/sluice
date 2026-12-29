@@ -6,10 +6,10 @@
 use std::collections::BTreeMap;
 
 use anyhow::{anyhow, bail, Context, Result};
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
+use serde_json::Value;
+use sluice_core::machine::log::results::proof_of;
 use sluice_core::machine::report::PROOF_TOO_LARGE;
-use sluice_core::records::{ResultKind, ResultLine, RESULT_SCHEMA};
+use sluice_core::records::{Made, ResultKind, ResultLine, RESULT_SCHEMA};
 use sluice_seams::{Enforced, Rev, SignedRun};
 
 use super::dsse::{Envelope, Signature};
@@ -18,10 +18,8 @@ use super::statement::{Claims, Held, Run, RunResult, Statement};
 use crate::profiles::github::keyless;
 use crate::signing::sha256_hex;
 
-/// The part of a bundle that holds the statement and its signature.
-const ENVELOPE: &str = "dsseEnvelope";
-
-/// The most characters that a record holds of the rest of a bundle.
+/// The most characters that an event of the store holds of what proves a
+/// workflow's signature.
 pub const PROOF_MOST: usize = 64_000;
 
 /// A signer the branch's policy names, as its runs are verified.
@@ -90,40 +88,40 @@ impl SignerKey {
 /// The claims are kept as signed: whether they count is the gate's, by what
 /// the policy lets the signer claim
 /// (`a-claim-counts-only-when-its-signer-may-make-it`). What the executor
-/// held the run to and its grant are read from the statement's `held`
-/// alone, and a statement with none reads with no limits and no grant.
+/// held the run to and its grant are read from the statement alone, and one
+/// that says neither reads with no limits and no grant.
 ///
-/// A forge's signature is proven by the rest of its bundle, which stands
-/// beside the statement ([`bundle_of`]).
+/// A key's signature and a workflow's are of one envelope. What proves a
+/// workflow's is the material beside it.
+///
+/// A result that names files has them, with the [`name`] of the signed result.
+/// Whether they were pushed is on the record of the run's end, and never here.
 pub fn verify(signer: &str, key: &SignerKey, run: &SignedRun) -> Result<Vec<ResultLine>> {
-    let (s, who) = match key {
+    let envelope = envelope(run);
+    let principal = match key {
         SignerKey::Ssh { allowed, .. } => {
-            let envelope = envelope(run);
-            let who = ssh::verify(&envelope, allowed)?
-                .map(|a| a.principal.clone())
-                .ok_or_else(|| anyhow!("no key {signer} lists signed it"))?;
-            (Statement::from_envelope(&envelope)?, who)
+            let by = ssh::verify(&envelope, allowed)?;
+            Some(by.ok_or_else(|| anyhow!("no key {signer} lists signed it"))?)
         }
-        // A bundle verified against the roots sluice carries, by the
-        // signer's workflow and ref; one that does not verify is left out,
-        // naming the identity it carried.
+        // Verified against the roots sluice carries, by the signer's
+        // workflow and ref; one that does not verify is left out, naming
+        // the identity it carried.
         SignerKey::Keyless(identity) => {
             let identity = identity.as_ref().ok_or_else(|| {
                 anyhow!("[signers.{signer}] github names no workflow and ref this host can verify")
             })?;
-            let statement = keyless::verify(&bundle_of(run)?, identity)?;
-            let s: Statement = serde_json::from_value(statement)
-                .context("the bundle's statement is no run's")
-                .and_then(Statement::checked)?;
-            let who = s
-                .predicate
-                .claim
-                .clone()
-                .unwrap_or_else(|| signer.to_string());
-            (s, who)
+            keyless::verify(&envelope, identity)?;
+            None
         }
     };
-    let run = s.predicate;
+    let signed = name(run)?;
+    let run = Statement::from_envelope(&envelope)
+        .and_then(|s| s.run())
+        .context("the signed statement is no run's")?;
+    let who = match principal {
+        Some(allowed) => allowed.principal.clone(),
+        None => run.claim.clone().unwrap_or_else(|| signer.to_string()),
+    };
     let held = run.held.clone().unwrap_or_default();
     Ok(run
         .results
@@ -159,6 +157,12 @@ pub fn verify(signer: &str, key: &SignerKey, run: &SignedRun) -> Result<Vec<Resu
             attempts: r.attempts,
             tests: r.tests.clone(),
             figures: r.figures.clone(),
+            made: (!r.files.is_empty()).then(|| Made {
+                files: r.files.clone(),
+                pushed: false,
+                signed: signed.clone(),
+            }),
+            again: false,
         })
         .collect())
 }
@@ -176,12 +180,11 @@ pub fn sign(
     lines: Vec<ResultLine>,
     key: &ssh_key::PrivateKey,
 ) -> Result<Vec<SignedRun>> {
-    sign_each(signer, lines, |envelope| ssh::sign(envelope, key))
+    sign_each(lines, |envelope| ssh::sign(envelope, signer, key))
 }
 
 /// [`sign`], each envelope signed by `sign`.
 fn sign_each(
-    signer: &str,
     lines: Vec<ResultLine>,
     mut sign: impl FnMut(&mut Envelope) -> Result<()>,
 ) -> Result<Vec<SignedRun>> {
@@ -195,66 +198,83 @@ fn sign_each(
             l
         })
         .collect();
-    let of_each = statements(&ran).into_iter();
+    let of_each = statements(&ran)?.into_iter();
     let unsigned: Vec<Envelope> = of_each.map(|s| s.envelope()).collect::<Result<_>>()?;
     let mut runs = Vec::new();
     for mut envelope in unsigned {
         sign(&mut envelope)?;
-        runs.push(signed_run(signer, envelope, None));
+        runs.extend(signed_runs(envelope));
     }
     Ok(runs)
 }
 
-/// `envelope` by `signer`, as the event of the results holds it, with what
-/// proves its signature where a forge signed it.
-pub fn signed_run(signer: &str, envelope: Envelope, bundle: Option<String>) -> SignedRun {
-    let signatures = envelope.signatures.into_iter();
-    SignedRun {
-        signer: signer.into(),
-        payload_type: envelope.payload_type,
-        payload: envelope.payload,
-        signatures: signatures
-            .map(|s| (Some(s.keyid).filter(|id| !id.is_empty()), s.sig))
-            .collect(),
-        bundle,
-    }
+/// Each signature of `envelope` with what it signs, as an event of the
+/// results records one.
+pub fn signed_runs(envelope: Envelope) -> Vec<SignedRun> {
+    let Envelope {
+        payload,
+        payload_type,
+        signatures,
+    } = envelope;
+    let of_each = signatures.into_iter().map(|s| SignedRun {
+        signer: s.signer,
+        payload_type: payload_type.clone(),
+        payload: payload.clone(),
+        signatures: vec![(Some(s.keyid).filter(|id| !id.is_empty()), s.sig)],
+        material: s.material,
+    });
+    of_each.collect()
 }
 
 /// The signed results that `bundle` holds, a forge's signature by `signer`
-/// of a run, as the event of the results records them: the envelope in its
-/// parts, and the rest of the bundle whole beside it, which [`bundle_of`]
-/// puts together again. Refused where that rest is larger than an event holds.
+/// of a run, as the event of the results records them. Refused where what
+/// proves the signature is larger than an event holds.
 pub fn bundled_run(signer: &str, bundle: &[u8]) -> Result<SignedRun> {
-    let mut held: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_slice(bundle).context("the signed result is no bundle")?;
-    let envelope = held
-        .remove(ENVELOPE)
-        .context("the signed result holds no statement")?;
-    let envelope: Envelope =
-        serde_json::from_value(envelope).context("the statement of the signed result")?;
-    let proof = STANDARD.encode(serde_json::to_vec(&held)?);
-    if proof.len() > PROOF_MOST {
+    let run = signed_runs(keyless::envelope_of(signer, bundle)?).pop();
+    let run = run.context("the signed result holds no signature")?;
+    let proof = run.material.as_ref().map_or(0, |m| proof_of(m).len());
+    if proof > PROOF_MOST {
         bail!(
             "{PROOF_TOO_LARGE}{} characters, more than 64,000",
-            thousands(proof.len())
+            thousands(proof)
         );
     }
-    Ok(signed_run(signer, envelope, Some(proof)))
+    Ok(run)
 }
 
-/// The bundle of `run`, a forge's signature, from what its record holds alone.
-pub fn bundle_of(run: &SignedRun) -> Result<String> {
-    let proof = run
-        .bundle
-        .as_deref()
-        .context("the record holds no bundle, so no signature bears it out")?;
-    let proof = STANDARD
-        .decode(proof)
-        .context("the bundle of the record is no base64")?;
-    let mut bundle: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_slice(&proof).context("the bundle of the record is no JSON")?;
-    bundle.insert(ENVELOPE.into(), serde_json::to_value(envelope(run))?);
-    Ok(serde_json::to_string(&bundle)?)
+/// The one form that `run` is kept in outside the records, which a push
+/// writes and which [`name`] is of: JSON with the keys of each object sorted
+/// and nothing between its parts, the one envelope whether a host or a forge
+/// signed it. What a push wrote is the bytes that any host gives from its
+/// records.
+pub fn stored(run: &SignedRun) -> Result<Vec<u8>> {
+    let whole = serde_json::to_value(envelope(run))?;
+    Ok(serde_json::to_vec(&sorted(whole))?)
+}
+
+/// Each file that the results of `run` name, with its digest, whoever signed
+/// it.
+pub fn files_of(run: &SignedRun) -> Result<BTreeMap<String, String>> {
+    let results = Statement::from_envelope(&envelope(run))?.run()?.results;
+    Ok(results.into_iter().flat_map(|r| r.files).collect())
+}
+
+/// The name of the signed result `run`: the SHA-256 of its [`stored`] form.
+pub fn name(run: &SignedRun) -> Result<String> {
+    Ok(sha256_hex(&stored(run)?))
+}
+
+/// `value` with the keys of each object in it in the order of their bytes.
+fn sorted(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let each: BTreeMap<String, Value> =
+                map.into_iter().map(|(k, v)| (k, sorted(v))).collect();
+            Value::Object(each.into_iter().collect())
+        }
+        Value::Array(all) => all.into_iter().map(sorted).collect(),
+        value => value,
+    }
 }
 
 /// `n` with a comma between its thousands.
@@ -271,7 +291,7 @@ fn thousands(n: usize) -> String {
 }
 
 /// The envelope that `run` was signed in.
-fn envelope(run: &SignedRun) -> Envelope {
+pub fn envelope(run: &SignedRun) -> Envelope {
     let signatures = run.signatures.iter();
     Envelope {
         payload: run.payload.clone(),
@@ -280,15 +300,18 @@ fn envelope(run: &SignedRun) -> Envelope {
             .map(|(keyid, sig)| Signature {
                 keyid: keyid.clone().unwrap_or_default(),
                 sig: sig.clone(),
+                signer: run.signer.clone(),
+                material: run.material.clone(),
             })
             .collect(),
     }
 }
 
 /// What one statement's lines share: their branch, combination, executor
-/// kind, confinement, system, and what the executor held them to with
-/// its grant.
-type RunOf = (String, String, String, bool, String, Option<HeldKey>);
+/// kind, confinement, system, what the executor held them to with its grant,
+/// and how many results of their check stand before them, since a statement
+/// holds a check once.
+type RunOf = (String, String, String, bool, String, Option<HeldKey>, usize);
 
 /// A [`Held`] as a key lines are grouped by.
 type HeldKey = (Option<u64>, Option<String>, bool, Option<String>);
@@ -296,55 +319,91 @@ type HeldKey = (Option<u64>, Option<String>, bool, Option<String>);
 /// The statements of `lines`, one per run, or as many as hold it: the lines of one combination on
 /// one system by one executor, held to one set of limits under one grant,
 /// so results under two grants are never weighed together
-/// (`a-keys-results-are-weighed-only-under-one-grant`).
-fn statements(lines: &[ResultLine]) -> Vec<Statement> {
+/// (`a-keys-results-are-weighed-only-under-one-grant`). Of a check that a run
+/// reported twice, the result that names files is in the first, which is the
+/// one that a push holds.
+fn statements(lines: &[ResultLine]) -> Result<Vec<Statement>> {
     let mut by: BTreeMap<RunOf, Vec<&ResultLine>> = BTreeMap::new();
-    for l in lines {
+    let (made, rest): (Vec<_>, Vec<_>) = lines.iter().partition(|l| l.made.is_some());
+    for l in made.into_iter().chain(rest) {
         let e = l.executor.as_ref();
-        by.entry((
+        let mut of = (
             l.branch.clone(),
             l.combination.0.clone(),
             e.map(|e| e.kind.clone()).unwrap_or_default(),
             e.is_some_and(|e| e.confined),
             l.system.clone().unwrap_or_default(),
             e.and_then(held_key),
-        ))
-        .or_default()
-        .push(l);
+            0,
+        );
+        while by
+            .get(&of)
+            .is_some_and(|ls| ls.iter().any(|x| x.task == l.task))
+        {
+            of.6 += 1;
+        }
+        by.entry(of).or_default().push(l);
     }
-    by.iter().flat_map(|(of, ls)| split(of, ls)).collect()
+    let mut all = Vec::new();
+    for (of, ls) in &by {
+        all.extend(split(of, ls)?);
+    }
+    Ok(all)
 }
 
-/// The statements of `ls`, of the run `of`, in their order: halved until each
-/// is within its bytes, or holds one result.
-fn split(of: &RunOf, ls: &[&ResultLine]) -> Vec<Statement> {
-    let s = statement(of, ls);
+/// The statements of `ls`, of the run `of`: one where it holds them. Else the
+/// results that name files are the first, whole, since a push holds one signed
+/// result, and where they do not fit in it its envelope refuses it. The others
+/// follow in their order, halved until each is within its bytes, or holds one
+/// result.
+fn split(of: &RunOf, ls: &[&ResultLine]) -> Result<Vec<Statement>> {
+    let whole = statement(of, ls)?;
+    if ls.len() < 2 || whole.fits() {
+        return Ok(vec![whole]);
+    }
+    let (made, rest): (Vec<&ResultLine>, Vec<&ResultLine>) =
+        ls.iter().partition(|l| l.made.is_some());
+    let mut all = Vec::new();
+    if !made.is_empty() {
+        all.push(statement(of, &made)?);
+    }
+    if !rest.is_empty() {
+        all.extend(halved(of, &rest)?);
+    }
+    Ok(all)
+}
+
+/// The statements of `ls`, of which none names a file, in their order: halved
+/// until each is within its bytes, or holds one result.
+fn halved(of: &RunOf, ls: &[&ResultLine]) -> Result<Vec<Statement>> {
+    let s = statement(of, ls)?;
     if ls.len() < 2 || s.fits() {
-        return vec![s];
+        return Ok(vec![s]);
     }
     let (first, rest) = ls.split_at(ls.len() / 2);
-    let mut both = split(of, first);
-    both.extend(split(of, rest));
-    both
+    let mut both = halved(of, first)?;
+    both.extend(halved(of, rest)?);
+    Ok(both)
 }
 
-/// The statement of `ls`, at least one line, of the run `of`.
-fn statement(of: &RunOf, ls: &[&ResultLine]) -> Statement {
-    let (branch, combination, executor, confined, system, _) = of.clone();
-    Statement::of(Run {
+/// The statement of `ls`, at least one line, of the run `of`, on this host's
+/// own platform: a host signs what it ran itself.
+fn statement(of: &RunOf, ls: &[&ResultLine]) -> Result<Statement> {
+    let (branch, combination, executor, confined, system, _, _) = of.clone();
+    Statement::of(&Run {
         results: ls.iter().map(|l| result(l)).collect(),
         claims: Claims {
             executor,
             confined,
             system,
         },
+        platform: crate::instance::this_platform(),
         branch,
         combination: Rev::new(combination),
         claim: None,
         at: ls.iter().map(|l| l.at.clone()).max().unwrap_or_default(),
         // One held key, so the first line holds it for all.
         held: ls[0].executor.as_ref().and_then(held_of),
-        pushed: None,
     })
 }
 
@@ -355,7 +414,7 @@ fn result(l: &ResultLine) -> RunResult {
         key: l.hash.clone(),
         outcome: l.outcome,
         replayed: l.kind == ResultKind::Replayed,
-        files: BTreeMap::new(),
+        files: l.made.as_ref().map(|m| m.files.clone()).unwrap_or_default(),
         took_ms: l.took_ms,
         attempts: l.attempts,
         tests: l.tests.clone(),
@@ -392,20 +451,21 @@ fn held_key(e: &Enforced) -> Option<HeldKey> {
 mod tests {
     use super::*;
     use crate::profiles::github::keyless::Identity;
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use serde_json::json;
     use sluice_core::records::RecordedTests;
     use sluice_seams::too_large::result_too_large;
     use sluice_seams::Outcome;
 
     use crate::signing::statement::MOST_BYTES;
 
-    /// The results of the record `bytes`, an envelope's or a bundle's, as
-    /// `signer` listed as `key` signed it.
-    fn verify(signer: &str, key: &SignerKey, bytes: &[u8]) -> Result<Vec<ResultLine>> {
-        let run = match serde_json::from_slice::<Envelope>(bytes) {
-            Ok(envelope) => signed_run(signer, envelope, None),
-            Err(_) => bundled_run(signer, bytes)?,
+    /// The results of `envelope`, whose one signature is of `key`'s signer.
+    fn verified(key: &SignerKey, envelope: Envelope) -> Vec<ResultLine> {
+        let [run] = &signed_runs(envelope)[..] else {
+            panic!("one signature");
         };
-        super::verify(signer, key, &run)
+        verify(&run.signer, key, run).unwrap()
     }
 
     /// A result of `task` on `main`'s combination `c0ffee`, run by a
@@ -437,6 +497,8 @@ mod tests {
             attempts: None,
             tests: None,
             figures: Default::default(),
+            made: None,
+            again: false,
         }
     }
 
@@ -520,19 +582,21 @@ mod tests {
     }
 
     /// run-signing's "A run that names its files counts as the same run
-    /// without them": a signed run that names a file and says it pushed it
-    /// reads line for line as the same run signed with neither, and so does
-    /// one that says it did not push it.
+    /// without them": a signed run that names a file reads line for line as
+    /// the same run signed with none, but for the file.
     #[test]
     fn a_run_that_names_its_files_counts_as_one_that_names_none() {
         // The key that signed the example alone, as a policy lists it.
         let example = SignerKey::ssh(
             "exec@build-1 ssh-ed25519 \
-             AAAAC3NzaC1lZDI1NTE5AAAAIKsPoRE1n3H/52LTPidFwYDcHGgPs2xXBYxBVWai5Qp6",
+             AAAAC3NzaC1lZDI1NTE5AAAAIJHqJlnFFbKWWCqYg1FulkSAPqLgdHdT197LSMHhB3Wz",
         )
         .unwrap();
-        let signed = crate::signing::statement::tests::SIGNED_RUN.as_bytes();
-        let lines = verify("box", &example, signed).unwrap();
+        let signed: Envelope =
+            serde_json::from_str(crate::signing::statement::tests::SIGNED_RUN).unwrap();
+        let run = Statement::from_envelope(&signed).unwrap().run().unwrap();
+        let of_it = name(&signed_runs(signed.clone())[0]).unwrap();
+        let mut lines = verified(&example, signed);
         let seen: Vec<(&str, ResultKind, Outcome)> = lines
             .iter()
             .map(|l| (l.task.as_str(), l.kind, l.outcome))
@@ -547,27 +611,20 @@ mod tests {
             ]
         );
 
-        let envelope: Envelope = serde_json::from_slice(signed).unwrap();
-        let run = Statement::from_envelope(&envelope).unwrap().predicate;
-        assert_eq!(run.pushed, Some(true));
+        let made = lines[0].made.take().expect("the file it made");
+        assert_eq!(made.files, run.results[0].files);
+        assert_eq!(made.signed, of_it);
         let key = ssh_key();
         let read = |run: Run| {
-            let mut e = Statement::of(run).envelope().unwrap();
-            ssh::sign(&mut e, &key).unwrap();
-            let bytes = serde_json::to_vec(&e).unwrap();
-            verify("box", &listed("exec@build-1", &key), &bytes).unwrap()
+            let mut e = Statement::of(&run).unwrap().envelope().unwrap();
+            ssh::sign(&mut e, "box", &key).unwrap();
+            verified(&listed("exec@build-1", &key), e)
         };
         let mut none = run.clone();
-        none.pushed = None;
         for r in &mut none.results {
             r.files.clear();
         }
         assert_eq!(lines, read(none));
-        let unpushed = Run {
-            pushed: Some(false),
-            ..run
-        };
-        assert_eq!(lines, read(unpushed));
     }
 
     /// `a-keys-results-are-weighed-only-under-one-grant`: one combination's
@@ -643,11 +700,9 @@ mod tests {
         let key = fingerprint(key.public_key());
         assert!(ours.lists(&key));
         assert!(!SignerKey::Keyless(None).lists(&key));
+        let run = bundled_run("forge", PUBLIC_GOOD.as_bytes()).unwrap();
 
-        let said = format!(
-            "{:#}",
-            verify("forge", &ours, PUBLIC_GOOD.as_bytes()).unwrap_err()
-        );
+        let said = format!("{:#}", verify("forge", &ours, &run).unwrap_err());
         assert!(
             said.contains(
                 "prefix-dev/sigstore-example/.github/workflows/action.yaml@refs/heads/main"
@@ -661,18 +716,12 @@ mod tests {
             ".github/workflows/action.yaml",
             "refs/heads/main",
         )));
-        let said = format!(
-            "{:#}",
-            verify("forge", &theirs, PUBLIC_GOOD.as_bytes()).unwrap_err()
-        );
-        assert!(
-            said.contains("the bundle's statement is no run's"),
-            "{said}"
-        );
+        let said = format!("{:#}", verify("forge", &theirs, &run).unwrap_err());
+        assert!(said.contains("the signed statement is no run's"), "{said}");
 
         let said = format!(
             "{:#}",
-            verify("forge", &SignerKey::Keyless(None), PUBLIC_GOOD.as_bytes()).unwrap_err()
+            verify("forge", &SignerKey::Keyless(None), &run).unwrap_err()
         );
         assert!(
             said.contains("[signers.forge] github names no workflow and ref"),
@@ -702,10 +751,10 @@ mod tests {
 
         let body = envelope(&runs[0]).body().unwrap();
         let mut statement: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        statement["predicate"]["results"][0]["tests"] = serde_json::json!({"read": {"failed": []}});
+        statement["subject"][0]["annotations"]["tests"] = json!({"read": {"failed": []}});
         let forged = serde_json::to_vec(&statement).unwrap();
         let forged = SignedRun {
-            payload: base64::engine::general_purpose::STANDARD.encode(forged),
+            payload: STANDARD.encode(forged),
             ..runs[0].clone()
         };
         assert!(read(&[forged], &listed("box", &key)).is_err());
@@ -719,7 +768,7 @@ mod tests {
         large.system = Some("macos-arm64".into());
         let lines = |large: &ResultLine| vec![ran("a:test", Outcome::Pass), large.clone()];
         let mut asked = 0;
-        let refused = sign_each("box", lines(&large), |_| {
+        let refused = sign_each(lines(&large), |_| {
             asked += 1;
             Ok(())
         });
@@ -729,8 +778,9 @@ mod tests {
         assert!(why.0.contains("b:test alone takes"), "{why}");
 
         large.tests = None;
-        let signed = sign_each("box", lines(&large), |_| {
+        let signed = sign_each(lines(&large), |envelope| {
             asked += 1;
+            envelope.sign_with("box", "", b"sig");
             Ok(())
         });
         assert_eq!((signed.unwrap().len(), asked), (2, 2));
@@ -783,10 +833,13 @@ mod tests {
 
         let body = envelope(&runs[0]).body().unwrap();
         let mut said: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        said["predicate"]["results"][0]["outcome"] = serde_json::json!("pass");
+        let passed = said["predicate"]["failedTests"].take();
+        said["predicate"]["passedTests"] = passed;
+        said["predicate"]["failedTests"] = json!([]);
+        said["predicate"]["result"] = json!("PASSED");
         let said = serde_json::to_vec(&said).unwrap();
         let forged = SignedRun {
-            payload: base64::engine::general_purpose::STANDARD.encode(said),
+            payload: STANDARD.encode(said),
             ..runs[0].clone()
         };
         assert_eq!(signed(&[forged, runs[1].clone()]), ["b:test"]);
@@ -835,12 +888,11 @@ mod tests {
         assert!(read(&runs, &listed("a", &ka)).is_err());
     }
 
-    /// A forge's bundle is recorded whole, its envelope in parts and the rest
-    /// beside it, and is put together again from that record alone. A record
-    /// with none, and one whose statement is not the one that was signed, count
-    /// for nothing.
+    /// A forge's signature verifies again from its record alone. A record with
+    /// no material, and one whose statement is not the one that was signed,
+    /// count for nothing.
     #[test]
-    fn a_recorded_bundle_verifies_again_from_its_record() {
+    fn a_workflows_signature_verifies_again_from_its_record() {
         let theirs = SignerKey::Keyless(Some(Identity::workflow(
             "prefix-dev",
             "sigstore-example",
@@ -849,23 +901,16 @@ mod tests {
         )));
         let run = bundled_run("forge", PUBLIC_GOOD.as_bytes()).unwrap();
         assert_eq!((run.signer.as_str(), run.signatures.len()), ("forge", 1));
-        let whole = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
-        assert_eq!(whole(&bundle_of(&run).unwrap()), whole(PUBLIC_GOOD));
-        let said = |run: &SignedRun| {
-            let read = super::verify("forge", &theirs, run);
-            format!("{:#}", read.unwrap_err())
-        };
+        assert_eq!(signed_runs(envelope(&run)), std::slice::from_ref(&run));
+        let said = |run: &SignedRun| format!("{:#}", verify("forge", &theirs, run).unwrap_err());
         // The signature holds, and what is left to refuse is the statement.
         let read = said(&run);
-        assert!(
-            read.contains("the bundle's statement is no run's"),
-            "{read}"
-        );
+        assert!(read.contains("the signed statement is no run's"), "{read}");
         let none = said(&SignedRun {
-            bundle: None,
+            material: None,
             ..run.clone()
         });
-        assert!(none.contains("holds no bundle"), "{none}");
+        assert!(none.contains("has no material"), "{none}");
         let body = envelope(&run).body().unwrap();
         let body = String::from_utf8(body)
             .unwrap()
@@ -878,21 +923,178 @@ mod tests {
         assert!(bundled_run("forge", b"{}").is_err());
     }
 
-    /// A bundle is recorded where what is left of it without its envelope is
-    /// at most 64,000 characters, and a larger one is refused with its size.
+    /// A signature is recorded where what proves it is at most 64,000
+    /// characters in its event, and a larger one is refused with its size.
     #[test]
     fn a_proof_larger_than_an_event_holds_is_refused() {
         let with = |pad: usize| {
             let mut bundle: serde_json::Value = serde_json::from_str(PUBLIC_GOOD).unwrap();
-            bundle["pad"] = "x".repeat(pad).into();
+            bundle["verificationMaterial"]["pad"] = "x".repeat(pad).into();
             bundled_run("forge", bundle.to_string().as_bytes())
         };
-        let own = STANDARD.decode(with(0).unwrap().bundle.unwrap()).unwrap();
+        let proof = |pad: usize| proof_of(&with(pad).unwrap().material.unwrap());
+        let own = STANDARD.decode(proof(0)).unwrap();
         let most = PROOF_MOST / 4 * 3 - own.len();
-        assert_eq!(with(most).unwrap().bundle.unwrap().len(), 64_000);
+        assert_eq!(proof(most).len(), 64_000);
         assert_eq!(
             with(most + 1).unwrap_err().to_string(),
             "the proof of its signature has 64,004 characters, more than 64,000"
         );
+    }
+
+    /// A check that a run reported twice is signed in two statements, since
+    /// one holds a check once, and both results read.
+    #[test]
+    fn a_check_reported_twice_is_signed_in_two_statements() {
+        let key = ssh_key();
+        let lines = vec![
+            ran("a:test", Outcome::Fail),
+            ran("a:test", Outcome::Pass),
+            ran("b:test", Outcome::Pass),
+        ];
+        let runs = sign("box", lines, &key).unwrap();
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        let read = read(&runs, &listed("box", &key)).unwrap();
+        let seen: Vec<_> = read.iter().map(|l| (l.task.as_str(), l.outcome)).collect();
+        assert_eq!(
+            seen,
+            [
+                ("a:test", Outcome::Fail),
+                ("a:test", Outcome::Pass),
+                ("b:test", Outcome::Pass),
+            ]
+        );
+
+        // The one that names a file is in the first, which a push holds.
+        let made = making(ran("a:test", Outcome::Pass), 'a');
+        let runs = sign("box", vec![ran("a:test", Outcome::Fail), made], &key).unwrap();
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert_eq!(files_of(&runs[0]).unwrap().len(), 1);
+        assert_eq!(files_of(&runs[1]).unwrap().len(), 0);
+    }
+
+    /// `line` naming the file of its key, of the bytes that `sha256` is of.
+    fn making(mut line: ResultLine, sha256: char) -> ResultLine {
+        line.hash = key_of(&line.task);
+        line.made = Some(Made {
+            files: BTreeMap::from([(
+                format!("{}.tar.gz", line.hash),
+                sha256.to_string().repeat(64),
+            )]),
+            ..Made::default()
+        });
+        line
+    }
+
+    /// A key of `task`, in the letters that a file's name takes.
+    fn key_of(task: &str) -> String {
+        sha256_hex(task.as_bytes())
+    }
+
+    /// A signed result has one form outside the records, the envelope of a
+    /// host's and of a forge's, whatever order and spacing the forge's bundle
+    /// came in.
+    /// Another host that reads it back from the events gives the same bytes,
+    /// and each other signature has another name.
+    #[test]
+    fn a_signed_result_has_one_stored_form_on_every_host() {
+        use sluice_core::machine::log::results::{agent_run, signed_of, AgentRun};
+        let read_back = |run: &SignedRun| {
+            let lines = [ran("a:test", Outcome::Pass)];
+            let of = AgentRun {
+                repository: "acme/widget",
+                branch: "main",
+                has_remote: true,
+                host: "box",
+                id: "one",
+                executor: lines[0].executor.as_ref().unwrap(),
+                never_cached: &[],
+            };
+            let (events, _) = agent_run(of, &lines, std::slice::from_ref(run));
+            let said = serde_json::to_value(match &events[0] {
+                sluice_events::Event::RunResultSigned(e) => e,
+                other => panic!("{other:?}"),
+            });
+            signed_of(&serde_json::from_value(said.unwrap()).unwrap())
+        };
+        let line = || vec![making(ran("cli:build", Outcome::Pass), 'a')];
+        let host = sign("box", line(), &ssh_key()).unwrap().remove(0);
+        let form = String::from_utf8(stored(&host).unwrap()).unwrap();
+        assert!(form.starts_with("{\"payload\":\""), "{form}");
+        assert!(!form.contains([' ', '\n']), "{form}");
+        let again: Envelope = serde_json::from_str(&form).unwrap();
+        assert_eq!(signed_runs(again), std::slice::from_ref(&host));
+
+        // The same bundle, its keys turned about, and spaces between them.
+        let bundle: Value = serde_json::from_str(PUBLIC_GOOD).unwrap();
+        let parts = bundle.as_object().unwrap().iter().rev();
+        let parts = parts.map(|(k, v)| format!("{k:?} :\n {v}"));
+        let other = format!("{{ {} }}", parts.collect::<Vec<_>>().join(" , "));
+        assert_ne!(other, PUBLIC_GOOD);
+        let forge = bundled_run("forge", PUBLIC_GOOD.as_bytes()).unwrap();
+        let turned = bundled_run("forge", other.as_bytes()).unwrap();
+        assert_eq!(stored(&forge).unwrap(), stored(&turned).unwrap());
+        let whole: Value = serde_json::from_slice(&stored(&forge).unwrap()).unwrap();
+        let left = &bundle["dsseEnvelope"];
+        assert_eq!(
+            whole,
+            json!({
+                "payload": left["payload"],
+                "payloadType": left["payloadType"],
+                "signatures": [{
+                    "sig": left["signatures"][0]["sig"],
+                    "signer": "forge",
+                    "material": bundle["verificationMaterial"],
+                }],
+            }),
+            "the one envelope, with the material beside the signature"
+        );
+
+        for run in [&host, &forge] {
+            let back = read_back(run);
+            assert_eq!(stored(&back).unwrap(), stored(run).unwrap());
+            assert_eq!(name(&back).unwrap(), sha256_hex(&stored(run).unwrap()));
+        }
+        let another = sign("box", line(), &ssh_key()).unwrap().remove(0);
+        assert_eq!(another.payload, host.payload);
+        assert_ne!(name(&another).unwrap(), name(&host).unwrap());
+    }
+
+    /// Where a run takes several statements, the results that name files are in
+    /// the first, which alone is pushed. A run whose such results do not fit in
+    /// one is refused whole, with the size and the bound.
+    #[test]
+    fn the_results_that_name_files_are_in_one_statement() {
+        let key = ssh_key();
+        let mut lines: Vec<ResultLine> = (0..5)
+            .map(|n| failed(&format!("{n}:test"), MOST_BYTES / 3))
+            .collect();
+        lines.insert(2, making(ran("cli:build", Outcome::Pass), 'a'));
+        lines.push(making(ran("site:archive", Outcome::Pass), 'b'));
+        let runs = sign("box", lines, &key).unwrap();
+        assert!(runs.len() > 2, "{}", runs.len());
+        let listed = listed("box", &key);
+        let of = |run: &SignedRun| read(std::slice::from_ref(run), &listed).unwrap();
+        let first: Vec<String> = of(&runs[0]).into_iter().map(|l| l.task).collect();
+        assert_eq!(first, ["cli:build", "site:archive"]);
+        for run in &runs[1..] {
+            assert!(of(run).iter().all(|l| l.made.is_none()));
+        }
+        assert_eq!(read(&runs, &listed).unwrap().len(), 7);
+
+        let large = |task: &str| {
+            let mut line = making(failed(task, MOST_BYTES / 2), 'a');
+            line.outcome = Outcome::Pass;
+            line
+        };
+        let lines = vec![
+            large("a:build"),
+            ran("a:test", Outcome::Pass),
+            large("b:build"),
+        ];
+        let refused = sign("box", lines, &key).unwrap_err();
+        let why = result_too_large(&refused).expect("told apart by its type");
+        assert!(why.0.contains("the results of 2 checks"), "{why}");
+        assert!(why.0.contains("more than 400000"), "{why}");
     }
 }

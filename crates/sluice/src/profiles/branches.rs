@@ -540,6 +540,10 @@ impl Branch for Branches {
         self.local.contains(tip, rev)
     }
 
+    fn message(&self, rev: &Rev) -> Result<String> {
+        self.local.message(rev)
+    }
+
     fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>> {
         self.local.lacked(onto, head)
     }

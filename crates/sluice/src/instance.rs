@@ -359,6 +359,15 @@ pub fn this_system() -> (&'static str, &'static str) {
     (std::env::consts::OS, std::env::consts::ARCH)
 }
 
+/// [`this_system`] by Nix's name for it, such as `aarch64-darwin`: the name
+/// that a signed run gives its platform, which a reader outside the repository
+/// knows (`every-record-a-signer-signs-is-a-kind-from-in-totos-catalogue`).
+pub fn this_platform() -> String {
+    let (os, arch) = this_system();
+    let os = if os == "macos" { "darwin" } else { os };
+    format!("{arch}-{os}")
+}
+
 /// The host's `[forge]` table: the app sluice is on the forge, how this
 /// host gives sluice its token, which no repository holds, and how often a
 /// branch's open pull requests are asked for while nothing on the host moves.

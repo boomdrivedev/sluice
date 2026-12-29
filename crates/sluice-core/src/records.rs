@@ -927,6 +927,11 @@ pub struct Ended {
     /// Why the list of tests in quarantine could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quarantine_unread: Option<String>,
+    /// Whether the run pushed the files that its results name, and its signed
+    /// result with them. `None` where no result of it names a file, and where
+    /// its end does not say, which reads as not pushed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_pushed: Option<bool>,
 }
 
 /// One check's outcome in a run's end: passed, failed, a replay no counted
@@ -1216,6 +1221,10 @@ pub struct AskedChecks {
     /// `a<n>`, from the branch's count of places.
     pub id: String,
     pub revision: Rev,
+    /// One request with `--again`, whose runs are its own; else all that is
+    /// asked at the revision.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
     /// Each check asked for, in the order it was first asked.
     pub checks: Vec<AskedCheck>,
     /// The runs opened for them, as a combination's are.
@@ -1839,6 +1848,13 @@ impl BranchDoc {
             asked: Vec::new(),
             named: Named::default(),
         }
+    }
+
+    /// The checks asked for at `revision`, those by `--again` apart: each
+    /// request of theirs is an entry of its own.
+    pub fn asked_at(&self, revision: &Rev) -> Option<&AskedChecks> {
+        let mut plain = self.asked.iter().filter(|a| !a.again);
+        plain.find(|a| a.revision == *revision)
     }
 
     /// Let go of the ended asks before the last [`KEPT_ASKED`]; one with
@@ -2467,6 +2483,26 @@ pub struct ResultLine {
     /// recorded.
     #[serde(flatten)]
     pub figures: sluice_seams::CheckFigures,
+    /// The files that the check made, for a pass that ran and that names some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Made>,
+    /// Its run was asked for with `--again`. It answers for no key, and
+    /// weighs in none: only a landing commit names it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
+}
+
+/// The files that a check's pass names, and what became of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Made {
+    /// Each file by its name, with the SHA-256 of its bytes, as the signed
+    /// result names it.
+    pub files: BTreeMap<String, String>,
+    /// Whether the run pushed them, as the record of its end says.
+    pub pushed: bool,
+    /// The name of its signed result: the SHA-256 of its stored form. Empty
+    /// until it is signed.
+    pub signed: String,
 }
 
 /// What a result records of its task's test report: the tests that failed
@@ -2561,6 +2597,8 @@ impl ResultLine {
                 ResultKind::Ran => task.figures.clone(),
                 ResultKind::Replayed => Default::default(),
             },
+            made: None,
+            again: false,
         }
     }
 
@@ -2873,6 +2911,7 @@ mod tests {
         let entry = |n: usize, wanted: bool| AskedChecks {
             id: format!("a{n}"),
             revision: Rev::new(format!("r{n}")),
+            again: false,
             checks: vec![AskedCheck {
                 check: "#tools".into(),
                 tasks: vec!["cli:tools".into()],

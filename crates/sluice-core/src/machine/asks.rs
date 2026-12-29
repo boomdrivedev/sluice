@@ -11,7 +11,7 @@ use super::forming::Gate;
 use super::{Change, Draft, Refusal};
 use crate::asked::{asked_on, AskedFor, ReadFrom, Standing};
 use crate::policy::CheckPlace;
-use crate::records::{AskedCheck, AskedChecks, ResultLine};
+use crate::records::{AskedCheck, AskedChecks, ResultLine, SystemRun};
 use crate::told::Words;
 
 /// Checks are asked for at a revision that the branch landed.
@@ -27,22 +27,21 @@ pub struct Ask {
     pub by: String,
     /// The results at the revision, and every one of their keys.
     pub results: Vec<ResultLine>,
+    /// Each check runs once more, with `--again`.
+    pub again: bool,
 }
 
 /// Each check that no run of the revision holds and that no result there
-/// answers is wanted; nothing changes where none is.
+/// answers is wanted; nothing changes where none is. With `--again` each one
+/// is, by a request of its own
+/// (`sluice-runs-named-checks-at-a-landed-revision-when-asked@6318db541193`).
 pub(super) fn ask(draft: &mut Draft, ask: &Ask) -> Result<(), Refusal> {
     // A branch that no round has read yet takes an ask, which has one read it.
     if draft.line.doc.base.is_some() {
         ask.gate.check(&draft.line)?;
     }
-    let entry = draft
-        .line
-        .doc
-        .asked
-        .iter()
-        .find(|a| a.revision == ask.revision)
-        .cloned();
+    let entry = draft.line.doc.asked_at(&ask.revision).cloned();
+    let entry = entry.filter(|_| !ask.again);
     let from = ReadFrom {
         branch: &draft.line.branch,
         rules: &ask.gate.rules,
@@ -51,6 +50,7 @@ pub(super) fn ask(draft: &mut Draft, ask: &Ask) -> Result<(), Refusal> {
         results: &ask.results,
         entry: entry.as_ref(),
         host: &draft.turn.host,
+        unpushing: Vec::new(),
     };
     let already = |check: &str| {
         let checks = entry.iter().flat_map(|e| &e.checks);
@@ -71,7 +71,7 @@ pub(super) fn ask(draft: &mut Draft, ask: &Ask) -> Result<(), Refusal> {
     let wanted: Vec<&AskedFor> = ask
         .checks
         .iter()
-        .filter(|c| !already(&c.check) && unanswered(c) && !held(c))
+        .filter(|c| ask.again || !already(&c.check) && unanswered(c) && !held(c))
         .collect();
     if wanted.is_empty() {
         return Ok(());
@@ -95,6 +95,8 @@ pub(super) fn ask(draft: &mut Draft, ask: &Ask) -> Result<(), Refusal> {
     }
     let id = match entry {
         Some(entry) => entry.id,
+        // Each request with `--again` is one ask, by the event that makes it.
+        None if ask.again => super::event_id(&[draft.turn.id.as_bytes(), b"asked again"]),
         // All that is asked at one revision is one ask, whichever hosts ask.
         None if draft.named() => {
             let of = [&draft.turn.repository, &draft.line.branch, &ask.revision.0];
@@ -106,6 +108,7 @@ pub(super) fn ask(draft: &mut Draft, ask: &Ask) -> Result<(), Refusal> {
     draft.change(Change::ChecksAsked {
         ask: id,
         revision: ask.revision.clone(),
+        again: ask.again,
         checks,
     });
     Ok(())
@@ -144,6 +147,7 @@ pub(super) fn open_asked(draft: &mut Draft, open: &OpenAsked) -> Result<(), Refu
         results: &open.results,
         entry: Some(&entry),
         host: &draft.turn.host,
+        unpushing: Vec::new(),
     };
     type Lacking = (BTreeMap<String, Vec<String>>, Vec<String>);
     let mut groups: BTreeMap<Option<BTreeSet<CheckPlace>>, Lacking> = BTreeMap::new();
@@ -163,6 +167,10 @@ pub(super) fn open_asked(draft: &mut Draft, open: &OpenAsked) -> Result<(), Refu
     let runs = groups
         .into_values()
         .flat_map(|(by, any)| system_runs(home, by, any))
+        .map(|run| SystemRun {
+            no_replay: entry.again,
+            ..run
+        })
         .collect();
     let runs = draft.opened(runs);
     draft.change(Change::AskOpened {
