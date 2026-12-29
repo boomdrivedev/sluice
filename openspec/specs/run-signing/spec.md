@@ -843,6 +843,23 @@ sluice has read signed results on a remote's branch, it SHALL make no push of
 that remote to another repository. What a fetch brought from another repository
 SHALL count for no signed result until a whole fetch goes to the remote's own.
 
+#### Scenario: A setting written after the address is worked out
+
+- **WHEN** a rule for the very address that a call goes to is written before git
+  starts
+- **THEN** the call goes to the address that was judged
+  (`a_call_goes_where_its_way_was_worked_out_whatever_is_set_after` in
+  `crates/sluice/tests/end_to_end/git.rs`)
+
+#### Scenario: Settings set right after a fetch
+
+- **WHEN** a fetch went to another repository, and the settings are right again
+- **THEN** the branch is refused until the next fetch of the remote
+  (`a_copy_fetched_from_another_repository_counts_nothing_until_the_next_fetch`
+  in `crates/sluice/src/profiles/branch_git/tests.rs`)
+
+### Requirement: A whole fetch comes first after each start
+
 After each start of a sluice process, a whole fetch of a remote SHALL end before
 the process signs a result of a branch there or counts one for an act, one fetch
 for all the branches on it. An act's ask SHALL take no answer from before the
@@ -864,21 +881,6 @@ nothing.
 - **THEN** the remote is asked nothing
   (`a_read_of_a_host_that_starts_again_asks_its_remote_nothing` in
   `crates/sluice/src/profiles/branch_git/tests.rs`)
-
-#### Scenario: A setting written after the address is worked out
-
-- **WHEN** a rule for the very address that a call goes to is written before git
-  starts
-- **THEN** the call goes to the address that was judged
-  (`a_call_goes_where_its_way_was_worked_out_whatever_is_set_after` in
-  `crates/sluice/tests/end_to_end/git.rs`)
-
-#### Scenario: Settings set right after a fetch
-
-- **WHEN** a fetch went to another repository, and the settings are right again
-- **THEN** the branch is refused until the next fetch of the remote
-  (`a_copy_fetched_from_another_repository_counts_nothing_until_the_next_fetch`
-  in `crates/sluice/src/profiles/branch_git/tests.rs`)
 
 ### Requirement: Another way to one repository is no difference
 

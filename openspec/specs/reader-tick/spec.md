@@ -503,9 +503,7 @@ fetch began and ended, answered or refused, the refusals in a row, and
 the end of a wait the remote named. After a restart, an ask within the
 wait of a refused fetch SHALL get its refusal, with no call, and the next
 refusal SHALL double the wait from the refusals kept. The first act's ask
-after a restart SHALL take no answer from before it, since the process does
-not know which repository that fetch went to. The asks within the floor of
-its own call SHALL join it.
+after a restart SHALL take no answer from before it.
 
 #### Scenario: A restart within the floor
 
