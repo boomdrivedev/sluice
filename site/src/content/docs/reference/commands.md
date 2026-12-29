@@ -41,7 +41,7 @@ sidebar:
 | `sluice forge check [<branch>]` | Whether sluice's own identity on GitHub is set up so only sluice may move the branch there, and, for a pool on GitHub Actions, whether it is set up as `sluice init actions` sets it up. `--json` for scripts. |
 | `sluice init actions` | Set up a pool on GitHub Actions in this working copy: write its two workflows and append its signer and pool to the policy where it names none ([below](#sluice-init-actions)). `--force` writes a workflow that differs. |
 | `sluice job setup`, `run`, `release`, `sign`, `push` | A pool's job, run by sluice's action in the workflows that `sluice init actions` writes; you don't run them yourself ([below](#sluice-job)). |
-| `sluice pool check <branch>` | Whether the branch's policy gives its queue what runs it: a trusted signer that a host signs as, and a trusted pool for each check kept to pools of hosts. It names each pool ([below](#sluice-pool-check)). |
+| `sluice pool check <branch>` | Whether the branch's policy gives its queue what runs it: a trusted signer that a host signs as, and a trusted pool for each check kept to pools of hosts. It names each pool, and what differs of one on AWS CodeBuild ([below](#sluice-pool-check)). |
 
 ## Forecasting a conflict
 
@@ -2308,7 +2308,8 @@ through it.
 
 ## `sluice pool check`
 
-Reads the policy at the branch's revision, and asks no service. It fails
+Reads the policy at the branch's revision. It asks no service but AWS, and that
+only for a pool there. It fails
 where the branch's `trust` names no signer a host signs as, since no host
 can then lead the branch, and where the policy names no pool. For a
 [pool of hosts](/reference/configuration/#hosts-a-pool-of-your-own-hosts)
@@ -2318,6 +2319,21 @@ only in pools of hosts the branch does not trust, since no result of the
 test would count. It names the test, the pool and its signer. A pool on
 GitHub Actions is [`sluice forge check`](#sluice-forge-check)'s. It says
 each thing it read and exits `1` when any fails, naming which.
+
+For a pool on [AWS CodeBuild](/guides/pools/#aws-codebuild) it reads the pool's
+projects, as this host's [`[aws]`](/reference/configuration/#aws) reaches them,
+and starts nothing. It fails where a run machine that `runners` names isn't
+there, where the sign machine has another key than the signer's `kms`, and where
+`[cache]` names another push than the pool's own. It can't read the key's public
+half, which the build that signs compares. On a host with no `[aws]` it says so,
+and fails for the pool:
+
+```console
+$ sluice pool check main
+ok      main's queue is run by a host signing as box
+failed  [pools.aws]: CodeBuild has no project acme-pool-run-linux-arm64, which runners names
+failed  [pools.aws]: [cache] pushes by "weir push {folder}", and acme-pool-sign by "timber push {folder}"
+```
 
 For a pool of hosts the branch trusts, one it doesn't, and a test kept to
 the second:
@@ -2337,7 +2353,9 @@ these; you don't run them yourself. `<event>` is the file at
 `GITHUB_EVENT_PATH`, the event that started the workflow run. It holds the
 whole run: its claim, its branch and the revision it is judged at, the
 combination, the checks and the system. No job reads or writes a record of
-the branch.
+the branch. The two builds of a pool on
+[AWS CodeBuild](/guides/pools/#aws-codebuild) run `sluice job run --codebuild`
+and `sluice job sign --codebuild`.
 
 - `sluice job setup --event <event>`, before the checks, prints each
   [setup](/reference/configuration/#setup-the-tools-on-a-pools-machine)
@@ -2442,6 +2460,17 @@ the fetch fails the command, with exit `3`.
   `RUNNER_ENVIRONMENT` is `github-hosted`, and on no other. A self-hosted
   runner can run job after job, so its run keeps the executor the policy
   names.
+- `sluice job run --codebuild`, in a build of a pool on AWS CodeBuild, runs the
+  checks of the run that the build was started with, and takes no other option.
+  It reads the run and its source at the addresses in its variables, and refuses
+  a run with another SHA-256 than the start names. Then it removes each variable
+  of AWS, of the pool and of the start from its environment, makes a repository
+  of the two commits, and installs the setups that the tree under test names for
+  the pool. It runs the checks on its own machine, as `--own-machine` says. Once
+  each process of the checks ended, it writes `sluice-run.zip` to the pool's
+  bucket, under the build's own ARN. It exits `0` for a check that failed and
+  for a setup that it couldn't install, since the build that signs signs that
+  too. It fails where the run was lost, and where that file is there already.
 - `sluice job release --checkout <file>`, after the job's own steps,
   whatever they came to, releases the checkout `<file>` names, by the
   release the policy names, its ports and scratch freed, and removes
@@ -2460,6 +2489,16 @@ the fetch fails the command, with exit `3`.
   `GITHUB_SHA`, has to bear out the key of each file too. A run
   that could not start is signed too, with why. A hand-over it can't read, or
   a revision that isn't on the branch, fails the job, and nothing is signed.
+- `sluice job sign --codebuild`, in the build of that pool that signs, takes no
+  other option and runs no file of the repository. It checks with AWS that the
+  build that ran the checks ran as its project says, and at GitHub that the
+  commit under test is the run's. The policy at the default branch's newest
+  commit must name the pool, its key, the runner and the push. It keeps the
+  results that the tree bears out, signs them with the pool's key, and verifies
+  the signature with the policy's `public`. Then it pushes the files that they
+  name with the pool's own push command, with no shell, and leaves
+  `signed-result.json` in the bucket last. Each refusal names the step and what
+  differed, and leaves nothing.
 - `sluice job bundle --event <event> --bundle <file> --files <folder>`, in the
   sign job, reads the bundle that sluice's action made. Then it pushes the
   run's files and its signed result, where `[cache]` names a push at the commit that the

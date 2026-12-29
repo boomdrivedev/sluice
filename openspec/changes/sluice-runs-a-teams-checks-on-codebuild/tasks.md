@@ -53,7 +53,7 @@ starts anything in AWS.
 - [x] 6.2 A check of that run finds no variable of AWS, of the pool or of the start, no remote and no credential, and the run asks the forge for nothing. Check: `sluice exec bolt/sluice-29-december -- cargo nextest run -p sluice --test in_process a_check_of_a_run_build_finds_no_credential`.
 - [x] 6.3 The command installs the setups of the tree under test for the machine's own architecture, x64 and arm64 each tried, and enters them in place of the toolchain. One that can't be installed leaves a hand-over that says so. Check: `sluice exec bolt/sluice-29-december -- cargo nextest run -p sluice --test in_process a_run_build_installs_the_trees_setup`.
 - [x] 6.4 The command writes `sluice-run.zip` once, under its own build's ARN, after each process of the checks ended, with what `docs/pool-hand-over.md` part 2 names and within its limits. It exits 0 for a failed check, and fails where a file of that name is there. Check: `sluice exec bolt/sluice-29-december -- cargo nextest run -p sluice --test in_process a_run_build_leaves_its_result_once`.
-- [ ] 6.5 The site's `reference/commands.md` has `sluice job run --codebuild` under `sluice job`. Check: `sluice exec bolt/sluice-29-december -- moon run site:build`.
+- [x] 6.5 The site's `reference/commands.md` has `sluice job run --codebuild` under `sluice job`. Check: `sluice exec bolt/sluice-29-december -- moon run site:build`.
 
 ## 7. The build that signs
 
@@ -63,7 +63,7 @@ starts anything in AWS.
 - [x] 7.4 The sign build makes its statement by the code that `sluice job sign --event` runs, with the policy of the default branch's commit and the repository's address that it read at the forge. It drops what the tree does not bear out. Check: `sluice exec bolt/sluice-29-december -- cargo nextest run -p sluice --test in_process a_sign_builds_statement_names_what_the_tree_bears_out`.
 - [x] 7.5 `run_push.rs` starts a command with no shell: its words at the spaces, `{folder}` within its word, the program from the image's `PATH` and never from the checkout. A policy's push that is not the text of `POOL_PUSH` is refused, with both. Check: `sluice exec bolt/sluice-29-december -- cargo nextest run -p sluice --lib the_sign_build_runs_the_pools_push_command_alone`.
 - [x] 7.6 `sluice job sign --codebuild` takes the steps of design D10 in their order: it signs with the key, verifies with the policy's `public`, pushes, and then leaves the signed result once with the policy's commit beside it. A push that fails, or another `public`, leaves nothing. It writes no record and runs no file of the repository. Check: `sluice exec bolt/sluice-29-december -- cargo nextest run -p sluice --test in_process a_sign_build_leaves_its_result_after_the_push`.
-- [ ] 7.7 The site's `reference/commands.md` has `sluice job sign --codebuild` under `sluice job`. Check: `sluice exec bolt/sluice-29-december -- moon run site:build`.
+- [x] 7.7 The site's `reference/commands.md` has `sluice job sign --codebuild` under `sluice job`. Check: `sluice exec bolt/sluice-29-december -- moon run site:build`.
 
 ## 8. The signature's start, and the record
 
@@ -76,5 +76,5 @@ starts anything in AWS.
 ## 9. What a person reads and runs
 
 - [x] 9.1 `sluice pool check` reads each CodeBuild pool as design D13 has it, names each thing that differs and exits 1, and starts nothing. Check: `sluice exec bolt/sluice-29-december -- cargo nextest run -p sluice --test in_process pool_check_reads_a_codebuild_pool`.
-- [ ] 9.2 The site's `guides/pools.md` has a section on AWS CodeBuild, with the guide's part of design D15: when it suits a team, the lines of the policy, `[aws]` on the host, what each build may reach, what a run costs in builds, that older history is not there, and that it serves repositories on GitHub. `reference/commands.md` says what `sluice pool check` reads of it. Check: `sluice exec bolt/sluice-29-december -- moon run site:build`.
+- [x] 9.2 The site's `guides/pools.md` has a section on AWS CodeBuild, with the guide's part of design D15: when it suits a team, the lines of the policy, `[aws]` on the host, what each build may reach, what a run costs in builds, that older history is not there, and that it serves repositories on GitHub. `reference/commands.md` says what `sluice pool check` reads of it. Check: `sluice exec bolt/sluice-29-december -- moon run site:build`.
 - [ ] 9.3 The skill `setting-up-sluice` names the CodeBuild pool in its table of choices, with its policy and `sluice pool check` as its proof. Check: `sluice exec bolt/sluice-29-december -- moon run plugin-sluice:validate`.

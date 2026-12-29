@@ -1,6 +1,6 @@
 ---
 title: Running checks on a pool
-description: "Let a pool take the runs no host of yours has room for, or a system none of them runs: GitHub Actions, one job per run, its checks in one job and its signature in another."
+description: "Let a pool take the runs no host of yours has room for, or a system none of them runs: GitHub Actions or AWS CodeBuild, a run's checks in one job and its signature in another."
 sidebar:
   order: 8
 ---
@@ -11,9 +11,11 @@ no host takes: a burst your hosts can't keep up with, or a system none
 of them runs. sluice starts one job on the pool for each such run, and
 the pool's own signer signs its results, so they count as a host's do.
 
-The pool that starts jobs is **GitHub Actions**: each run is one workflow
+Two pools start jobs. On **GitHub Actions** each run is one workflow
 run, signed by the workflow's own identity. It suits a few runs a day, or
-a system such as macOS that none of your hosts runs. A pool can also be
+a system such as macOS that none of your hosts runs. On
+[**AWS CodeBuild**](#aws-codebuild) each run is a build in your own AWS
+account, signed by a key that stays there. A pool can also be
 [some of your own hosts](#a-pool-of-your-own-hosts), which starts nothing.
 
 GitHub Actions needs sluice's [GitHub App](/guides/github-app/) set up
@@ -528,6 +530,77 @@ required check itself.
 A `pull_requests.checks` entry names checks other systems post. One
 that names `sluice`, or one of sluice's own checks of a task, is
 refused: sluice runs the required checks on the combination itself.
+
+## AWS CodeBuild
+
+Choose this pool when your checks must run in your own AWS account. It
+serves repositories on github.com.
+
+1. Make a GitHub App for the pool, and install it on each repository that
+   uses the pool. It is not the App that sluice pushes as.
+2. Set the pool up in AWS, once for the account, from Boomdrive's template,
+   with the App's id. Then put the App's key into the secret that the
+   template's outputs name.
+3. Name the profile that may start builds under
+   [`[aws]`](/reference/configuration/#aws) on each host that
+   leads a branch.
+4. Land [the signer, the pool](/reference/configuration/#codebuild-a-pool-in-your-aws-account)
+   and the branch's `trust` in `.config/sluice.toml`, as below. If your checks
+   make files that a release takes, set `push = "timber push {folder}"` under
+   `[cache]`. The pool runs no other push command.
+5. Run `sluice pool check main`.
+
+```toml
+[signers.aws]
+kms = "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+public = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE..."
+
+[pools.aws]
+codebuild = { region = "us-west-2", pool = "acme-pool" }
+signer = "aws"
+runners = { linux-x64 = "linux-x64" }
+
+[branches.main]
+trust = ["sessions", "aws"]
+```
+
+Your default branch's policy must name the pool. The build that signs reads
+it there, whatever branch the run is for.
+
+A check in this pool gets the commit it tests and the one it is based on,
+and no older history. `git diff main` and `git merge-base main HEAD` work. A
+check that reads an older commit fails.
+
+Each run costs one build for its checks and one for its signature, in CodeBuild's
+minutes, on machines that your account pays for. The hosts take runs first. A
+signature that fails is started again without its checks, three times at most.
+
+What each build may reach:
+
+- The build that runs your checks holds no key and no token of GitHub. It gets
+  the two commits, and its role may write one file, with what the checks came
+  to, and its log.
+- The build that signs runs no file of your repository. It holds the pool's key
+  and reads this one repository at GitHub, and it signs only for a commit that
+  GitHub holds for the run.
+
+[`sluice pool check`](/reference/commands/#sluice-pool-check) reads the pool's
+projects in AWS and names each thing that differs from the policy.
+
+| What you see | What to do |
+|---|---|
+| `this host names no [aws], so it starts no build on [pools.aws]` | Add `[aws]` to this host's settings. |
+| `AWS refused the profile acme-builds: ...` | Sign in to AWS again as that profile. The run waits, and nobody is blamed. |
+| `[pools.aws] reads repositories on github.com alone, and origin is on git.example.com` | Keep these checks to a host. |
+| `pool/aws/12-4f2c9e1b7a30's build ended with no result; its log is at ...` | Read the log. The run opens again by itself. |
+| `pool/aws/12-4f2c9e1b7a30 was not signed after 3 tries; the last log is at ...` | Read the log: it names what differed, such as the push command or a default branch that does not name the pool. Then run `sluice pool check main`. |
+
+### Coming from an older sluice
+
+A sluice older than the release that reads `codebuild` and `kms` refuses
+the whole policy. Install the new sluice on every computer that submits to
+the branch, leads it or runs its checks, start `sluice host` again on each,
+and land the pool after that.
 
 ## With every host off
 
