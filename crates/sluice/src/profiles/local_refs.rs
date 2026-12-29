@@ -946,9 +946,14 @@ fn full_name(branch: &str) -> String {
 /// its name in other letters. git's `core.ignorecase` says the same of most
 /// repositories, but whoever runs git can set it for one command. macOS joins
 /// the forms of a letter on each of its own file systems, and one that joins
-/// large letters with small ones joins the forms too.
+/// large letters with small ones joins the forms too. A repository that keeps
+/// its refs in git's reftable has no file for each, so each name is exact: it
+/// has a file at `refs/heads`, where the others have a folder.
 fn spelling_of(common: &Path) -> Result<Spelling> {
     use std::os::unix::fs::MetadataExt as _;
+    if common.join("refs/heads").is_file() {
+        return Ok(Spelling::Exact);
+    }
     let what = |path: PathBuf| match std::fs::symlink_metadata(&path) {
         Ok(m) => Ok(Some((m.dev(), m.ino()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -1446,6 +1451,42 @@ mod tests {
             assert_eq!(r.spelled("A/b/C").unwrap(), there("a/b/c"));
             assert_eq!(r.spelled("main").unwrap(), None);
             assert_eq!(r.spelled("other").unwrap(), None);
+        })
+    }
+
+    /// A branch in `packed-refs` alone is read from the file of its name in
+    /// other letters, once there is one, exactly where names are joined: so a
+    /// write of that file is a move of the branch.
+    #[test]
+    fn a_packed_branch_is_read_from_a_file_of_its_name_in_other_letters() {
+        crate::in_kit(|kit, _| {
+            let (repo, main, x) = two_branches(kit.state(), "packed-letters");
+            let packed = format!("{main} refs/heads/main\n");
+            std::fs::write(repo.git_dir().join("packed-refs"), packed).unwrap();
+            std::fs::remove_file(repo.git_dir().join("refs/heads/main")).unwrap();
+            let r = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(r.held("main").unwrap(), Some(main.clone()));
+            repo.set_ref("refs/heads/Main", &x);
+            let read = match r.spelling().unwrap() {
+                Spelling::Letters => x,
+                Spelling::Forms | Spelling::Exact => main,
+            };
+            assert_eq!(r.held("main").unwrap(), Some(read));
+        })
+    }
+
+    /// Where the refs are in git's reftable, each name is exact on every disk:
+    /// `refs/heads` is a file there, and nothing is listed of it.
+    #[test]
+    fn a_repository_whose_refs_are_no_files_joins_no_names() {
+        crate::in_kit(|kit, _| {
+            let (repo, _, _) = two_branches(kit.state(), "reftable");
+            let r = LocalRefs::open(repo.path()).unwrap();
+            let heads = repo.git_dir().join("refs/heads");
+            std::fs::remove_dir_all(&heads).unwrap();
+            std::fs::write(&heads, "this repository uses the reftable format\n").unwrap();
+            assert_eq!(r.spelling().unwrap(), Spelling::Exact);
+            assert_eq!(r.spelled("Main").unwrap(), None);
         })
     }
 

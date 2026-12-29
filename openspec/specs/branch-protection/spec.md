@@ -80,8 +80,9 @@ branch's own (`the-protection-refuses-a-change-of-a-guarded-refs-value@0e772c166
 `sluice host` SHALL find which names are joined from the file system that
 keeps the refs, never from git's `core.ignorecase`. Large and small letters
 are joined where it joins them, and the forms in which Unicode writes one
-letter there and on macOS. Where it joins no names, each name SHALL be a
-branch of its own.
+letter there and on macOS. Where it joins no names, and in a repository
+that keeps its refs in git's reftable, each name SHALL be a branch of its
+own.
 
 #### Scenario: Two forms of a letter
 
@@ -90,6 +91,14 @@ branch of its own.
 - **THEN** it is refused as a write of the protected branch
   (`a_name_in_another_form_of_unicode_is_judged_as_the_branch_it_is_there`
   in `crates/sluice/src/protect.rs`)
+
+#### Scenario: Refs in a reftable
+
+- **WHEN** a repository keeps its refs in git's reftable, on a disk that
+  joins large and small letters, and someone makes `Main` beside `main`
+- **THEN** the two are two branches, and the write passes
+  (`a_repository_whose_refs_are_no_files_joins_no_names` in
+  `crates/sluice/src/profiles/local_refs.rs`)
 
 #### Scenario: A file system that tells letters apart
 
