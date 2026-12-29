@@ -331,7 +331,8 @@ futures-util = { version = "0.3", default-features = false, features = [
   "alloc",
   "sink",
 ] }
-notify-debouncer-full = "=0.6.0"
+# Its notify 9 stops an FSEvents stream with no purge of the file service.
+notify-debouncer-full = "=0.8.0"
 
 # Reads a git remote as the repository's address, by Timber's rule and with
 # the crate that Timber reads it with.
