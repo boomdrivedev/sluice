@@ -3,8 +3,8 @@
 Say what `.config/sluice.toml` does in plain words, the same way every time:
 after writing or changing it, before it is committed, and whenever the user
 asks what their policy does. Read back only the gate: what each branch
-pattern matches, what must pass there, whether its work waits for an
-approval, and what a pull request into it waits for. `parallel`, `batch`,
+pattern matches, what must pass there, what runs after each merge, whether its
+work waits for an approval, and what a pull request into it waits for. `parallel`, `batch`,
 `trust` and the rest were explained when they were chosen.
 
 What sluice does with each key is the configuration reference's:
@@ -96,6 +96,20 @@ each block's `must pass:` line: "`<command>` runs in full on every
 submission to each of these branches." A `require` there gets its own
 line on its branch: "`#test` is a moon target, which the command runner
 never reads: only `<command>` runs."
+
+## After each merge
+
+When the branch's table names checks in `after_merge`, add one line after `must
+pass:`, its names in the words of the checks above:
+
+```text
+  after each merge: the moon tasks tagged e2e (web:e2e), at the merged commit;
+  no merge waits for them
+```
+
+Under `runner = "command"`, `after_merge` names the command's one check, which
+then runs in full at each merged commit. Say nothing where the table has no
+`after_merge`, or an empty one.
 
 ## Approvals
 

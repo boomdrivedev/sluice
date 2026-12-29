@@ -326,7 +326,7 @@ schema's version 8 holds 55 of them, and none holds a list of changes:
 | Landings | `LandingStarted`, `LandingPushRejected`, `LandingCancelled`, `LandingCompleted` |
 | The branch | `BranchProblemFound`, `BranchProblemFixed`, `BranchMoved`, `LandingMissing`, `MissingLandingRestored`, `MissingLandingAcceptRequested`, `MissingLandingAccepted`, `BranchCreated`, `BranchArchived`, `BranchDeleted` |
 | Its lead | `LeadAcquired` |
-| Asked checks and calls outside | `CheckRequested`, `CheckRequestDelayed`, `ExternalCallStarted`, `ExternalCallFinished` |
+| Asked checks and calls outside | `CheckRequested`, whose `source_branch` names the branch where its [`after_merge`](/reference/configuration/#after_merge) asked and is `null` where somebody else did, `CheckRequestDelayed`, `ExternalCallStarted`, `ExternalCallFinished` |
 | Previews | `PreviewRequested`, `PreviewDeclined`, `PreviewStarted`, `PreviewReady`, `PreviewStopRequested`, `PreviewEnded` |
 | Gates and flaky tests | `BranchGatesChanged`, `FlakyTestFound`, `TestQuarantineRequested`, `TestQuarantined`, `TestReleased` |
 
@@ -645,6 +645,17 @@ such as `"main"`, which the branch follows unless its rules give
 Making the branch again from another sets it to that one. It's left out
 for a branch sluice didn't make, which follows nothing.
 
+`merged` is the newest commit that a landing of sluice's own made the
+branch's revision, a landing beside the queue and one that takes in the branch
+it follows among them. sluice asks for the branch's
+[`after_merge`](/reference/configuration/#after_merge) list there. It's left out
+before the first landing.
+
+`after_merge_asks` holds the last 200 asks of that list, oldest first:
+`[{"revision": "b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47", "checks":
+["#check-e2e"]}]`. By them, `sluice check --status` says that a commit was
+passed over. It's left out where the list was never asked for.
+
 `covered_by` names the result that covers the revision the combinations
 are formed on, which each landing beside the queue names in its commit:
 `{"at": "b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47", "result": "passed",
@@ -806,7 +817,8 @@ combination's runs.
 ## The checks asked for
 
 `asked` in the branch's record holds what
-[`sluice check`](/reference/commands/#sluice-check) asked for, one ask
+[`sluice check`](/reference/commands/#sluice-check) and the branch's
+[`after_merge`](/reference/configuration/#after_merge) asked for, one ask
 for each revision of the branch. It is left out where nothing was asked.
 Each ask has:
 
@@ -815,7 +827,11 @@ Each ask has:
   and nothing lands from an ask.
 - `checks`, each with `check`, the task or tag asked for, `tasks`, what
   it stood for at that revision, `at`, when it was asked for, and `by`,
-  the host that asked. `wanted` is `true` until a round opens its runs.
+  the host that asked, or `sluice` for the branch's list. `wanted` is
+  `true` until a round opens its runs. `listed` is `true` where the branch's
+  list asked for the check there, and `others` where anybody else did; each
+  is left out otherwise. A check that the list alone asked for moves on to
+  the next merged commit while no machine has taken it.
 - `runs`, the runs of those checks, in the form and the states of a
   combination's runs. The `follows` of a later run names the run it
   follows up, by its number among the ask's runs.
@@ -829,7 +845,10 @@ Each ask has:
 A run of an ask never holds up a combination or a landing. A host
 starts one only with the room that the queue leaves. The branch keeps
 each ask with a run still to end, and the last 20 whose runs all
-ended. The results stay as every result does, under each check's key.
+ended. Beyond those it keeps, for each check of the branch's list, the newest
+ask of the list that passed or failed the check, and the newest ask of anybody
+that did. So a failure after a merge stays with its log until the check
+passes. The results stay as every result does, under each check's key.
 
 ## A landing the forge refused
 

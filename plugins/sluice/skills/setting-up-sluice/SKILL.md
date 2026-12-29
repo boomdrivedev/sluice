@@ -367,7 +367,7 @@ ruleset with the button left on.
 | where each check may run (`[runs_on]`) | the branch's hosts, a pool, some of the hosts as a pool, or several of them; anywhere where it names none | [where a check may run](#where-a-check-may-run) |
 | runs no standing host takes, a burst or a system none runs (`[pools]`) | a pool on GitHub Actions, set up by `sluice init actions` | [running checks on a pool](https://agentplot.github.io/sluice/guides/pools/) |
 
-The rules per branch (`require`, `parallel`, `batch`, `hold`, `flaky`,
+The rules per branch (`require`, `after_merge`, `parallel`, `batch`, `hold`, `flaky`,
 `timeout`, `release_retries`, `follow_base`, `trust`) and `[landing]
 subject` are in the
 [configuration reference](https://agentplot.github.io/sluice/reference/configuration/#branchespattern-rules-per-target-branch).
@@ -513,6 +513,33 @@ though no gate names them:
 The pool needs a runner for each of those systems; without one, the check
 waits and `sluice check` says so. The branch's `timeout` bounds the run,
 and `trust` must hold the pool's signer.
+
+Where such a check belongs to every merge, as a workflow that runs on each push
+to `main` does, offer `after_merge` beside `require`:
+
+```toml
+[branches.main]
+require = ["#check-fast"]      # before the merge
+after_merge = ["#check-e2e"]   # at the merged commit
+```
+
+sluice then asks for the check at each merged commit itself. No merge waits for
+it, and a failure undoes no merge and blames nobody: `sluice status main` shows
+it until the check passes at a newer commit. When merges come faster than the
+check runs, it runs next at the newest. Leave the key out where the user wants
+the check only when they ask.
+
+A sluice older than the release that reads `after_merge` refuses the whole
+policy. Before you write the key in a repository that uses sluice already, take
+the user through this order:
+
+1. Install the new sluice on every computer that submits to the branch, merges
+   into it or runs its checks, and in the pool's jobs where they install a
+   version of their own.
+2. Start `sluice host` again on each, and check `sluice --version` there.
+3. Land the change that adds `after_merge`.
+
+To go back to an older sluice, land the removal of the key first.
 
 After a failure sluice tests fewer at once, halving the number for each
 blamed submission and adding one back per pass; `sluice status <branch>`

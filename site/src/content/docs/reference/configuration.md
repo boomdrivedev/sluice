@@ -867,6 +867,53 @@ that the table spells its required checks `required`. Rename the key to
 clear the warning. A table that writes both is refused, naming the table
 and both keys.
 
+### `after_merge`
+
+The checks that run after each merge into this branch, at the merged commit: a
+list of tasks and tags, named as [`require`](#require) names them. The default
+is none.
+
+```toml
+[branches.main]
+require = ["#lint", "#unit"]              # before the merge
+after_merge = ["#integration", "#e2e"]    # at the merged commit
+```
+
+Use it for a check that is too slow to hold a merge and still belongs to every
+merge, such as an end-to-end suite. No merge waits for these checks. A failed
+one undoes no merge and blames no submission.
+
+The checks run where [`[runs_on]`](#runs_on-where-a-check-may-run) lets them, on
+the systems that [`systems_for`](#branchespatternsystems_for) names, and only
+once the queue's own runs have their room. Each result is signed and kept under
+the merged commit, as one of
+[`sluice check`](/reference/commands/#sluice-check) is.
+
+When merges come faster than the checks run, a check that runs goes on to its
+end. The list then runs at the newest merged commit, and the commits between
+read as `passed over`. A check that no machine can run holds nothing up: it
+moves on to the newest commit with the rest.
+
+`sluice status <branch>` shows where the list stands. It also shows each failed
+check until that check passes at a newer commit, or until you take it off the
+list. sluice starts no fix.
+
+A name that no task has stops no merge and no other check. The status shows it
+as not asked.
+
+#### Coming from an older sluice
+
+A sluice older than the release that reads `after_merge` refuses the whole
+policy. Take it in this order:
+
+1. Install the new sluice on every computer that submits to the branch, merges
+   into it or runs its checks, and in your pool's jobs where they install a
+   version of their own.
+2. Start `sluice host` again on each, and check `sluice --version` there.
+3. Land the change that adds `after_merge`.
+
+To go back to an older sluice, land the removal of the key first.
+
 ### `policy`
 
 When work lands on this branch.

@@ -191,8 +191,8 @@ In words, after the queue's rows:
 $ sluice status main
 main at 91ac3f0 · 0 in the queue · testing 0 at once (up to 2)
 after each merge, at b7d2e94:
-  #integration  macos-arm64  passed   4m02s
-  #e2e          linux-x64    pool forge  running
+  #integration  macos-arm64  host studio  passed   4m02s
+  #e2e          linux-x64    pool forge   running
   next at 91ac3f0, once these end
 failed after a merge, and not passed since:
   #soak  at 4f1c9ae  app:soak failed
