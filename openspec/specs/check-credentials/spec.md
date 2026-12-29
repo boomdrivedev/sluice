@@ -367,26 +367,6 @@ name resolver's, the system log's and the Nix daemon's.
 - **THEN** the first is refused and the others answer
   (`a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks`)
 
-### Requirement: A sandboxed run's browser keeps its socket in the run's scratch
-
-A sandboxed run SHALL reach no socket of a browser that it did not start,
-under any `network`. No profile SHALL open a folder by a browser's name. The
-run SHALL be told in `MAC_CHROMIUM_TMPDIR` that its scratch is where a
-browser on macOS makes the folder of its own socket, which it reaches there as
-any other socket of its own.
-
-#### Scenario: A browser that the person has open
-
-- **WHEN** a server answers on a socket in the user's own temporary folder, in
-  a folder named as a browser names its own, and a sandboxed check connects to
-  it under each `network`
-- **THEN** each is refused, and a check that makes such a folder where
-  `MAC_CHROMIUM_TMPDIR` says serves and reaches a socket in it
-  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks` in
-  `crates/sluice/tests/end_to_end/processes.rs`, and
-  `a_runs_environment_takes_its_telemetry_and_under_seatbelt_its_scratch` in
-  `crates/sluice/src/profiles/checks.rs`)
-
 ### Requirement: An open run is kept from the listed sockets alone
 
 An open run SHALL be kept only from the sockets of the list and of

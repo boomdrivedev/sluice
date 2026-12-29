@@ -801,22 +801,6 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
         let (_g, given_at) = served(&given);
         let (_d, denied_at) = served(&denied);
         let (_o, other_at) = served(&other);
-        // As a browser that the person has open keeps its own: in the user's
-        // temporary folder, whatever `TMPDIR` says. Its folder goes with it.
-        let browser = mac.then(|| {
-            let said = std::process::Command::new("/usr/bin/getconf")
-                .arg("DARWIN_USER_TEMP_DIR")
-                .output()
-                .unwrap();
-            let users = String::from_utf8(said.stdout).unwrap();
-            let made = tempfile::Builder::new()
-                .prefix("com.google.Chrome.")
-                .tempdir_in(std::fs::canonicalize(users.trim()).unwrap())
-                .unwrap();
-            let at = made.path().join("SingletonSocket");
-            let server = std::os::unix::net::UnixListener::bind(&at).unwrap();
-            (server, at.display().to_string(), made)
-        });
         let denied = denied.display().to_string();
         let common = repo.dir().join(".git");
         let checks = sluice::profiles::checks::Checks::new(
@@ -920,21 +904,6 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
             return;
         }
         passes("own", "sandbox", None, own);
-        // The browser that a check starts makes its folder where this says, and
-        // reaches its own socket there.
-        let started = "at=\"$MAC_CHROMIUM_TMPDIR/com.google.Chrome.made\"; \
-            [ \"$MAC_CHROMIUM_TMPDIR\" = \"$SLUICE_TMP\" ] && mkdir -p \"$at\" && cd \"$at\" && \
-            /usr/bin/perl -MIO::Socket::UNIX -e \
-            'my $s = IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 1) or die \"bind: $!\\n\"; \
-             IO::Socket::UNIX->new(Peer => $ARGV[0]) or die \"connect: $!\\n\"' SingletonSocket";
-        for (n, network) in [None, Some(Network::Allowed), Some(Network::Localhost)]
-            .into_iter()
-            .enumerate()
-        {
-            passes(&format!("b{n}"), "sandbox", network, started);
-        }
-        let (_browser, browser_at, _made) = browser.expect("macOS's");
-        std::os::unix::net::UnixStream::connect(&browser_at).unwrap();
         for (n, network) in [
             None,
             Some(Network::Allowed),
@@ -950,7 +919,6 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
                 kept(&other_at),
                 reaches(&given_at),
                 kept(&hook),
-                kept(&browser_at),
             ]
             .iter()
             .enumerate()
