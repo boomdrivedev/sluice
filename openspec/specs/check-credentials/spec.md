@@ -128,11 +128,31 @@ write SHALL be refused with the reason, never let through.
 The host process SHALL open one socket for each sandboxed run, its door.
 The door SHALL take what the hook's common socket takes, of the repository
 of the run's checkout alone, which the host process reads from the run's
-folder, once as the door opens, and from nothing that is asked. A
-transaction of a repository in the run's own `SLUICE_TMP`, which its tests
-made, SHALL pass unjudged. One of any other repository SHALL be refused.
-Neither SHALL be recorded. The run SHALL reach its own door and neither the
-common socket nor another run's door.
+folder, once as the door opens, and from nothing that is asked. The run
+SHALL reach its own door and neither the common socket nor another run's
+door.
+
+#### Scenario: A checkout's git directory replaced
+
+- **WHEN** a run of a plain clone puts a link to another repository in the
+  place of the clone's git directory
+- **THEN** its door stays bound to the clone's
+  (`a_door_stays_bound_to_the_repository_it_was_opened_for` in
+  `crates/sluice/src/host_process/doors.rs`)
+
+#### Scenario: Two runs of one repository at once
+
+- **WHEN** two sandboxed runs of one repository go on at once, and one ends
+- **THEN** each had a door of its own, and the other's still answers
+  (`each_run_has_a_door_bound_to_its_repository_and_closed_with_it` in
+  `crates/sluice/src/host_process/doors.rs`)
+
+### Requirement: A door takes a test's own repository and refuses any other
+
+At a run's door a transaction of a repository under the run's own
+`SLUICE_TMP`, which its tests made, SHALL pass unjudged. One of any other
+repository but that of the run's checkout SHALL be refused. Neither SHALL be
+recorded.
 
 #### Scenario: Another repository
 
@@ -151,21 +171,6 @@ common socket nor another run's door.
 - **THEN** the commit passes under each value of `network`, and under the
   open executor (`a_runs_door_judges_the_runs_own_repository_alone` and
   `a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own`)
-
-#### Scenario: A checkout's git directory replaced
-
-- **WHEN** a run of a plain clone puts a link to another repository in the
-  place of the clone's git directory
-- **THEN** its door stays bound to the clone's
-  (`a_door_stays_bound_to_the_repository_it_was_opened_for` in
-  `crates/sluice/src/host_process/doors.rs`)
-
-#### Scenario: Two runs of one repository at once
-
-- **WHEN** two sandboxed runs of one repository go on at once, and one ends
-- **THEN** each had a door of its own, and the other's still answers
-  (`each_run_has_a_door_bound_to_its_repository_and_closed_with_it` in
-  `crates/sluice/src/host_process/doors.rs`)
 
 ### Requirement: A door is open while its run is
 

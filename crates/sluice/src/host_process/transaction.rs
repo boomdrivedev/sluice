@@ -349,10 +349,11 @@ mod tests {
             let line = |name: &str| format!("{zero} {} {name}\n", "1".repeat(40));
             let (branch, tag) = (line("refs/heads/unit/s"), line("refs/tags/v1"));
             let tree = |name: &str| state.join(format!("{name}-w"));
-            let door = Some(Arc::new(Own {
+            let bound = Arc::new(Own {
                 repository: own.clone(),
                 scratch: Some(scratch.clone()),
-            }));
+            });
+            let door = Some(bound.clone());
             for (folder, git_dir, lines, only, judged, code) in [
                 (own.clone(), None, &branch, &door, true, 0),
                 (tree("own.git"), None, &branch, &door, true, 0),
@@ -408,10 +409,9 @@ mod tests {
                 }
             }
             // One that can't be read is the run's by its folder.
-            let own = door.expect("a door");
-            assert!(made_by_the_run(&own, None, &theirs));
-            assert!(!made_by_the_run(&own, None, &none));
-            assert!(!made_by_the_run(&own, None, &scratch.join("gone")));
+            assert!(made_by_the_run(&bound, None, &theirs));
+            assert!(!made_by_the_run(&bound, None, &none));
+            assert!(!made_by_the_run(&bound, None, &scratch.join("gone")));
             let said = elsewhere().stderr.join("\n");
             assert!(said.contains("its own checkout alone"), "{said}");
         });
