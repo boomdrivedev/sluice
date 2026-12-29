@@ -223,12 +223,15 @@ here: the write passes, unjudged and unrecorded.
   says anything of it; the open run's is judged, refused and recorded
   (`a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own`)
 
-### Requirement: The host finds a repository that it lands on by its path
+### Requirement: The host knows a repository by what it is, never by its path
 
-At a door the host process SHALL compare the real path of the repository's
-common git directory with those of the repositories that it serves: each
+At a door the host process SHALL compare the device and the inode of the
+repository's common git directory with those of the run's own, read as the
+door opened, and with those of the repositories that it serves: each
 that a command which changes one noted on this host, and each that the host's
-drives register. It SHALL read no record and no policy to find out. The
+drives register. It SHALL read those of each that it serves before a run
+starts, and SHALL keep them while it runs, so one that a run renames is
+known still. It SHALL read no record and no policy to find out. The
 sandbox SHALL keep a run from writing outside its place, whatever a door
 decides (`a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
 
@@ -236,10 +239,23 @@ decides (`a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
 
 - **WHEN** the host's list holds a repository by a link to it, one by its own
   path and one that is gone
-- **THEN** the first two are found by their real paths, and the third and one
+- **THEN** the first two are found by what they are, and the third and one
   that is not on the list are not
-  (`a_listed_repository_is_found_by_its_real_path` in
+  (`a_listed_repository_is_found_by_what_it_is` in
   `crates/sluice/src/host_process/index.rs`)
+
+#### Scenario: Another path to a repository
+
+- **WHEN** a transaction at a door names the run's own repository, or one that
+  the host has a queue for, by a link, by the path through its volume on
+  macOS, or by the name that the run gave it since the door opened
+- **THEN** it is judged, a refusal is counted in that repository's records
+  whatever the run called it, and the host's log names it by the path that the
+  host knows
+  (`a_runs_door_knows_a_repository_by_any_path_to_it` in
+  `crates/sluice/src/host_process/transaction.rs`, and
+  `a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
 
 ### Requirement: A door is open while its run is
 

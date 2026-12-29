@@ -207,8 +207,14 @@ impl LocalRefs {
     /// configured and its common directory, [`repository_named`]; read with
     /// no process and no fetch.
     pub fn repository_name(&self) -> Result<String> {
+        self.repository_name_at(&self.common_dir()?)
+    }
+
+    /// As [`LocalRefs::repository_name`], its common directory called
+    /// `common`: where one was renamed, the path that it is known at.
+    pub fn repository_name_at(&self, common: &Path) -> Result<String> {
         let origin = self.configured_url("origin")?;
-        Ok(repository_named(origin.as_deref(), &self.common_dir()?))
+        Ok(repository_named(origin.as_deref(), common))
     }
 
     /// The repository's default branch: the branch its common directory's

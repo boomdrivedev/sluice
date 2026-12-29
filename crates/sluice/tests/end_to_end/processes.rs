@@ -1188,6 +1188,20 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
                 ],
                 false => vec![
                     beside.clone(),
+                    // By the path through its volume, and renamed for the write.
+                    refused(
+                        "git --git-dir=\"/System/Volumes/Data$PWD/target/landed/.git\" \
+                         branch -f bolt/x unit/a",
+                        "bolt/x is protected by sluice",
+                    ),
+                    format!(
+                        "mv target/landed target/aside && ({}); said=$?; \
+                         mv target/aside target/landed && exit $said",
+                        refused(
+                            "git -C target/aside branch -f bolt/x unit/a",
+                            "bolt/x is protected by sluice",
+                        )
+                    ),
                     locked_out("bolt/x", &theirs[1]),
                     locked_out("unit/a", &theirs[0]),
                     format!("! {common}"),
@@ -1213,7 +1227,9 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
                 at, theirs[0],
                 "{base}: a branch that the host lands on moved"
             );
-            assert_eq!(recorded(&landed), [sandboxed, u64::from(open)], "{base}");
+            // Each sandboxed run's three writes, whatever path each came by.
+            let counted = [3 * sandboxed, u64::from(open)];
+            assert_eq!(recorded(&landed), counted, "{base}");
         }
         // Each run's door goes with the run.
         for entry in std::fs::read_dir(hook.parent().unwrap()).unwrap() {

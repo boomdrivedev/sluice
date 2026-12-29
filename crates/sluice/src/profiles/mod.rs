@@ -131,6 +131,9 @@ struct Parts<'a> {
     tokens: &'a Tokens,
     stores: Option<&'a Arc<Stores>>,
     programs: &'a crate::programs::Programs,
+    /// The common git directory by the path that names it in the records,
+    /// where it is not the one that it is opened at.
+    known: Option<&'a Path>,
 }
 
 impl Bound {
@@ -195,6 +198,7 @@ impl Bound {
                 tokens,
                 stores,
                 programs,
+                known: None,
             },
         )
     }
@@ -204,9 +208,12 @@ impl Bound {
     /// policy read only as far as guarding needs, every other field passed
     /// over (`the-protection-passes-what-it-cannot-read-said-once`), every
     /// call to a remote under `retry`, its identity holding its tokens in
-    /// `tokens`, and its queues in its drive's store among `stores`.
+    /// `tokens`, and its queues in its drive's store among `stores`. Its
+    /// records are those of the repository whose common git directory is
+    /// `known`, where that is given: one that a run renamed keeps its own.
     pub fn guarding(
         dir: &Path,
+        known: Option<&Path>,
         program: PathBuf,
         retry: Arc<retry::Policy>,
         tokens: &Tokens,
@@ -223,6 +230,7 @@ impl Bound {
                 tokens,
                 stores: Some(stores),
                 programs,
+                known,
             },
         )
     }
@@ -234,6 +242,7 @@ impl Bound {
             tokens,
             stores,
             programs,
+            known,
         } = parts;
         // The app the host names is sluice's identity on GitHub, and what
         // reads and posts pull requests there.
@@ -264,7 +273,8 @@ impl Bound {
             }
         }
         // The repository each metric names, read once.
-        let repository = branch.local().repository_name()?;
+        let clone = known.unwrap_or(&common);
+        let repository = branch.local().repository_name_at(clone)?;
         // Each branch's open pull requests asked for at the host's
         // interval, what was read of them kept in the host's state.
         let discovery = instance
@@ -309,7 +319,7 @@ impl Bound {
                 stores.clone(),
                 git.clone(),
                 &repository,
-                &common,
+                clone,
                 &host,
             )),
             None => Box::new(no_records::NoRecords::new(git.clone())),

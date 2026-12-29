@@ -15,9 +15,10 @@
 //! written to the file, so one that its drive registers no more is served
 //! only where a command noted it.
 
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 
@@ -25,6 +26,7 @@ use super::folder::Folder;
 use super::registered::Registered;
 use crate::exec::Host;
 use crate::profiles::Bound;
+use crate::Locked as _;
 
 const NAME: &str = "repositories";
 
@@ -100,14 +102,6 @@ impl Index {
         Ok(listed)
     }
 
-    /// Whether the host serves the repository at `common`, a common git
-    /// directory by its real path: whether [`Index::list`] holds it, there or
-    /// by a link. No repository is opened.
-    pub(crate) fn lists(&self, common: &Path) -> Result<bool> {
-        let is = |r: &PathBuf| std::fs::canonicalize(r).is_ok_and(|r| r == common);
-        Ok(self.list()?.iter().any(is))
-    }
-
     /// The names of each registered repository whose clone is there and does
     /// not read.
     pub(crate) fn unread(&self) -> Vec<String> {
@@ -168,6 +162,50 @@ impl Index {
             .collect();
         folder.write(NAME, &serde_json::to_vec_pretty(&listed)?)?;
         Ok(gone)
+    }
+}
+
+/// What a folder is, whichever path leads to it: its device and its inode. A
+/// folder has more than one path, by a link or by the volume it is on, and a
+/// rename gives it another, but it stays the same folder.
+pub type Identity = (u64, u64);
+
+/// The [`Identity`] of the folder at `at`. It opens no file, so it needs no
+/// descriptor.
+pub fn identity(at: &Path) -> std::io::Result<Identity> {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata(at).map(|m| (m.dev(), m.ino()))
+}
+
+/// Each repository that the host process has served since it started, by what
+/// its common git directory is, with the real path it was last listed at. One
+/// that was renamed since is not at its listed path and is known here all the
+/// same.
+#[derive(Default)]
+pub struct Seen(Mutex<BTreeMap<Identity, PathBuf>>);
+
+impl Seen {
+    /// Take in each repository that `index` lists, where it is there. No
+    /// repository is opened.
+    pub(crate) fn look(&self, index: &Index) -> Result<()> {
+        let there = index.list()?.into_iter().filter_map(|r| {
+            let at = std::fs::canonicalize(r).ok()?;
+            Some((identity(&at).ok()?, at))
+        });
+        let there: Vec<(Identity, PathBuf)> = there.collect();
+        self.0.locked().extend(there);
+        Ok(())
+    }
+
+    /// The path that the host serves the repository `id` at, `index` looked at
+    /// first; `None` for one that it serves at none. An index that does not
+    /// read is an error for a repository not seen before.
+    pub(crate) fn finds(&self, index: &Index, id: Identity) -> Result<Option<PathBuf>> {
+        let looked = self.look(index);
+        match self.0.locked().get(&id) {
+            Some(at) => Ok(Some(at.clone())),
+            None => looked.map(|()| None),
+        }
     }
 }
 
@@ -424,10 +462,13 @@ mod tests {
         })
     }
 
-    /// A repository is found on the list by its real path, whatever path it
-    /// was noted by, and one that is not on it or is gone is not.
+    /// A repository is found on the list by what it is, whatever path it was
+    /// noted by, and one that is not on it or is gone is not. One renamed since
+    /// it was seen is found still, though the list no longer reads, and so is
+    /// not the one put at its path; one that no look saw is told by the list
+    /// alone.
     #[test]
-    fn a_listed_repository_is_found_by_its_real_path() {
+    fn a_listed_repository_is_found_by_what_it_is() {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
             let s = Scratch::new(kit.state(), "real");
             let index = s.host();
@@ -442,10 +483,21 @@ mod tests {
             for at in [&noted, &link, &gone] {
                 index.note(at).unwrap();
             }
-            assert!(index.lists(&noted).unwrap());
-            assert!(index.lists(&linked).unwrap());
-            assert!(!index.lists(&other).unwrap());
-            assert!(!index.lists(&gone).unwrap());
+            let of = |at: &Path| identity(at).unwrap();
+            let (is_noted, is_other) = (of(&noted), of(&other));
+            let seen = Seen::default();
+            assert_eq!(seen.finds(&index, is_noted).unwrap(), Some(noted.clone()));
+            assert_eq!(seen.finds(&index, of(&linked)).unwrap(), Some(linked));
+            assert_eq!(seen.finds(&index, is_other).unwrap(), None);
+
+            let aside = s.0.join("aside.git");
+            std::fs::rename(&noted, &aside).unwrap();
+            assert_eq!(of(&aside), is_noted);
+            assert_eq!(seen.finds(&index, is_noted).unwrap(), Some(noted.clone()));
+            assert_eq!(Seen::default().finds(&index, is_noted).unwrap(), None);
+            std::fs::write(index.path(), "no list").unwrap();
+            assert_eq!(seen.finds(&index, is_noted).unwrap(), Some(noted));
+            assert!(seen.finds(&index, is_other).is_err());
         });
     }
 

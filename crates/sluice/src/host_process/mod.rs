@@ -529,6 +529,8 @@ pub(crate) struct Hosting {
     pub supervisors: Arc<crate::runs::EdgeSupervisors>,
     /// The door of each sandboxed run.
     pub doors: Arc<doors::Doors>,
+    /// What each repository it serves is, whatever path it is asked about by.
+    pub seen: index::Seen,
     /// Its children: each worker it starts, a run's supervisor and each
     /// core call's child, and the count of those that run, which its idle
     /// check reads and its loop wakes on.
@@ -686,6 +688,14 @@ impl Hosting {
     /// the repositories a command noted, and those its drives register.
     fn index(&self) -> index::Index {
         index::Index::held(self.folder.clone(), self.registered.clone())
+    }
+
+    /// Take in what each repository of its index is; an index that does not
+    /// read is said on the log.
+    fn look(&self) {
+        if let Err(e) = self.seen.look(&self.index()) {
+            log(&format!("sluice host: reading the index: {e:#}"));
+        }
     }
 }
 
@@ -1612,6 +1622,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             programs: programs.clone(),
             supervisors,
             doors,
+            seen: index::Seen::default(),
             children,
         });
         // Each sandboxed run's door asks this host process, which judges the
@@ -1621,6 +1632,14 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         hosting.doors.served_by(move |stream, own| {
             if let Some(hosting) = answering.upgrade() {
                 connect(&hosting, stream, By::Door(own));
+            }
+        });
+        // A run may rename a repository that it can write, so what each is
+        // was read before the run began.
+        let looking = Arc::downgrade(&hosting);
+        hosting.doors.after(move || {
+            if let Some(hosting) = looking.upgrade() {
+                hosting.look();
             }
         });
         match live_runs() {
@@ -1764,7 +1783,7 @@ enum By {
     /// A sandboxed run's door, which takes what the hook's does and is bound
     /// to the repository of the run's checkout, which it judges beside those
     /// that the host has a queue for.
-    Door(Arc<Path>),
+    Door(Arc<doors::Own>),
 }
 
 impl By {
@@ -3543,6 +3562,7 @@ pub(crate) fn note(hosting: &Hosting, repository: &Path) {
             repository.display()
         ));
     }
+    hosting.look();
 }
 
 /// Have the edge watch `repository`'s files at once, where it does not yet,
@@ -4372,7 +4392,10 @@ mod tests {
         let asked = |line: &str| request_of(line, "sluice 1", "sluice 1").expect(line);
         let hook =
             asked(r#"{"ask":"reference-transaction","folder":"/w","by":"git commit","lines":""}"#);
-        let door = By::Door(Path::new("/r/.git").into());
+        let door = By::Door(Arc::new(doors::Own {
+            common: "/r/.git".into(),
+            id: (1, 2),
+        }));
         assert_eq!(By::Hook.refuses(&hook), None);
         assert_eq!(door.refuses(&hook), None);
         assert_eq!(By::All.refuses(&hook), None);

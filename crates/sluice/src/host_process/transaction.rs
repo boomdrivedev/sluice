@@ -15,6 +15,8 @@ use std::sync::Arc;
 
 use sluice_core::{Sluice, SystemClock};
 
+use super::doors::Own;
+use super::index::{identity, Identity};
 use super::protocol::Output;
 use super::Hosting;
 use crate::exec::Host as _;
@@ -53,6 +55,31 @@ fn common_of(dir: &Path) -> anyhow::Result<PathBuf> {
     Ok(std::fs::canonicalize(repo.common_dir())?)
 }
 
+/// A repository to judge.
+struct Found {
+    /// Where it is opened.
+    at: PathBuf,
+    /// The common git directory that the host knows it by, whose records it
+    /// has, where a run asked at its door: a run that renames a repository
+    /// names no records.
+    known: Option<PathBuf>,
+}
+
+/// The path at which the repository `id` is judged, which was found at `found`
+/// and which the host knows at `known`: the host's own while the repository
+/// is there, so one repository is one in every record, and `found` where it
+/// was renamed.
+fn at_its_path(id: Identity, known: PathBuf, found: &Path) -> Found {
+    let at = match identity(&known) {
+        Ok(at) if at == id => known.clone(),
+        _ => found.to_path_buf(),
+    };
+    Found {
+        at,
+        known: Some(known),
+    }
+}
+
 /// A transaction let go for `why`, which the hook is told.
 fn let_go_unread(why: &anyhow::Error) -> Output {
     Output {
@@ -68,22 +95,24 @@ fn let_go_unread(why: &anyhow::Error) -> Output {
 /// door, `own` is the repository that the door is bound to. That one is
 /// judged, and so is each that this host has a queue for, wherever it lies
 /// (`a-session-submits-a-head-and-never-moves-a-branch@45520757d788`), found
-/// on the host's own list with none of its files read. A transaction of any
+/// among those that the host has served with none of its files read. Each is
+/// known by what its folder is, never by the path that was asked: a folder has
+/// more than one, and a run may rename one that it can write. A transaction of any
 /// other goes, unjudged and unrecorded: sluice lands on no such repository
 /// here.
 pub(crate) async fn answer(
     hosting: &Arc<Hosting>,
     asked: Asked,
     asker: Asker,
-    own: Option<Arc<Path>>,
+    own: Option<Arc<Own>>,
 ) -> Output {
     let (held, listing) = (hosting.clone(), hosting.clone());
     let (output, line) = answered(
         &hosting.connected,
         asked,
         own,
-        move |common| listing.index().lists(common),
-        move |dir, by, lines| judge(&held, dir, by, lines, asker),
+        move |id| listing.seen.finds(&listing.index(), id),
+        move |found, by, lines| judge(&held, found, by, lines, asker),
     )
     .await;
     if let Some(line) = line {
@@ -95,19 +124,20 @@ pub(crate) async fn answer(
 /// [`answer`], and the host's log line of it, `None` for a transaction that
 /// goes unjudged at a door: each other one that names a branch judged by
 /// `judge` as a core call of `tasks`, with no wait for a round or a reading.
-/// `served` says whether this host has a queue for a repository, by the real
-/// path of its common git directory, and is asked at a door alone. Where it
-/// cannot say, the transaction goes with one warning. A
+/// `served` gives the path at which this host serves a repository, by what its
+/// common git directory is, `None` for one that it has no queue for, and is
+/// asked at a door alone. Where it cannot say, the transaction goes with one warning. A
 /// panic of the judgment is said to the hook, which lets the transaction go,
 /// as a transaction it cannot read is
 /// (`the-protection-passes-what-it-cannot-read-said-once`). The line names the
-/// repository as the host found it, and holds none of `asked`'s words.
+/// repository as the host found it, at a door by the path that the host knows
+/// it at, and holds none of `asked`'s words.
 async fn answered(
     tasks: &weir_resident::tasks::Tasks,
     asked: Asked,
-    own: Option<Arc<Path>>,
-    served: impl FnOnce(&Path) -> anyhow::Result<bool> + Send + 'static,
-    judge: impl FnOnce(&Path, &str, &str) -> Output + Send + 'static,
+    own: Option<Arc<Own>>,
+    served: impl FnOnce(Identity) -> anyhow::Result<Option<PathBuf>> + Send + 'static,
+    judge: impl FnOnce(&Found, &str, &str) -> Output + Send + 'static,
 ) -> (Output, Option<String>) {
     let began = std::time::Instant::now();
     let (output, of) = match names_a_branch(&asked.lines) {
@@ -116,18 +146,30 @@ async fn answered(
             .core_caught(move |_| {
                 let dir = named(&asked.folder, asked.git_dir.as_deref());
                 let common = common_of(&dir);
-                let dir = match (own, &common) {
-                    (None, _) => dir,
+                let named = |at: &Path| format!("{:?}", at.display().to_string());
+                let asked_at = |at| Found { at, known: None };
+                let (found, of) = match (own, &common) {
+                    (None, Ok(common)) => (asked_at(dir), named(common)),
+                    (None, Err(_)) => (
+                        asked_at(dir),
+                        "a folder that holds no repository".to_string(),
+                    ),
                     // The repository that was found is judged, and what was
                     // asked is not opened a second time.
                     (Some(own), Ok(common)) => {
-                        let judged = match **common == *own {
-                            true => Ok(true),
-                            false => served(common),
-                        };
-                        match judged {
-                            Ok(true) => common.clone(),
-                            Ok(false) => return (Output::default(), None),
+                        let known = identity(common).map_err(Into::into).and_then(|id| {
+                            let at = match id == own.id {
+                                true => Some(own.common.clone()),
+                                false => served(id)?,
+                            };
+                            anyhow::Ok(at.map(|at| (id, at)))
+                        });
+                        match known {
+                            Ok(Some((id, at))) => {
+                                let of = named(&at);
+                                (at_its_path(id, at, common), of)
+                            }
+                            Ok(None) => return (Output::default(), None),
                             Err(e) => {
                                 let of = "one whose repository the host cannot look up";
                                 return (let_go_unread(&e), Some(of.to_string()));
@@ -139,11 +181,7 @@ async fn answered(
                         return (let_go_unread(e), Some(of));
                     }
                 };
-                let of = match &common {
-                    Ok(common) => format!("{:?}", common.display().to_string()),
-                    Err(_) => "a folder that holds no repository".to_string(),
-                };
-                (judge(&dir, &asked.by, &asked.lines), Some(of))
+                (judge(&found, &asked.by, &asked.lines), Some(of))
             })
             .await
             .unwrap_or_else(|panicked| {
@@ -164,16 +202,17 @@ async fn answered(
     (output, line)
 }
 
-/// The core call: bind `dir` for guarding as the
+/// The core call: bind `found` for guarding as the
 /// host holds it, judge `lines`, write each refusal, and give what it said
 /// and its exit. A repository it cannot bind is let go, said once, as a
 /// transaction it cannot read is
 /// (`the-protection-passes-what-it-cannot-read-said-once`).
-fn judge(hosting: &Hosting, dir: &Path, by: &str, lines: &str, asker: Asker) -> Output {
+fn judge(hosting: &Hosting, found: &Found, by: &str, lines: &str, asker: Asker) -> Output {
     let (code, stderr) = crate::telemetry::capturing(|| {
         let program = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sluice"));
         let bound = match crate::profiles::Bound::guarding(
-            dir,
+            &found.at,
+            found.known.as_deref(),
             program,
             Arc::new(crate::retry::Policy::command().recording_where_set()),
             &hosting.tokens,
@@ -309,7 +348,8 @@ mod tests {
     /// run's own checkout too. One of any other repository goes and never
     /// reaches the judgment or the host's log, wherever it lies and whatever it
     /// updates; one whose repository cannot be read or looked up goes too, said
-    /// once. At the common socket, where an open run asks, each repository's is
+    /// once. Each is known by what it is: by another path to it, and by the
+    /// name that a run gave it since its door opened. At the common socket, where an open run asks, each repository's is
     /// judged and none is looked up.
     #[test]
     fn a_runs_door_judges_its_own_repository_and_each_that_the_host_lands_on() {
@@ -331,7 +371,8 @@ mod tests {
             let line = |name: &str| format!("{zero} {} {name}\n", "1".repeat(40));
             let (branch, tag) = (line("refs/heads/unit/s"), line("refs/tags/v1"));
             let tree = |name: &str| state.join(format!("{name}-w"));
-            let door: Option<Arc<Path>> = Some(own.clone().into());
+            let door = Some(Arc::new(Own::at(&own).unwrap()));
+            let queued = identity(&landed).unwrap();
             let gitdir = own.join("worktrees/w");
             for (folder, git_dir, lines, only, judged) in [
                 (own.clone(), None, &branch, &door, true),
@@ -362,17 +403,17 @@ mod tests {
                 let seen = Arc::new(std::sync::Mutex::new(None));
                 let saw = seen.clone();
                 let at = format!("{}, {git_dir:?}: {lines}", folder.display());
-                let (queued, at_door) = (landed.clone(), only.is_some());
+                let (serves, at_door) = (landed.clone(), only.is_some());
                 let (output, line) = answered(
                     kit.tasks(),
                     asked(&folder, git_dir.as_deref(), lines),
                     only.clone(),
-                    move |common| {
+                    move |id| {
                         assert!(at_door, "looked up at the common socket");
-                        Ok(common == queued)
+                        Ok((id == queued).then_some(serves))
                     },
-                    move |dir, _, _| {
-                        *saw.lock().unwrap() = Some(dir.to_path_buf());
+                    move |found, _, _| {
+                        *saw.lock().unwrap() = Some(found.at.clone());
                         Output {
                             code: 1,
                             ..Output::default()
@@ -391,7 +432,7 @@ mod tests {
                     {
                         landed.clone()
                     }
-                    Some(own) => own.to_path_buf(),
+                    Some(own) => own.common.clone(),
                     None => asked,
                 };
                 assert_eq!(*seen.lock().unwrap(), judged.then_some(judges), "{at}");
@@ -435,6 +476,68 @@ mod tests {
                 assert_eq!(output.code, code);
                 assert_eq!(output.stderr.len(), usize::from(code == 0));
                 assert_eq!(line.unwrap().contains("cannot look up"), code == 0);
+            }
+        });
+    }
+
+    /// A repository is the run's own, or one that the host serves, by whatever
+    /// path it is asked about. By another path to it, a link or on macOS the
+    /// one through its volume, it is judged at the path that the host knows; once
+    /// renamed, at the one that it has now, and the host's log names it by the
+    /// first.
+    #[test]
+    fn a_runs_door_knows_a_repository_by_any_path_to_it() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let state = std::fs::canonicalize(kit.state()).unwrap();
+            let lines = format!("{} {} refs/heads/unit/s\n", "0".repeat(40), "1".repeat(40));
+            for name in ["own.git", "landed.git"] {
+                let known = repository(&state, name);
+                let id = identity(&known).unwrap();
+                let own = match name {
+                    "own.git" => known.clone(),
+                    _ => repository(&state, "another.git"),
+                };
+                let door = Some(Arc::new(Own::at(&own).unwrap()));
+                let link = state.join(format!("link-{name}"));
+                std::os::unix::fs::symlink(&known, &link).unwrap();
+                let mut paths = vec![(link, known.clone())];
+                if cfg!(target_os = "macos") {
+                    let volume = Path::new("/System/Volumes/Data");
+                    let through = volume.join(known.strip_prefix("/").unwrap());
+                    assert_eq!(identity(&through).unwrap(), id, "one folder");
+                    assert_ne!(std::fs::canonicalize(&through).unwrap(), known);
+                    paths.push((through, known.clone()));
+                }
+                let aside = state.join(format!("aside-{name}"));
+                paths.push((aside.clone(), aside.clone()));
+                for (git_dir, at) in paths {
+                    if git_dir == aside {
+                        std::fs::rename(&known, &aside).unwrap();
+                    }
+                    let (seen, serves) = (Arc::new(std::sync::Mutex::new(None)), known.clone());
+                    let saw = seen.clone();
+                    let (output, line) = answered(
+                        kit.tasks(),
+                        asked(&state, Some(&git_dir), &lines),
+                        door.clone(),
+                        move |of| Ok((of == id).then_some(serves)),
+                        move |found, _, _| {
+                            *saw.lock().unwrap() = Some((found.at.clone(), found.known.clone()));
+                            Output {
+                                code: 1,
+                                ..Output::default()
+                            }
+                        },
+                    )
+                    .await;
+                    assert_eq!(output.code, 1, "{}", git_dir.display());
+                    // Its records are those of the one that the host knows.
+                    let judged = Some((at, Some(known.clone())));
+                    assert_eq!(*seen.lock().unwrap(), judged, "{}", git_dir.display());
+                    let line = line.expect("judged");
+                    let named = format!("{:?}", known.display().to_string());
+                    assert!(line.contains(&named), "{line}");
+                }
             }
         });
     }
@@ -513,9 +616,8 @@ mod tests {
             asked("/host/held", Some(Path::new(".git")), &lines),
             None,
             |_| panic!("looked up"),
-            move |dir, by, lines| {
-                *seen.lock().unwrap() =
-                    Some((dir.to_path_buf(), by.to_string(), lines.to_string()));
+            move |found, by, lines| {
+                *seen.lock().unwrap() = Some((found.at.clone(), by.to_string(), lines.to_string()));
                 Output::default()
             },
         )

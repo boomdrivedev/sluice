@@ -23,15 +23,33 @@ use anyhow::{Context as _, Result};
 use tokio::net::{UnixListener, UnixStream};
 use tokio_util::sync::CancellationToken;
 
+use super::index::{identity, Identity};
 use crate::profiles::places::{make_own, repository_key};
 use crate::Locked as _;
 
+/// The repository that a door is bound to, as it stood when the door opened: a
+/// run of a plain clone may write the clone's git directory, and what it puts
+/// there later moves no door.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Own {
+    /// The common git directory of the run's checkout, by its real path.
+    pub common: PathBuf,
+    /// What that directory is, whatever a run calls it.
+    pub id: Identity,
+}
+
+impl Own {
+    /// The repository whose common git directory is at `common` now.
+    pub fn at(common: &Path) -> std::io::Result<Own> {
+        let common = std::fs::canonicalize(common)?;
+        let id = identity(&common)?;
+        Ok(Own { common, id })
+    }
+}
+
 /// What answers a connection that came by a door: the connection, and the
-/// repository that the door is bound to, the common git directory of the
-/// run's checkout by its real path as the door opened: a run of a plain clone
-/// may write the clone's git directory, and what it puts there later moves no
-/// door.
-type Serve = Box<dyn Fn(UnixStream, Arc<Path>) + Send + Sync>;
+/// repository that the door is bound to.
+type Serve = Box<dyn Fn(UnixStream, Arc<Own>) + Send + Sync>;
 
 /// The doors that are open, each by its path, with the number of the
 /// opening that holds the path now.
@@ -47,6 +65,8 @@ pub struct Doors {
     hook: PathBuf,
     tasks: weir_resident::tasks::Tasks,
     serve: Arc<OnceLock<Serve>>,
+    /// Asked before each door opens, while no run is behind it.
+    before: OnceLock<Box<dyn Fn() + Send + Sync>>,
     open: Arc<Mutex<Open>>,
     /// The doors of the runs that an earlier image of this process started,
     /// by the run's folder.
@@ -89,6 +109,7 @@ impl Doors {
             hook: hook.to_path_buf(),
             tasks,
             serve: Arc::default(),
+            before: OnceLock::new(),
             open: Arc::default(),
             kept: Mutex::default(),
         };
@@ -117,8 +138,14 @@ impl Doors {
 
     /// Answer each connection with `serve`. One that comes before is closed,
     /// and its hook asks again.
-    pub fn served_by(&self, serve: impl Fn(UnixStream, Arc<Path>) + Send + Sync + 'static) {
+    pub fn served_by(&self, serve: impl Fn(UnixStream, Arc<Own>) + Send + Sync + 'static) {
         let _ = self.serve.set(Box::new(serve));
+    }
+
+    /// Have `look` run before each door opens: what the host process is to
+    /// know of its repositories before a run can rename one.
+    pub fn after(&self, look: impl Fn() + Send + Sync + 'static) {
+        let _ = self.before.set(Box::new(look));
     }
 
     /// Where the door of the run whose folder is `dir` lies.
@@ -144,9 +171,12 @@ impl Doors {
         );
         let repository = super::repository_of_run(dir)
             .with_context(|| format!("{} is no run's folder", dir.display()))?;
-        let own: Arc<Path> = std::fs::canonicalize(&repository)
-            .with_context(|| format!("reading {}", repository.display()))?
-            .into();
+        let own =
+            Own::at(&repository).with_context(|| format!("reading {}", repository.display()))?;
+        let own = Arc::new(own);
+        if let Some(look) = self.before.get() {
+            look();
+        }
         if let Some(folder) = at.parent() {
             make_own(folder)?;
         }
@@ -277,7 +307,7 @@ mod tests {
         let doors = Doors::new(&hook, kit.tasks().scope());
         let (tell, told) = tokio::sync::mpsc::unbounded_channel();
         doors.served_by(move |_, own| {
-            let _ = tell.send(own.to_path_buf());
+            let _ = tell.send(own.common.clone());
         });
         (doors, told)
     }
@@ -312,7 +342,8 @@ mod tests {
     }
 
     /// A door stays bound to the repository that it was opened for, though
-    /// the run puts a link to another in that one's place.
+    /// the run puts a link to another in that one's place. What the host
+    /// process is to know before a run starts is asked as each door opens.
     #[test]
     fn a_door_stays_bound_to_the_repository_it_was_opened_for() {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
@@ -320,7 +351,13 @@ mod tests {
             let dir = run(kit.state(), "a.git", "1", Some(&doors));
             run(kit.state(), "b.git", "1", None);
             let own = bound_to(kit.state(), "a.git");
+            let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let looked = looks.clone();
+            doors.after(move || {
+                looked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
             let _door = doors.open(&dir).unwrap().expect("a door");
+            assert_eq!(looks.load(std::sync::atomic::Ordering::SeqCst), 1);
             let at = kit.state().join("a.git");
             std::fs::rename(&at, kit.state().join("aside.git")).unwrap();
             std::os::unix::fs::symlink(kit.state().join("b.git"), &at).unwrap();
