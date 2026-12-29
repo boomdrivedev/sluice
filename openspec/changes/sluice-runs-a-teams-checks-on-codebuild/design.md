@@ -473,7 +473,8 @@ In `guides/pools.md`, a section of its own:
 > ## AWS CodeBuild
 >
 > Choose this pool when your checks must run in your own AWS account. It
-> serves repositories on github.com.
+> serves repositories on github.com. Keep a repository on another forge to
+> your own computers.
 >
 > 1. Make a GitHub App for the pool, and install it on each repository that
 >    uses the pool. It is not the App that sluice pushes as.
