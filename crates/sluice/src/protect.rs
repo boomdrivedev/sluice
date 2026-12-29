@@ -3,13 +3,14 @@
 //! reports it in the branch's records, since a session never moves a branch
 //! (`a-session-submits-a-head-and-never-moves-a-branch`).
 //!
-//! A refusal is recorded once per cause, the command that tried it on
-//! this host with each full revision in it read as `<revision>`: its
-//! first is an event of the branch, and every later one of a cause that
-//! stands is counted
+//! A refusal is recorded once per cause, on this host: its first is an event
+//! of the branch, and every later one of a cause that stands is counted
 //! (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
-//! What the caller is told of each refusal is the same, the first or
-//! the thousandth.
+//! A record holds what the host process itself found: the ref, the two
+//! commits, the rule that refused, and whether git wrote, as the kernel names
+//! the process. No word of the one that asks is in it, the command among
+//! them. What the caller is told of each refusal is the same, the first or
+//! the thousandth, and names the command to that caller alone.
 //!
 //! The hook asks `sluice host`, which judges each transaction from the
 //! state that it keeps and writes each refusal; the hook reads no file of
@@ -51,6 +52,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context as _, Result};
+use sluice_core::refused_writes::{is_unheld, unheld};
 use sluice_core::Sluice;
 use sluice_seams::{HostCopy, Rev};
 
@@ -273,14 +275,22 @@ struct Refused {
     to: Option<Rev>,
     needing: Vec<u64>,
     copy: bool,
+    /// The pattern of the policy's table that guards the branch.
+    rule: String,
 }
 
-/// What a refused update is told, on stderr, before git's own error.
+/// What a refused update is told, on stderr, before git's own error. `by` is
+/// the command as the asker gives it, said back to the asker alone: no record
+/// and no log holds these words ([`told`]).
 fn refusal(r: &Refused, by: &str) -> String {
     let branch = &r.branch;
     let mut said =
         format!("error: {branch} is protected by sluice; submit the change to sluice instead\n");
     match &r.to {
+        Some(to) if is_unheld(to) => said.push_str(&format!(
+            "  `{by}` would move it from {} to a commit this host does not hold\n",
+            r.from.short()
+        )),
         Some(to) => said.push_str(&format!(
             "  `{by}` would move it from {} to {}\n",
             r.from.short(),
@@ -321,6 +331,66 @@ pub fn caller() -> String {
         .and_then(arguments)
         .filter(|args| !args.is_empty())
         .map_or_else(|| "unknown".into(), |args| args.join(" "))
+}
+
+/// What wrote, as the kernel names it to the host process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Writer {
+    Git,
+    /// Another program, whose name whoever started it may have chosen, so it
+    /// is said nowhere.
+    Other,
+    /// The kernel named none: it had ended, or may not be read.
+    Unnamed,
+}
+
+/// The program that asked by the process `hook`, sluice's hook as the kernel
+/// names the other end of its connection: git started the hook's shell, and
+/// the shell this process. Read through sysinfo, never by running `ps`.
+fn writer(hook: Option<i32>) -> Writer {
+    let name = hook.and_then(parent).and_then(parent).and_then(|pid| {
+        process(pid, sysinfo::ProcessRefreshKind::nothing(), |p| {
+            p.name().to_string_lossy().into_owned()
+        })
+    });
+    named(name.as_deref())
+}
+
+/// The writer whose program the kernel names `name`: git, one of git's own
+/// programs, such as `git-receive-pack`, or git behind a package's wrapper.
+fn named(name: Option<&str>) -> Writer {
+    match name {
+        None | Some("") => Writer::Unnamed,
+        Some(name) if matches!(name, "git" | ".git-wrapped") || name.starts_with("git-") => {
+            Writer::Git
+        }
+        Some(_) => Writer::Other,
+    }
+}
+
+/// Who asks about a transaction, by what the host process itself found: the
+/// process at the other end of the connection, and whether it came by a
+/// sandboxed run's door.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Asker {
+    pub hook: Option<i32>,
+    pub sandboxed: bool,
+}
+
+/// What a record says of a refused write beside its ref and its commits: what
+/// wrote, and the rule that refused it. Each word is sluice's own, or the
+/// pattern of the policy that guards the branch.
+fn told(writer: Writer, sandboxed: bool, rule: &str) -> String {
+    let writer = match writer {
+        Writer::Git => "git",
+        Writer::Other => "a program that is not git",
+        Writer::Unnamed => "a program that had ended",
+    };
+    let run = match sandboxed {
+        true => " in a sandboxed run",
+        false => "",
+    };
+    format!("{writer}{run}, under [branches.\"{rule}\"]")
 }
 
 /// Whether deleting `branch`, at `cur`, leaves it at `cur`: git's
@@ -518,7 +588,7 @@ pub fn hook(
 
 /// The hook's request of `sluice host`: the transaction `lines`, the folder
 /// git ran the hook in, git's `GIT_DIR` where it set one, and `by`, git's
-/// command line.
+/// command line, which the refusal says back.
 fn transaction(
     folder: PathBuf,
     git_dir: Option<std::ffi::OsString>,
@@ -558,7 +628,8 @@ fn asked_within(
     }
 }
 
-/// Judge the transaction `text`, in git's `prepared` state, that `by` ran:
+/// Judge the transaction `text`, in git's `prepared` state, that `asker` asks
+/// about:
 /// refuse any update to a protected branch that is not a creation or
 /// leaves its value on this host as it was
 /// (`the-protection-refuses-a-change-of-a-guarded-refs-value`), as
@@ -566,16 +637,23 @@ fn asked_within(
 /// refuses. A transaction it cannot read for a reason of its own passes,
 /// said once. Each refusal is said, then recorded under the branch's lock,
 /// logged where its cause does not stand and otherwise counted with its
-/// cause: a refusal is logged once per cause
+/// cause, whose words are the host process's own ([`told`]): a refusal is
+/// logged once per cause
 /// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
 /// One whose lock does not come within [`RECORD_WAIT`] is said and
 /// recorded nowhere.
-pub fn judged(s: &Sluice<'_>, host: &dyn Host, text: &str, by: &str) -> i32 {
-    judged_in(s, &|| host.repository(), text, by)
+pub fn judged(s: &Sluice<'_>, host: &dyn Host, text: &str, by: &str, asker: Asker) -> i32 {
+    judged_in(s, &|| host.repository(), text, by, asker)
 }
 
 /// [`judged`], `repository` naming the repository's common git directory.
-fn judged_in(s: &Sluice<'_>, repository: &dyn Fn() -> Result<String>, text: &str, by: &str) -> i32 {
+fn judged_in(
+    s: &Sluice<'_>,
+    repository: &dyn Fn() -> Result<String>,
+    text: &str,
+    by: &str,
+    asker: Asker,
+) -> i32 {
     let refused = match judge(s, repository, text) {
         Ok(refused) => refused,
         Err(e) => {
@@ -587,10 +665,15 @@ fn judged_in(s: &Sluice<'_>, repository: &dyn Fn() -> Result<String>, text: &str
         return 0;
     }
     for r in &refused {
-        crate::telemetry::warn(&refusal(r, by));
+        // The asker alone is told its command; a log that telemetry sends is
+        // a record, so it gets the host's words.
+        crate::telemetry::say(&refusal(r, by));
     }
+    let writer = writer(asker.hook);
     let seams = s.seams();
     for r in &refused {
+        let by = told(writer, asker.sandboxed, &r.rule);
+        tracing::warn!("sluice refused a write to {}, by {by}", r.branch);
         // Reported when the branch's lock comes within its wait, which a
         // round of the branch may hold meanwhile; the refusal stands
         // either way.
@@ -612,7 +695,7 @@ fn judged_in(s: &Sluice<'_>, repository: &dyn Fn() -> Result<String>, text: &str
             }
         };
         if guard.is_some() {
-            if let Err(e) = s.record_protected(&r.branch, &r.from, r.to.as_ref(), by) {
+            if let Err(e) = s.record_protected(&r.branch, &r.from, r.to.as_ref(), &by) {
                 crate::telemetry::say(&format!(
                     "warning: reporting the refused update to {}: {e:#}",
                     r.branch
@@ -621,6 +704,22 @@ fn judged_in(s: &Sluice<'_>, repository: &dyn Fn() -> Result<String>, text: &str
         }
     }
     1
+}
+
+/// The commit that a write names, as this host finds it: the whole object
+/// name of one that it holds, or where the branch stands that the write would
+/// have the ref point to. `None` for anything else that was asked for.
+fn found(s: &Sluice<'_>, new: &Rev) -> Option<Rev> {
+    let branches = &s.seams().branch;
+    if let Some(branch) = new.as_str().strip_prefix("ref:refs/heads/") {
+        return branches.held(branch).ok().flatten();
+    }
+    let whole = matches!(new.as_str().len(), 40 | 64)
+        && new
+            .as_str()
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    (whole && branches.holds(new).unwrap_or(false)).then(|| new.clone())
 }
 
 /// The writes of a transaction the hook refuses, each judged by the
@@ -653,9 +752,12 @@ fn judge(
         };
         let deleting = new.bytes().all(|b| b == b'0');
         let new = (!deleting).then(|| Rev::new(new));
-        if new.as_ref() == Some(&cur) || !s.protects(branch, &cur)? {
+        if new.as_ref() == Some(&cur) {
             continue;
         }
+        let Some(rule) = s.guarded_by(branch, &cur)? else {
+            continue;
+        };
         let needing = if deleting {
             // git's own packing, which a fetch's maintenance runs, is let
             // through before the records are read, since it leaves the
@@ -673,10 +775,11 @@ fn judge(
         };
         refused.push(Refused {
             branch: branch.to_string(),
+            to: new.map(|new| found(s, &new).unwrap_or_else(|| unheld(&cur))),
             from: cur,
-            to: new,
             needing,
             copy,
+            rule,
         });
     }
     Ok(refused)
@@ -886,6 +989,7 @@ mod tests {
                 ("bolt/x", &tip, Some(&head))
             );
             assert!(!r.copy && r.needing.is_empty());
+            assert_eq!(r.rule, "bolt/*");
             let by = format!("git update-ref refs/heads/bolt/x {head}");
             let said = refusal(r, &by);
             assert!(
@@ -896,7 +1000,7 @@ mod tests {
             );
             assert!(
                 said.contains(&format!(
-                    "`{by}` would move it from {} to {}",
+                    "  `{by}` would move it from {} to {}\n",
                     tip.short(),
                     head.short()
                 )),
@@ -1109,8 +1213,8 @@ mod tests {
 
     /// `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
     /// `sluice host`'s judgment of a transaction says each refusal and
-    /// records it for the branch, with the ref, both revisions, the command
-    /// and the host that judged it, and refuses; one that moves no protected branch is let go with nothing
+    /// records it for the branch, with the ref, both revisions, what wrote and
+    /// the rule that refused it, and the host that judged it, and refuses; one that moves no protected branch is let go with nothing
     /// said or recorded; one it cannot read is let go, said once.
     #[test]
     fn a_refusal_is_said_and_recorded_in_the_branchs_log() {
@@ -1127,7 +1231,13 @@ mod tests {
                 })
                 .guarding();
             let judged = |text: &str, by: &str| {
-                crate::telemetry::capturing(|| judged_in(&s, &|| Ok(repository.clone()), text, by))
+                let asker = Asker {
+                    hook: None,
+                    sandboxed: true,
+                };
+                crate::telemetry::capturing(|| {
+                    judged_in(&s, &|| Ok(repository.clone()), text, by, asker)
+                })
             };
             let protected_lines = || {
                 let snap = sluice_seams::State::read(&f.state, "bolt/x").unwrap();
@@ -1166,8 +1276,8 @@ mod tests {
                     "refs/heads/bolt/x".into(),
                     tip.clone(),
                     Some(head.clone()),
-                    // The event holds each commit of a command as this.
-                    by.replace(head.as_str(), "<revision>"),
+                    "a program that had ended in a sandboxed run, under [branches.\"bolt/*\"]"
+                        .to_string(),
                     Some("deneb".to_string())
                 )]
             );
@@ -1196,6 +1306,85 @@ mod tests {
             assert!(said[0]
                 .starts_with("warning: sluice's branch protection let this through unread: "));
         })
+    }
+
+    /// A refused write is recorded with the commits this host finds and with
+    /// nothing else that was asked for: an object name that it does not hold,
+    /// a word that is none, and a ref that is no branch here each stand as the
+    /// same zeros, and a branch that the write would point to as the commit it
+    /// stands at. No record holds what was asked for or the command, which
+    /// the asker alone is told, and all of them are one cause.
+    #[test]
+    fn a_record_holds_no_word_of_the_one_that_asks() {
+        crate::in_kit(|kit, _| {
+            let (f, tip, head) = protected();
+            f.world.set_branch("unit/a", &head);
+            let common = Common::new(kit.state(), "protect-words");
+            let repository = common.0.to_string_lossy().into_owned();
+            let s = f.sluice().guarding();
+            let zeros = unheld(&tip);
+            let made_up = "deadbeef".repeat(5);
+            let by = "git update-ref --message run-the-other";
+            for (new, to, asked) in [
+                (head.as_str(), &head, None),
+                (made_up.as_str(), &zeros, Some(made_up.as_str())),
+                ("run-this-next", &zeros, Some("run-this-next")),
+                ("ref:refs/heads/unit/a", &head, Some("unit/a")),
+                ("ref:refs/heads/run-this", &zeros, Some("run-this")),
+                ("ref:refs/tags/run-this", &zeros, Some("run-this")),
+            ] {
+                let text = update(tip.as_str(), new, "refs/heads/bolt/x");
+                let (code, said) = crate::telemetry::capturing(|| {
+                    judged_in(&s, &|| Ok(repository.clone()), &text, by, Asker::default())
+                });
+                assert_eq!(code, 1, "{new}");
+                let causes = f.sluice().status("bolt/x").unwrap().refused_writes;
+                assert_eq!(causes.len(), 1, "{new}: {causes:?}");
+                assert_eq!(causes[0].to.as_ref(), Some(to), "{new}");
+                assert_eq!(causes[0].from, tip, "{new}");
+                assert_eq!(
+                    causes[0].command, "a program that had ended, under [branches.\"bolt/*\"]",
+                    "{new}"
+                );
+                assert!(said[0].contains(&format!("`{by}` would move")), "{said:?}");
+                let snap = sluice_seams::State::read(&f.state, "bolt/x").unwrap();
+                let kept = format!(
+                    "{causes:?} {:?}",
+                    sluice_core::line::Line::read_log(&snap).unwrap()
+                );
+                assert!(!kept.contains("run-the-other"), "{kept}");
+                assert!(asked.is_none_or(|asked| !kept.contains(asked)), "{kept}");
+            }
+        })
+    }
+
+    /// What wrote is named by the kernel's name of its program, and only as
+    /// git or as no git: another program's own name is said nowhere.
+    #[test]
+    fn a_writer_is_named_in_sluices_words() {
+        for name in ["git", "git-receive-pack", ".git-wrapped"] {
+            assert_eq!(named(Some(name)), Writer::Git, "{name}");
+        }
+        for name in ["gitlike", "run-this", "digit"] {
+            assert_eq!(named(Some(name)), Writer::Other, "{name}");
+        }
+        assert_eq!(named(None), Writer::Unnamed);
+        assert_eq!(writer(None), Writer::Unnamed);
+        assert_eq!(writer(Some(i32::MAX)), Writer::Unnamed);
+        assert_eq!(
+            [
+                told(Writer::Git, false, "main"),
+                told(Writer::Git, true, "bolt/*"),
+                told(Writer::Other, false, "main"),
+                told(Writer::Unnamed, false, "main"),
+            ],
+            [
+                "git, under [branches.\"main\"]",
+                "git in a sandboxed run, under [branches.\"bolt/*\"]",
+                "a program that is not git, under [branches.\"main\"]",
+                "a program that had ended, under [branches.\"main\"]",
+            ]
+        );
     }
 
     /// Removing sluice's hook puts back the hook it chained; with no hook

@@ -2058,6 +2058,21 @@ impl Sluice<'_> {
         Ok(self.rules_in_force(branch, at)?.is_some())
     }
 
+    /// The pattern of the `[branches]` table by which sluice guards `branch`
+    /// at its revision `at`, as [`Sluice::protects`] reads it; `None` where
+    /// none does.
+    pub fn guarded_by(&self, branch: &str, at: &Rev) -> Result<Option<String>> {
+        if !self.protects(branch, at)? {
+            return Ok(None);
+        }
+        let Some(policy) = self.policy_of(branch, at)? else {
+            return Ok(None);
+        };
+        Ok(policy
+            .table_for(branch)?
+            .map(|i| policy.branches[i].0.clone()))
+    }
+
     /// The submissions that still need `branch`: in a chain, or landing.
     /// Its deletion is refused while there are any. Read from the records
     /// as the host holds them, with no fetch, since the protection that
@@ -2072,8 +2087,8 @@ impl Sluice<'_> {
     }
 
     /// Report an update to `branch` that protection refused on this host:
-    /// logged once for each cause while it stands, its command with each full
-    /// revision as `<revision>`, and counted in the branch's document after
+    /// logged once for each cause while it stands, `by` the host process's
+    /// words of what wrote and which rule refused it, and counted in the branch's document after
     /// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
     /// The caller holds the branch's lock.
     pub fn record_protected(
@@ -4211,6 +4226,9 @@ mod tests {
         let tip = Rev::new("tip");
         assert!(h.sluice().guarding().protects(BRANCH, &tip).unwrap());
         assert!(!h.sluice().guarding().protects("unit/x", &tip).unwrap());
+        let guarded_by = |branch| h.sluice().guarding().guarded_by(branch, &tip).unwrap();
+        assert_eq!(guarded_by(BRANCH).as_deref(), Some("main"));
+        assert_eq!(guarded_by("unit/x"), None);
         let e = format!("{:#}", h.sluice().protects(BRANCH, &tip).unwrap_err());
         assert!(e.contains("later"), "{e}");
     }

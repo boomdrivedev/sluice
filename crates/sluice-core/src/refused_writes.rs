@@ -1,14 +1,19 @@
 //! A write the protection refused, kept once per cause in the branch's
 //! document while it stands and counted there, never from the log
 //! (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
-//! A cause is the host whose ref was tried, the ref, and the command that
-//! tried it with each full object name in it read as `<revision>`, so one
-//! command is one cause whatever revisions it names. It stands until a day
+//! A cause is the host whose ref was tried, the ref, and the words in which
+//! the host process says what wrote and which rule refused it. No word of
+//! those is the writer's own: its command, its folder and what it asked for
+//! come from the one that is refused
+//! (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`). A cause
+//! that an older sluice wrote names the command, each full object name in it
+//! read as `<revision>`. It stands until a day
 //! passes with none of its writes refused. Nothing a round, gate, landing or
 //! submission decides reads it: only the hook's write, the write that ends
 //! it, status and the overview do.
 
 use chrono::{DateTime, Utc};
+use sluice_seams::Rev;
 
 use crate::records::RefusedWrite;
 
@@ -40,6 +45,18 @@ pub fn command_of(by: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// What stands for the commit of a write that names none this host holds: an
+/// object name of zeros, as long as `from`'s. What the write named instead is
+/// its writer's own word, so it is kept nowhere. A deletion has no commit.
+pub fn unheld(from: &Rev) -> Rev {
+    Rev::new("0".repeat(from.as_str().len()))
+}
+
+/// Whether `to` is [`unheld`]'s.
+pub fn is_unheld(to: &Rev) -> bool {
+    !to.as_str().is_empty() && to.as_str().bytes().all(|b| b == b'0')
 }
 
 /// Whether `cause` stands at `now`: less than a day since its last refused
@@ -93,7 +110,6 @@ impl RefusedWrite {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sluice_seams::Rev;
 
     const FULL: &str = "8079db3c2b1e9f0a4d5c6b7a8f9e0d1c2b3a4f5e";
     const OTHER: &str = "10e4791a2b3c4d5e6f708192a3b4c5d6e7f80912";

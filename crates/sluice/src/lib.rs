@@ -9044,7 +9044,8 @@ fn intake_refused_lines(branch: &str, refused: &sluice_core::Refused) -> String 
 }
 
 /// The writes sluice's protection refused on the branch whose causes
-/// stand, newest first, each by its command and then by its host, count,
+/// stand, newest first, each by what wrote and the rule that refused it, in
+/// the host process's words, and then by its host, count,
 /// first, last and last revisions; then what to do, in the words of the
 /// copy's refusal where the branch is kept on a remote and of the refusal
 /// itself where it is not. A cause is shown once, with its count
@@ -9056,7 +9057,7 @@ fn write_refused_writes(status: &Status, out: &mut dyn Write) -> Result<()> {
     let branch = &status.branch;
     writeln!(
         out,
-        "sluice refused writes to {branch} in the last day, by commands that are not sluice's:"
+        "sluice refused writes to {branch} in the last day, by programs that are not sluice:"
     )?;
     for c in &status.refused_writes {
         let times = match c.times {
@@ -9064,6 +9065,9 @@ fn write_refused_writes(status: &Status, out: &mut dyn Write) -> Result<()> {
             n => format!("{n} times"),
         };
         let to = match &c.to {
+            Some(to) if sluice_core::refused_writes::is_unheld(to) => {
+                " to a commit this host does not hold".to_string()
+            }
             Some(to) => format!(" to {}", to.short()),
             None => ", deleting it".to_string(),
         };
@@ -9080,7 +9084,7 @@ fn write_refused_writes(status: &Status, out: &mut dyn Write) -> Result<()> {
     if status.on_remote {
         writeln!(
             out,
-            "sluice sets each host's {branch} to each landing itself: stop what runs these"
+            "sluice sets each host's {branch} to each landing itself: stop what writes it"
         )?;
     } else {
         writeln!(

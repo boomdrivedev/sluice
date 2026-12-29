@@ -72,8 +72,9 @@ only by the git hook `sluice protect` installs.
   branch moving under its queue and retests everything queued.
 - A script or a timer that sets this host's copy of the branch itself is
   refused each time it runs: a round sets the copy to each landing.
-  `sluice status <branch>` names its command, how many times it was
-  refused, the first and the last, until a day passes with none. Stop
+  `sluice status <branch>` says whether git wrote and under which rule it
+  was refused, how many times, the first and the last, until a day passes
+  with none. The script itself is told the command that was refused. Stop
   what runs it. A host's checks read `refused_writes` from
   `sluice overview --json` (`branches[].refused_writes`).
 

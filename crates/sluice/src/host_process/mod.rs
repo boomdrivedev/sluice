@@ -3033,11 +3033,21 @@ async fn answer(
         lines,
     } = request
     {
+        let asker = crate::protect::Asker {
+            hook: claims::Kernel::sender(&kernel),
+            sandboxed: matches!(socket, By::Door(_)),
+        };
         let only = match socket {
             By::Door(repository) => Some(repository),
             By::All | By::Hook => None,
         };
-        let output = transaction::answer(hosting, folder, git_dir, by, lines, only).await;
+        let asked = transaction::Asked {
+            folder,
+            git_dir,
+            by,
+            lines,
+        };
+        let output = transaction::answer(hosting, asked, asker, only).await;
         return send(&mut writer, &Answer::Output(output)).await;
     }
     // The guard's judgment and the policy's patterns, read with gix and the

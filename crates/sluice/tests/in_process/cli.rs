@@ -10137,8 +10137,9 @@ fn rev_of(short: &str) -> Rev {
     Rev::new(format!("{short:0<40}"))
 }
 
-/// The timer's cause on `build-1`, as 148's example names it.
-const TIMER: &str = "git -C /home/me/app update-ref refs/heads/main <revision> <revision>";
+/// The timer's cause on `build-1`: what wrote and the rule that refused it, in
+/// the host process's words.
+const TIMER: &str = "git, under [branches.\"main\"]";
 
 /// A cause of refused writes as the branch's state keeps it.
 fn cause(
@@ -10238,14 +10239,14 @@ fn status_shows_the_writes_its_protection_refused() {
         [
             "its queue is on origin".to_string(),
             format!(
-                "sluice refused writes to {BRANCH} in the last day, by commands that are not sluice's:"
+                "sluice refused writes to {BRANCH} in the last day, by programs that are not sluice:"
             ),
             format!("  {TIMER}"),
             "    on build-1: 2024 times, first 2026-10-30T05:50:23Z, last 2026-11-02T16:01:20Z, \
              from 10e4791 to 8079db3"
                 .to_string(),
             format!(
-                "sluice sets each host's {BRANCH} to each landing itself: stop what runs these"
+                "sluice sets each host's {BRANCH} to each landing itself: stop what writes it"
             ),
         ],
         "{out}"
@@ -10333,6 +10334,35 @@ fn status_names_a_refused_deletion() {
     let v = json(&sluice(&f, &["status", BRANCH, "--json"]).1);
     assert!(v["refused_writes"][0]["to"].is_null(), "{v}");
     assert_eq!(v["refused_writes"][0]["command"], delete.as_str(), "{v}");
+}
+
+/// A refused write to a commit that the host does not hold is told as one,
+/// in place of the zeros that its record holds.
+#[test]
+fn status_names_a_commit_the_host_does_not_hold() {
+    let f = setup();
+    let git = format!("git, under [branches.\"{BRANCH}\"]");
+    refused_writes(
+        &f,
+        &[cause(
+            "build-1",
+            &git,
+            1,
+            "2026-11-02T16:01:20Z",
+            "2026-11-02T16:01:20Z",
+            Some(""),
+        )],
+    );
+    clock_at(&f, "2026-11-02T17:00:00Z");
+
+    let (_, out) = sluice(&f, &["status", BRANCH]);
+    assert!(
+        out.contains(&format!(
+            "  {git}\n    on build-1: 1 time, first 2026-11-02T16:01:20Z, \
+             last 2026-11-02T16:01:20Z, from 10e4791 to a commit this host does not hold\n"
+        )),
+        "{out}"
+    );
 }
 
 /// Five causes standing on the branch, refused last in the order of

@@ -27,7 +27,7 @@ deletes it while anything still needs it, SHALL be refused (1, 124).
 
 #### Scenario: A move of the copy to the remote's revision is refused
 - **WHEN** the host's `bolt/x` is at `10e4791`, origin's is at `8079db3`, and someone runs `git update-ref refs/heads/bolt/x 8079db3`
-- **THEN** git fails, the host's `bolt/x` is still `10e4791`, and the branch's log has one `protected` line from `10e4791` to `8079db3` naming the `git update-ref` command
+- **THEN** git fails, the host's `bolt/x` is still `10e4791`, and the branch's log has one `protected` line from `10e4791` to `8079db3`, by git
 
 #### Scenario: A branch with no remote is judged the same way
 - **WHEN** `bolt/x` has no `remote` and someone runs `git reset --hard` in a worktree on it, then `git reset --hard unit/a` there
@@ -47,7 +47,7 @@ with one warning saying why, rather than aborting git's write (124).
 
 #### Scenario: A write to a protected branch through `--git-dir` from outside is refused
 - **WHEN** from that same outside folder someone runs `git --git-dir=<path to x.git> update-ref refs/heads/bolt/x <another revision>`
-- **THEN** git fails, `x.git`'s `bolt/x` is where it was, and `bolt/x`'s log in `x.git` has one `protected` line naming the command
+- **THEN** git fails, `x.git`'s `bolt/x` is where it was, and `bolt/x`'s log in `x.git` has one `protected` line
 
 #### Scenario: Run from inside another repository, the named one is judged
 - **WHEN** a second repository `y`, whose policy protects `main`, holds the folder the command runs in, and from there someone runs `git --git-dir=<path to x.git> update-ref refs/heads/main <another revision>`, where `x.git`'s policy guards no `main`
@@ -57,14 +57,14 @@ with one warning saying why, rather than aborting git's write (124).
 - **WHEN** the policy at `bolt/x`'s revision and at `bolt/y`'s cannot be parsed, and someone runs `git update-ref --stdin` with one transaction moving both
 - **THEN** the update succeeds, git's error output holds exactly one warning from sluice saying its branch protection let the transaction through and why, and no log has a `protected` line
 
-### Requirement: A refusal is recorded with the command and both revisions
+### Requirement: A refusal is recorded with what wrote and both revisions
 
 A refused write whose cause does not stand SHALL be recorded in the
 branch's log as `protected`, with the branch's ref, the value it held on
-the host, the value the write would have set or none for a deletion, the
-command that tried it as git ran it, and the host. A refused write whose
-cause stands SHALL add no line and SHALL be counted with its cause in
-the branch's records, as refused writes are kept (1, 124, 148).
+the host, the value the write would have set or none for a deletion, what
+wrote and the rule that refused it, and the host, with no word of the one
+that asked. A refused write whose cause stands SHALL add no line and SHALL
+be counted with its cause in the branch's records (1, 124, 148).
 
 #### Scenario: The log line of a refused move
 
@@ -72,18 +72,19 @@ the branch's records, as refused writes are kept (1, 124, 148).
   unit/a` is refused
 - **THEN** the branch's log has a `protected` line with `ref`
   `refs/heads/bolt/x`, `from` `10e4791`, `to` `unit/a`'s revision, `by`
-  naming `git branch -f bolt/x unit/a`, and `host` the host's name
+  `git, under [branches."bolt/*"]`, and `host` the host's name
 
-#### Scenario: The same command refused again
+#### Scenario: git refused again
 
 - **WHEN** `git -C <repository> update-ref refs/heads/bolt/x <new>
-  <old>` is refused, and then again with two other full revisions
+  <old>` is refused, and then `git reset --hard` to another commit
 - **THEN** the branch's log has one `protected` line, for the first, and
   the branch's records have one cause for it, counted twice
 
 ### Requirement: A refusal tells whoever ran it in sluice's words
 Whoever ran a refused command SHALL be told, before git's own error,
-that the branch is protected by sluice, the command that tried, the
+that the branch is protected by sluice, the command that tried, which is
+said to that caller alone and kept in no record, the
 revision the branch holds on the host and the one the write would have
 set, and how to bring the worktree level again. On a branch whose
 policy names a remote, it SHALL also say that sluice levels the host's

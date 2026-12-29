@@ -1318,8 +1318,9 @@ fn refused_writes(repo: &Repo) -> Vec<serde_json::Value> {
 /// its refusal refuses; every way git moves a protected branch runs the
 /// `reference-transaction` hook, which refuses it before git's own error,
 /// naming the command as git ran it and both revisions, and the branch
-/// stays; each stands in the branch's status by the command git ran; and the
-/// system's own git runs the hook too.
+/// stays; they stand in the branch's status as one cause, git's, under the rule
+/// that refused them, with no word of a command; and the system's own git runs
+/// the hook too.
 #[test]
 fn the_branch_protection_against_real_git() {
     support::in_kit(|kit| {
@@ -1411,17 +1412,22 @@ fn the_branch_protection_against_real_git() {
                 assert!(out.status.success(), "{}", text(&out));
             }
         }
-        // Each command stands in the branch's status, as git ran it.
+        // The branch's status holds what the host process found, and no word
+        // of a command: one cause, git's.
         let refused = refused_writes(&repo);
-        assert_eq!(refused.len(), attempts.len(), "{refused:?}");
-        for cause in &refused {
-            assert_eq!(cause["ref"], "refs/heads/bolt/x", "{cause}");
-            assert_eq!(cause["from"], tip.as_str(), "{cause}");
-            assert!(
-                cause["command"].as_str().unwrap().contains("git"),
-                "{cause}"
-            );
-        }
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        let cause = &refused[0];
+        assert_eq!(cause["ref"], "refs/heads/bolt/x", "{cause}");
+        assert_eq!(cause["from"], tip.as_str(), "{cause}");
+        assert_eq!(cause["to"], head.as_str(), "{cause}");
+        assert_eq!(
+            cause["command"], "git, under [branches.\"bolt/*\"]",
+            "{cause}"
+        );
+        assert!(
+            cause["times"].as_u64().unwrap() >= attempts.len() as u64,
+            "{cause}"
+        );
 
         // The system's git, which ignores hooks named in config, runs the
         // file hook.

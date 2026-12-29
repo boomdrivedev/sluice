@@ -18,6 +18,7 @@ use sluice_core::{Sluice, SystemClock};
 use super::protocol::Output;
 use super::Hosting;
 use crate::exec::Host as _;
+use crate::protect::Asker;
 
 /// The folder git names: `folder`, where git ran the hook, joined with
 /// its `GIT_DIR` where it set one.
@@ -37,14 +38,19 @@ fn names_a_branch(lines: &str) -> bool {
         .any(|name| name.starts_with("refs/heads/"))
 }
 
-/// Whether `dir` is in the repository whose common git directory is
-/// `common`. A folder that holds no repository that can be read is not.
-fn is_of(dir: &Path, common: &Path) -> bool {
-    let real = |p: &Path| std::fs::canonicalize(p).ok();
-    crate::profiles::git_read::open(dir)
-        .ok()
-        .and_then(|repo| real(repo.common_dir()))
-        .is_some_and(|of| Some(of) == real(common))
+/// The hook's transaction, each word of it the asker's own.
+pub(crate) struct Asked {
+    pub folder: PathBuf,
+    pub git_dir: Option<PathBuf>,
+    pub by: String,
+    pub lines: String,
+}
+
+/// The common git directory of the repository that `dir` is in, by its real
+/// path; `None` where it holds no repository that can be read.
+fn common_of(dir: &Path) -> Option<PathBuf> {
+    let repo = crate::profiles::git_read::open(dir).ok()?;
+    std::fs::canonicalize(repo.common_dir()).ok()
 }
 
 /// What the hook is told at a sandboxed run's door of a transaction in any
@@ -71,75 +77,82 @@ fn elsewhere() -> Output {
 /// transaction of any other is refused, whatever it updates.
 pub(crate) async fn answer(
     hosting: &Arc<Hosting>,
-    folder: PathBuf,
-    git_dir: Option<PathBuf>,
-    by: String,
-    lines: String,
+    asked: Asked,
+    asker: Asker,
     only: Option<Arc<Path>>,
 ) -> Output {
     let held = hosting.clone();
-    answered(
-        &hosting.connected,
-        folder,
-        git_dir,
-        by,
-        lines,
-        only,
-        move |dir, by, lines| judge(&held, dir, by, lines),
-    )
-    .await
+    let (output, line) = answered(&hosting.connected, asked, only, move |dir, by, lines| {
+        judge(&held, dir, by, lines, asker)
+    })
+    .await;
+    super::log(&line);
+    output
 }
 
-/// [`answer`], each transaction that names a branch judged by `judge` as a
+/// [`answer`], and the host's log line of it: each transaction that names a
+/// branch judged by `judge` as a
 /// core call of `tasks`, with no wait for a round or a reading, after `only`
 /// let its repository pass. A panic of
 /// the judgment is said to the hook, which lets the transaction go, as a
 /// transaction it cannot read is
-/// (`the-protection-passes-what-it-cannot-read-said-once`).
+/// (`the-protection-passes-what-it-cannot-read-said-once`). The line names the
+/// repository as the host found it, and holds none of `asked`'s words.
 async fn answered(
     tasks: &weir_resident::tasks::Tasks,
-    folder: PathBuf,
-    git_dir: Option<PathBuf>,
-    by: String,
-    lines: String,
+    asked: Asked,
     only: Option<Arc<Path>>,
     judge: impl FnOnce(&Path, &str, &str) -> Output + Send + 'static,
-) -> Output {
-    let dir = named(&folder, git_dir.as_deref());
+) -> (Output, String) {
     let began = std::time::Instant::now();
-    let judges = names_a_branch(&lines);
-    let output = match judges || only.is_some() {
-        false => Output::default(),
-        true => {
-            let judging = dir.clone();
-            let said = by.clone();
-            tasks
-                .core_caught(move |_| match only {
-                    Some(common) if !is_of(&judging, &common) => elsewhere(),
-                    _ if !judges => Output::default(),
-                    _ => judge(&judging, &said, &lines),
-                })
-                .await
-                .unwrap_or_else(|panicked| Output {
+    let judges = names_a_branch(&asked.lines);
+    let (output, of) = match judges || only.is_some() {
+        false => (Output::default(), "one of no branch".to_string()),
+        true => tasks
+            .core_caught(move |_| {
+                let dir = named(&asked.folder, asked.git_dir.as_deref());
+                let common = common_of(&dir);
+                let real = |p: &Path| std::fs::canonicalize(p).ok();
+                match only {
+                    Some(own) if common.is_none() || common != real(&own) => (
+                        elsewhere(),
+                        format!("a sandboxed run's, outside {}", own.display()),
+                    ),
+                    _ => {
+                        let of = match &common {
+                            Some(common) => format!("{:?}", common.display().to_string()),
+                            None => "a folder that holds no repository".to_string(),
+                        };
+                        let output = match judges {
+                            true => judge(&dir, &asked.by, &asked.lines),
+                            false => Output::default(),
+                        };
+                        (output, of)
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|panicked| {
+                let output = Output {
                     stdout: String::new(),
                     stderr: vec![crate::protect::unread(&anyhow::anyhow!(
                         "the judgment ended: {panicked}"
                     ))],
                     code: 0,
                     pass: None,
-                })
-        }
+                };
+                (output, "one whose judgment ended".to_string())
+            }),
     };
-    super::log(&format!(
-        "sluice host: {}: reference transaction of `{by}`: {} in {} ms",
-        dir.display(),
+    let line = format!(
+        "sluice host: reference transaction, {of}: {} in {} ms",
         match output.code {
             0 => "let go",
             _ => "refused",
         },
         began.elapsed().as_millis()
-    ));
-    output
+    );
+    (output, line)
 }
 
 /// The core call: bind `dir` for guarding as the
@@ -147,7 +160,7 @@ async fn answered(
 /// and its exit. A repository it cannot bind is let go, said once, as a
 /// transaction it cannot read is
 /// (`the-protection-passes-what-it-cannot-read-said-once`).
-fn judge(hosting: &Hosting, dir: &Path, by: &str, lines: &str) -> Output {
+fn judge(hosting: &Hosting, dir: &Path, by: &str, lines: &str, asker: Asker) -> Output {
     let (code, stderr) = crate::telemetry::capturing(|| {
         let program = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sluice"));
         let bound = match crate::profiles::Bound::guarding(
@@ -167,7 +180,7 @@ fn judge(hosting: &Hosting, dir: &Path, by: &str, lines: &str) -> Output {
         let s = Sluice::new(bound.seams(), &SystemClock)
             .as_peer(bound.peer())
             .guarding();
-        crate::protect::judged(&s, &bound, lines, by)
+        crate::protect::judged(&s, &bound, lines, by, asker)
     });
     Output {
         stdout: String::new(),
@@ -180,6 +193,16 @@ fn judge(hosting: &Hosting, dir: &Path, by: &str, lines: &str) -> Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hook's transaction `lines` of `git commit`, run in `folder`.
+    fn asked(folder: impl Into<PathBuf>, git_dir: Option<&Path>, lines: &str) -> Asked {
+        Asked {
+            folder: folder.into(),
+            git_dir: git_dir.map(Path::to_path_buf),
+            by: "git commit".to_string(),
+            lines: lines.to_string(),
+        }
+    }
 
     /// The hook judges the repository git names: the folder git ran in, or
     /// `GIT_DIR` there.
@@ -217,12 +240,9 @@ mod tests {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
             let zero = "0".repeat(40);
             let lines = format!("{zero} {} refs/heads/unit/s\n", "1".repeat(40));
-            let ended = answered(
+            let (ended, _) = answered(
                 kit.tasks(),
-                PathBuf::from("/host/held"),
-                None,
-                "git commit".to_string(),
-                lines.clone(),
+                asked("/host/held", None, &lines),
                 None,
                 |_, _, _| panic!("a record the judgment cannot read"),
             )
@@ -234,12 +254,9 @@ mod tests {
                     "the judgment ended: the core call panicked: a record the judgment cannot read"
                 ))]
             );
-            let next = answered(
+            let (next, _) = answered(
                 kit.tasks(),
-                PathBuf::from("/host/held"),
-                None,
-                "git commit".to_string(),
-                lines,
+                asked("/host/held", None, &lines),
                 None,
                 |_, _, _| Output {
                     code: 1,
@@ -316,12 +333,9 @@ mod tests {
                 let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let saw = seen.clone();
                 let at = format!("{}, {git_dir:?}: {lines}", folder.display());
-                let output = answered(
+                let (output, line) = answered(
                     kit.tasks(),
-                    folder,
-                    git_dir,
-                    "git commit".to_string(),
-                    lines.clone(),
+                    asked(&folder, git_dir.as_deref(), lines),
                     only.clone(),
                     move |_, _, _| {
                         saw.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -336,6 +350,13 @@ mod tests {
                     "{at}"
                 );
                 assert_eq!(output.stderr.is_empty(), code == 0, "{at}");
+                // The host's log names the repository that it found, and never
+                // the command or, at a door, another repository's path.
+                assert!(!line.contains("git commit"), "{line}");
+                if only.is_some() {
+                    assert!(line.contains("own.git"), "{line}");
+                    assert!(!line.contains("other.git"), "{line}");
+                }
             }
             let said = elsewhere().stderr.join("\n");
             assert!(said.contains("its own checkout alone"), "{said}");
@@ -410,12 +431,10 @@ mod tests {
         let zero = "0".repeat(40);
         let judged = Arc::new(std::sync::Mutex::new(None));
         let seen = judged.clone();
-        let output = answered(
+        let lines = format!("{zero} {} refs/heads/unit/s\n", "1".repeat(40));
+        let (output, _) = answered(
             &weir_resident::tasks::Tasks::new(),
-            PathBuf::from("/host/held"),
-            Some(PathBuf::from(".git")),
-            "git commit".to_string(),
-            format!("{zero} {} refs/heads/unit/s\n", "1".repeat(40)),
+            asked("/host/held", Some(Path::new(".git")), &lines),
             None,
             move |dir, by, lines| {
                 *seen.lock().unwrap() =

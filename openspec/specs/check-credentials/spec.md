@@ -89,9 +89,8 @@ second socket, in a folder apart, which SHALL refuse every other request
 and SHALL answer one request a connection.
 The hook SHALL ask there outside a run and in an open one, so an open run's
 write is judged as a person's is, in any repository. In a sandboxed run it
-SHALL ask at the run's own door. Where it reaches no host process, as an older
-sluice's hook in a run does, the write SHALL be refused with the reason,
-never let through.
+SHALL ask at the run's own door. Where it reaches no host process, the
+write SHALL be refused with the reason, never let through.
 
 #### Scenario: A write from inside a run
 
@@ -126,21 +125,12 @@ never let through.
 
 ### Requirement: A sandboxed run has a door bound to its repository
 
-The host process SHALL open one socket for each sandboxed run, its door,
-before the run starts, and SHALL close it with the run. It SHALL open it
-again while the run's release command runs. The door SHALL take what the
-hook's common socket takes, of the repository of the run's checkout alone,
-which the host process reads from the run's folder and from nothing that is
-asked. A transaction of any other repository SHALL be refused there, with
-nothing recorded. The run SHALL reach its own door and neither the common
-socket nor another run's door, and SHALL be told of it in
-`SLUICE_RUN_DOOR`. An open run SHALL have none, since it is confined in
-nothing else. A sandboxed run that no host process starts, as a pool's job
-starts one, SHALL have none, and reaches no socket of the hook's.
-
-The door SHALL lie beside the common socket, in a folder that no sandboxed
-run writes, named by a digest of the run's folder: that folder's own path
-can be longer than the 104 bytes that macOS gives a socket's.
+The host process SHALL open one socket for each sandboxed run, its door.
+The door SHALL take what the hook's common socket takes, of the repository
+of the run's checkout alone, which the host process reads from the run's
+folder and from nothing that is asked. A transaction of any other
+repository SHALL be refused there, with nothing recorded. The run SHALL
+reach its own door and neither the common socket nor another run's door.
 
 #### Scenario: Another repository
 
@@ -158,6 +148,14 @@ can be longer than the 104 bytes that macOS gives a socket's.
   (`each_run_has_a_door_bound_to_its_repository_and_closed_with_it` in
   `crates/sluice/src/host_process/doors.rs`)
 
+### Requirement: A door is open while its run is
+
+The host process SHALL open a run's door before the run starts, SHALL
+close it with the run, and SHALL open it again while the run's release
+command runs. An open run SHALL have none, since it is confined in nothing
+else. A sandboxed run that no host process starts, as a pool's job starts
+one, SHALL have none, and reaches no socket of the hook's.
+
 #### Scenario: A run that goes on past its host process's image
 
 - **WHEN** the host process starts afresh in place while a sandboxed run
@@ -168,6 +166,13 @@ can be longer than the 104 bytes that macOS gives a socket's.
   that the run makes meanwhile asks again until the door answers, for ten
   seconds (`a_sandboxed_runs_hook_asks_at_its_door_alone` in
   `crates/sluice/src/host_process/client.rs`)
+
+### Requirement: A door lies where no run writes
+
+A door SHALL lie beside the hook's common socket, in a folder that no
+sandboxed run writes, named by a digest of the run's folder: that folder's
+own path can be longer than the 104 bytes that macOS gives a socket's. The
+run SHALL be told of it in `SLUICE_RUN_DOOR`.
 
 #### Scenario: A path that is too long
 
@@ -183,8 +188,7 @@ A sandboxed run SHALL be refused every unix socket, whatever its `network`
 says, but these: those in a folder it may write, unless `network` is
 `false`; the container engine's, where the policy says `docker = true`;
 those that the host's settings give as a cache's `socket`; and its own
-door for the git hook, since it is sluice's own question about a git write and no network
-of the check's. Where `network` is unset or `true` it SHALL also reach the
+door for the git hook, which is no network of the check's. Where `network` is unset or `true` it SHALL also reach the
 name resolver's, the system log's and the Nix daemon's.
 
 #### Scenario: Each network
