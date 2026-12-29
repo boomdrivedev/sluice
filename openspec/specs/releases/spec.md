@@ -146,12 +146,6 @@ deneb's signer does not claim, and SHALL trust `forge`
 `main` SHALL run `#check-static` and `#check-fast` on `macos-arm64`, and
 require no dist task whose archive the release does not publish.
 
-These tasks are off since 28 December 2026: GitHub's jobs can't fetch
-moon's plugins at their old address. Until a Sluice that gives the new
-address runs in those jobs, no gate requires them, `root:release` asks
-no gate for them, and their systems, pool and signer stay declared. They
-come back all together.
-
 #### Scenario: The policy
 
 - **WHEN** the tasks are on, and `root:release` reads
@@ -201,6 +195,21 @@ come back all together.
 - **WHEN** `main` requires `cli:dist-x86_64-darwin`
 - **THEN** `root:release` fails, naming it as a task whose archive the
   release does not publish
+
+### Requirement: The archives' tasks are off until GitHub's jobs can start
+
+The `cli:dist-<system>` tasks and `site:archive` are off since 28
+December 2026: GitHub's jobs can't fetch moon's plugins at their old
+address. Until a Sluice that gives the new address runs in those jobs,
+no gate SHALL require them, `root:release` SHALL ask no gate for them,
+and their systems, pool and signer SHALL stay declared. They come back
+all together.
+
+#### Scenario: The gates while the tasks are off
+
+- **WHEN** the tasks are off, and `root:release` reads
+  `.config/sluice.toml`
+- **THEN** it passes, though `main` and `bolt/*` require none of them
 
 ### Requirement: The pool's checks job pushes each archive's cache entry
 
