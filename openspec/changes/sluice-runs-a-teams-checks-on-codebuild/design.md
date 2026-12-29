@@ -410,7 +410,8 @@ In `reference/configuration.md`, under `[pools."<name>"]`:
 > | `kms` | The ARN of the pool's key for checks. An alias is refused, since it can be pointed at another key. |
 > | `public` | The key's public half, in base64. sluice checks each signature against it, and asks AWS nothing. |
 >
-> Take both from the outputs of the pool's template.
+> The outputs of the pool's template give the ARN, and the command that prints
+> the public half.
 
 In `reference/configuration.md`, among the host's tables:
 
