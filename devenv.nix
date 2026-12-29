@@ -313,12 +313,12 @@ in
   # the tests read.
   env.SLUICE_PUBLISHED_SCHEMAS = "${inputs.schemas}";
 
-  env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers-chromium}";
-
-  # ghcr.io/moonrepo serves moon's and proto's plugins no more; their maker is
-  # now titon.
+  # moon's maker has a new name, and its plugins come from there: moon's own and
+  # proto's.
   env.MOON_BUILTIN_REGISTRY_NAMESPACE = "titon";
   env.PROTO_BUILTIN_REGISTRY_NAMESPACE = "titon";
+
+  env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers-chromium}";
 
   # Naming a server replaces devenv's default list, so devenv's own is named.
   claude.code = {

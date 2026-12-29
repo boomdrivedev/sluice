@@ -25,6 +25,8 @@
 #   deneb's signer does not claim, and trusts forge, so a bolt's merge
 #   builds the same files as a merge into main
 #   (`a-bolts-merge-builds-the-same-files-as-a-merge-into-main@5ae057099787`);
+#   that each gate requires the archives' tasks is off since 28 December
+#   2026, as the tasks are;
 #   main's requires no dist task of cli whose archive the release does not
 #   publish;
 # - the pool's checks job pushes each build's cache entry as the
@@ -225,8 +227,10 @@ done >"$scratch/trust"
 said "$scratch/trust"
 printf '%s\n' "$archives" | while read -r component output task system; do
   printf '%s\n' "$branches" | while read -r branch; do
-    [ "$(of "$sluice" '.branches[$v].require // [] | index($w) != null' "$branch" "$task")" = true ] ||
-      echo "release: $branch: requires no $task, so a merge into $branch builds no $output"
+    # Off since 28 December 2026, as the tasks are in .config/sluice.toml, and
+    # back with them.
+    # [ "$(of "$sluice" '.branches[$v].require // [] | index($w) != null' "$branch" "$task")" = true ] ||
+    #   echo "release: $branch: requires no $task, so a merge into $branch builds no $output"
     on=$(of "$sluice" '.branches[$v].systems_for[$w] // [] | join(" ")' "$branch" "$task")
     [ "$on" = "$system" ] ||
       echo "release: $branch: runs $task on ${on:-no system of its own}, where it runs on $system"

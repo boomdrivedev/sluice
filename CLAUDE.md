@@ -75,7 +75,10 @@ is `#check-static`, each project's format, lint and typecheck,
 `root:licenses`, cargo-deny's read of each dependency's license against
 `deny.toml`, and `root:commits`, the commits' messages; and
 `#check-fast`, each crate's tests over the fakes and the tree's fast
-checks (`.config/sluice.toml`). No workflow runs them. The slow
+checks (`.config/sluice.toml`). No workflow runs them. The tasks that
+run on GitHub alone, the `cli:dist-*` archives and `site:archive`, are
+off in every gate since 28 December 2026, until a Sluice that gives the
+new address of moon's plugins runs in GitHub's jobs. The slow
 tiers, `#check-tools` and `#check-e2e`, are in no gate and run nowhere
 but by hand, outside `sluice exec`, since a run of sluice's reaches no
 container engine. While iterating, with `<base>` that branch, run a
