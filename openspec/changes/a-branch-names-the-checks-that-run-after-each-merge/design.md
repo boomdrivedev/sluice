@@ -41,8 +41,9 @@ Rules this work keeps, beside the two source claims:
 
 **Non-Goals:**
 
-- The overview and the plugins show nothing of the list. The claim names
-  `sluice status`.
+- The board's band, its status line and herdr's tab bar stay as they are: they
+  count what the queue waits for. A failure after a merge is a row in the pane and
+  the popup.
 - `sluice check --again` stays a person's act. The list never uses it, and its
   results move nothing of the list.
 
@@ -217,7 +218,58 @@ As JSON, `after_merge` is `null`, or:
 `checks`, and `failed` adds `revision`. `revision` and `next` are `null` where
 there is none.
 
-### D7. The draft documentation
+### D7. The overview, the pane and the popup
+
+`BranchView` gains `after_merge`, the same document as the status's, left out
+where the branch's policy has no list, so an older plugin reads the overview as
+before. The board's pane and the herdr popup draw its `failed` alone, under the
+branch's heading and after RELEASE FAILED, in the same words:
+
+```console
+main at 91ac3f0 · 0 submissions · 0 combinations under test (up to 2 at once)
+  FAILED AFTER A MERGE
+    ✗ #e2e at 4f1c9ae · app:e2e failed
+        sluice status main has its log
+```
+
+`#e2e` is the check, `4f1c9ae` the commit, and what follows its `why`. A branch
+with such a failure is drawn with nothing queued, as one with a held place is. No
+row runs anything.
+
+The overview is read about once a second, so its part of the list costs nothing
+where nothing changed: a branch with no list reads nothing more, and what a commit
+holds, which never changes, is kept in memory by its pair of commits, so a tick
+starts no git for it (`an-idle-tick-starts-no-process`).
+
+Not taken: each step of the list in the pane. The status gives it, and the pane is
+for what somebody acts on.
+
+### D8. What is stored
+
+- **The store's events: unchanged.** D2 gives `source_branch` a value in an event
+  whose published form has it. A reader of the store that took it to be always
+  `null` meets a branch's name there for the first time.
+- **The document of a branch's state grows.** It is the body of a row of
+  `queue_documents`, in the host's own database, made from the events alone, and
+  the state page describes it. It gains `merged`, `after_merge_asks` (the list's
+  last 200 asks, each `revision` and `checks`), and in each of
+  `asked[].checks[]`, `listed` and `others`. Each is left out where it is empty or
+  false.
+- A document that an earlier sluice wrote reads with none of them: nothing merged
+  yet, and each check asked for by somebody other than the list. The landing that
+  adds `after_merge` is the first that needs them, and it writes them. So no table
+  is made again and nothing is migrated.
+- An older sluice that reads a document with them passes them over. If it writes
+  the document, they are lost, and the next landing under a newer one writes them
+  again.
+- The table, its columns, the results, the signed lines and the policy's other
+  keys keep their forms. The printed documents of `sluice status`, `sluice
+  overview` and `sluice check` each only gain what D5, D6 and D7 name.
+
+Not taken: a table of the list's asks. It would change the schema of every host's
+database for at most 200 short lines of one document.
+
+### D9. The draft documentation
 
 The configuration reference gains this section after `### require`, as written
 here. It is the setting's draft documentation, which the person reads before the
@@ -257,8 +309,16 @@ change is built (`a-settings-names-are-settled-on-its-draft-documentation@0a38fb
 > A name that no task has stops no merge and no other check. The status shows it
 > as not asked.
 >
-> Every host of the branch needs a sluice that knows the key. An older one refuses
-> the whole policy.
+> A sluice older than the release that reads `after_merge` refuses the whole
+> policy. Take it in this order:
+>
+> 1. Install the new sluice on every computer that submits to the branch, merges
+>    into it or runs its checks, and in your pool's jobs where they install a
+>    version of their own.
+> 2. Start `sluice host` again on each, and check `sluice --version` there.
+> 3. Land the change that adds `after_merge`.
+>
+> To go back to an older sluice, land the removal of the key first.
 
 ## Risks / Trade-offs
 
@@ -278,6 +338,14 @@ change is built (`a-settings-names-are-settled-on-its-draft-documentation@0a38fb
 
 ## Migration Plan
 
-Each host of a branch takes the new sluice, then a landing adds `after_merge`. To
-go back, a landing removes the key first. The events that the list wrote read in
+1. Every computer that reads the branch's policy takes the new sluice: each that
+   submits, leads, merges or runs checks, and a pool's jobs where they install
+   their own version.
+2. `sluice host` starts again on each.
+3. A landing adds `after_merge`.
+
+A computer left behind refuses the policy, so it submits and merges nothing on
+that branch until it takes the new version. No repository of the family adds the
+key in this change. To go back, a landing removes the key first, and the older
+sluice comes after it. The events that the list wrote read in
 an older sluice as asks of `sluice check`.

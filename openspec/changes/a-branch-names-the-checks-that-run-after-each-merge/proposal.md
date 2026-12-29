@@ -26,6 +26,8 @@ each merge, so a team that leaves its forge's workflows loses the job that ran o
 - **`sluice status <branch>` shows the list**: where it stands at its newest
   commit, and each check that failed after a merge until it passes at a newer
   commit or the list no longer names it.
+- **`sluice overview`, the board's `/sluice` pane and the herdr popup** show each
+  of those failures under its branch, in the same words.
 - **A name that no task has** stops no other check of the list, and the status
   names it.
 
@@ -46,7 +48,8 @@ Out of scope:
 - The capture of a failure in the drive's inbox. It binds boomdrive-cloud, whose
   own change reads the results from sluice's store
   (`a-check-that-fails-after-a-merge-reaches-the-drives-inbox@cbbaecea1138`).
-- An `after_merge` in this repository's own policy. Its slow tiers need a
+- An `after_merge` in this repository's own policy, or in any other of the
+  family's. This repository's slow tiers need a
   container engine, which no run of sluice's reaches here, so the list waits on
   the change that gives those tiers a machine.
 - A schedule for checks too dear for each merge: whoever keeps the schedule runs
@@ -64,16 +67,27 @@ Out of scope:
 
 - `asked-checks`: a landing asks for the branch's own list; a check that only the
   list asked for moves on while it waits; a status can read `passed_over`.
+- `overview`: a branch gives its checks after a merge.
+- `plugin-board`: the pane shows a branch's failures after a merge.
+- `herdr-status`: the popup and the dashboard show them too.
 
 ## Impact
 
 - `crates/sluice-core`: the policy's reader, the asks of the branch's state
   machine and their events, the last step of a round, the answer of a check and
   the status of a branch.
-- `crates/sluice`: what `sluice status` and `sluice check --status` print.
-- The store: no new event and no new field. The list's ask is a
-  `v8.CheckRequested` that gives `source_branch`, a field the published schema
-  has for a request that a newer one replaces.
-- A policy that writes `after_merge` is refused by an older sluice, as any key it
-  does not know, so each host of a branch takes the new version first.
+- `crates/sluice`: what `sluice status`, `sluice overview` and `sluice check
+  --status` print.
+- `plugins/sluice-board` and `plugins/herdr`: the failures under a branch.
+- **The published events do not change**: no new event, version, field or value's
+  form. The list's ask is a `v8.CheckRequested` that gives `source_branch`, a
+  field the schema has for a request that a newer one replaces, and that sluice
+  has written as `null` until now.
+- **One stored form of a host's own grows**: the document of a branch's state,
+  which sluice makes from the events and keeps in its own database, gains optional
+  fields. Design D8 names each. No table and no column changes.
+- **The order to take it in.** An older sluice refuses a policy that has
+  `after_merge`, as any key it does not know. So every computer that reads the
+  branch's policy takes the new version first, and only then does a landing add
+  the key. The configuration page and the setup skill give this order.
 - The site's configuration, commands and state pages, and both skills.
