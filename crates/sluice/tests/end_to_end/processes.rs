@@ -811,7 +811,10 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
             if mac {
                 for (n, (reach, named, way, never)) in [
                     (
-                        "cat \"$HOME/.ssh/made\"",
+                        // macOS's own: the system names a program by the
+                        // file it is, and a `cat` found on the PATH can be
+                        // one file of many names.
+                        "/bin/cat \"$HOME/.ssh/made\"",
                         "reached for a credential of this computer, which no check is \
                          given: the keys of ssh (by cat)",
                         "[[credentials.give]]",
