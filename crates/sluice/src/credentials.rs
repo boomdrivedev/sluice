@@ -507,15 +507,6 @@ impl Kept {
         self.hook.as_deref()
     }
 
-    /// Whether `target`, of a refusal, is that socket.
-    pub fn is_hook(&self, target: &str) -> bool {
-        self.hook.as_ref().is_some_and(|hook| {
-            crate::profiles::checks::given_and_resolved(hook)
-                .iter()
-                .any(|at| at == Path::new(target))
-        })
-    }
-
     /// `env`, a run's, with the variable of each file that it is given, with
     /// where a moved state folder is ([`STATE_VAR`]), and with none by which
     /// it would find an agent.

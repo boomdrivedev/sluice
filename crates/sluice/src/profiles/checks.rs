@@ -774,10 +774,10 @@ impl Reach {
 /// `reach.network` says: `Denied`, none, local sockets included;
 /// `Localhost`, listening and connecting on localhost only, by address or
 /// by name, and no other connection (name lookups included); any other,
-/// every address, and of the unix sockets [`SYSTEM_SOCKETS`], the socket of
-/// sluice's git hook and the run's own alone; and, whatever
-/// the network, each of its sockets and the container engine's TCP
-/// addresses, by host and port.
+/// every address, and of the unix sockets [`SYSTEM_SOCKETS`] and the run's
+/// own alone; and, whatever the network, the socket of sluice's git hook,
+/// each of its sockets and the container engine's TCP addresses, by host and
+/// port.
 ///
 /// Each refusal rule carries the run's mark, `(with message "<mark>")`, so
 /// the kernel's report of what it refused names the run; after the allowed
@@ -845,12 +845,7 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
         // may reach any address reaches none but these, and its own below.
         Some(Network::Allowed) | None => {
             p.push_str(&deny("network-outbound (remote unix-socket)"));
-            let hook = reach.credentials.hook().map(given_and_resolved);
-            for socket in SYSTEM_SOCKETS
-                .iter()
-                .map(|s| s.to_string())
-                .chain(hook.iter().flatten().map(|s| path(&Role::Hook, s)))
-            {
+            for socket in SYSTEM_SOCKETS {
                 p.push_str(&format!(
                     "(allow network-outbound (remote unix-socket (path-literal \"{socket}\")))\n"
                 ));
@@ -873,6 +868,19 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
                  (allow network-outbound (remote unix-socket {o}))\n"
             ));
         }
+    }
+    // The socket of sluice's git hook, whatever the network: it is sluice's
+    // own question about a git write, and it takes nothing else.
+    for s in reach
+        .credentials
+        .hook()
+        .iter()
+        .flat_map(|s| given_and_resolved(s))
+    {
+        p.push_str(&format!(
+            "(allow network-outbound (remote unix-socket (path-literal \"{}\")))\n",
+            path(&Role::Hook, &s)
+        ));
     }
     // The container engine's socket, whatever the network; and each cache's.
     for (role, s) in &reach.sockets {
@@ -5134,11 +5142,11 @@ mod tests {
 
     /// A run that may reach the network is refused every unix socket but the
     /// system's three, the git hook's, its own and the ones that the
-    /// computer's settings give; one held from the network is refused all
-    /// but the last two, or but the last, by the refusal of its whole
-    /// network. The engine's is opened only where the policy asks for it. The
-    /// refusal comes before each rule that opens one, since the last that
-    /// matches decides.
+    /// computer's settings give; one held from the network is refused the
+    /// system's too, and with none at all its own, by the refusal of its whole
+    /// network. The hook's is opened under each, and the engine's only where
+    /// the policy asks for it. The refusal comes before each rule that opens
+    /// one, since the last that matches decides.
     #[test]
     fn a_sandboxed_run_is_refused_every_other_socket() {
         crate::in_kit(|kit, _| {
@@ -5191,13 +5199,14 @@ mod tests {
                         .position(|l| l == refuses)
                         .unwrap_or_else(|| panic!("{network:?}: {text}"));
                     let after = |socket: &Path| opens(&text, socket).map(|at| at > refused);
-                    for socket in SYSTEM_SOCKETS.iter().map(Path::new).chain([hook.as_path()]) {
+                    for socket in SYSTEM_SOCKETS.iter().map(Path::new) {
                         assert_eq!(
                             after(socket),
                             reaches.then_some(true),
                             "{network:?}: {text}"
                         );
                     }
+                    assert_eq!(after(&hook), Some(true), "{network:?}: {text}");
                     assert_eq!(after(&cache), Some(true), "{network:?}: {text}");
                     assert_eq!(
                         after(&engine),

@@ -749,12 +749,12 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
 /// socket on which sluice's host process takes commands, by a program of its
 /// own or by sluice's, which says so at once. git's hook asks on the socket
 /// of its own, so a write the check makes is judged there: one to a branch of
-/// its own passes and one to a protected branch is refused. A folder of
-/// `[credentials] deny` keeps its socket from both. In the sandbox a server's
+/// its own passes and one to a protected branch is refused, whatever the
+/// policy's `network` says. A folder of `[credentials] deny` keeps its socket
+/// from both. In the sandbox a server's
 /// socket is refused, but for the one that the computer's settings give and
-/// the check's own, whatever address the policy lets it reach; under
-/// `"localhost"` and no network the hook's is refused too, and the write with
-/// it. Each refusal names the socket, and the way to it where there is one.
+/// the check's own, whatever address the policy lets it reach. Each refusal
+/// names the socket, and the way to it where there is one.
 /// Every server is the test's own
 /// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
 #[cfg(feature = "tools")]
@@ -900,31 +900,43 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
             return;
         }
         passes("own", "sandbox", None, own);
-        for (n, network) in [Network::Allowed, Network::Localhost, Network::Denied]
-            .into_iter()
-            .enumerate()
+        for (n, network) in [
+            None,
+            Some(Network::Allowed),
+            Some(Network::Localhost),
+            Some(Network::Denied),
+        ]
+        .into_iter()
+        .enumerate()
         {
-            let hooks = match network {
-                Network::Allowed => reaches(&hook),
-                _ => kept(&hook),
-            };
+            // A commit in the run's checkout, on a branch of its own.
+            let branch = format!("committed/{n}");
+            let commits = format!(
+                "{told}git checkout -q -B '{branch}' unit/a && \
+                 git -c user.name=check -c user.email=check@example.invalid \
+                 commit -q --allow-empty -m 'a check commits'"
+            );
             for (m, cmd) in [
                 kept(&commands),
                 kept(&denied_at),
                 kept(&other_at),
                 reaches(&given_at),
-                hooks,
+                reaches(&hook),
+                commits,
+                refused.clone(),
             ]
             .iter()
             .enumerate()
             {
-                passes(&format!("n{n}{m}"), "sandbox", Some(network), cmd);
+                passes(&format!("n{n}{m}"), "sandbox", network, cmd);
             }
+            assert_eq!(repo.rev(&format!("{branch}^")), head, "{network:?}");
+            assert_eq!(
+                repo.rev("bolt/x"),
+                tip,
+                "{network:?}: a protected branch moved"
+            );
         }
-        let (_, outcome) = ran("w", "sandbox", Some(Network::Localhost), &writes("made/no"));
-        assert_eq!(outcome, Outcome::Fail);
-        let made = repo.git_raw(&["rev-parse", "--verify", "-q", "made/no"]);
-        assert!(!made.status.success(), "a write that no one judged");
 
         for (n, (kind, at, named, way)) in [
             (

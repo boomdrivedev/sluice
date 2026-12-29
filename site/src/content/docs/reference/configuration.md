@@ -321,6 +321,7 @@ connects asks, as the person who runs it. What a test reaches of these:
 | an agent's that holds keys | no | no | no |
 | one the test makes in a folder it may write | yes | yes | with `"localhost"` |
 | a [`[[caches]]`](#caches) `socket` of the host's | yes | yes | yes |
+| the one sluice's [branch protection](/guides/walkthrough/#4-branch-protection) asks on | yes | yes | yes |
 | the container engine's | yes | with `docker = true` | with `docker = true` |
 | the name resolver's, the system log's and the Nix daemon's | yes | yes | no |
 | any other | yes | no | no |
@@ -330,12 +331,9 @@ So a command that asks sluice's host process, such as `sluice submit`,
 outside. `sluice release` there finds nothing to release. git still works:
 sluice's [branch protection](/guides/walkthrough/#4-branch-protection)
 judges each write on a socket of its own, which takes a git transaction and
-nothing else. A test under the open executor or with `network` unset or
-`true` reaches it, so its git writes are judged as yours are. With
-`"localhost"` or `false` a sandboxed test's write to a branch of a
-repository under that protection is refused, and the refusal says so. A
-repository that the test makes for itself has no such protection, so its
-git works under each setting.
+nothing else. Every test reaches it, whatever `network` says, so its git
+writes are judged as yours are: a commit on a branch of its own passes, and
+a write to a protected branch is refused.
 
 On macOS, sluice says beside a test's fail which socket it was refused, and
 the way to it: `sluice's sandbox refused the run network-outbound

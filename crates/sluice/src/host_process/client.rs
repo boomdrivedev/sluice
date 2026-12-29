@@ -371,17 +371,13 @@ impl Client {
         let stream = match UnixStream::connect(socket) {
             Ok(s) => s,
             Err(e) if kept_from(socket, &e) => {
-                let at = socket.display();
-                return Err(e).with_context(|| match socket == self.paths.hook {
-                    true => format!(
-                        "this run may not ask sluice's branch protection at {at}: a sandboxed \
-                         run asks it only where `network` in [executor] is unset or true"
-                    ),
-                    false => format!(
-                        "this command may not connect to {at}: no run of sluice's reaches \
-                         sluice's host process, so run the command outside the run"
-                    ),
-                });
+                return Err(e).with_context(|| {
+                    format!(
+                        "this command may not connect to {}: no run of sluice's reaches \
+                         sluice's host process, so run the command outside the run",
+                        socket.display()
+                    )
+                })
             }
             Err(e)
                 if matches!(
@@ -1957,13 +1953,6 @@ mod tests {
                 assert!(said.contains("run the command outside the run"), "{said}");
             }
             assert!(!c.paths.log().exists(), "it started a host process");
-            // The hook's own socket, kept from a run with no network, is
-            // named with what opens it.
-            std::fs::create_dir_all(c.paths.hook.parent().unwrap()).unwrap();
-            std::fs::write(&c.paths.hook, "").unwrap();
-            let said = format!("{:#}", c.judged(&hook).map(drop).unwrap_err());
-            assert!(said.contains(&c.paths.hook.display().to_string()), "{said}");
-            assert!(said.contains("`network` in [executor]"), "{said}");
             let refused = std::io::Error::from_raw_os_error(nix::errno::Errno::EPERM as i32);
             assert!(kept_from(&c.paths.socket, &refused));
             let none = std::io::Error::from_raw_os_error(nix::errno::Errno::ENOENT as i32);

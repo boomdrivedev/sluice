@@ -94,9 +94,11 @@ never let through.
 
 #### Scenario: A write from inside a run
 
-- **WHEN** a check in the sandbox with `network` unset, and one under the
-  open executor, moves a branch of its own and a protected one
-- **THEN** its own branch moves and the protected one does not
+- **WHEN** a check in the sandbox, under each value of `network`, and one
+  under the open executor, writes to a branch of its own and to a protected
+  one
+- **THEN** its own branch moves, and the protected one is refused in the
+  hook's words
   (`a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks`)
 
 #### Scenario: Another request on the hook's socket
@@ -124,9 +126,10 @@ never let through.
 A sandboxed run SHALL be refused every unix socket, whatever its `network`
 says, but these: those in a folder it may write, unless `network` is
 `false`; the container engine's, where the policy says `docker = true`;
-and those that the host's settings give as a cache's `socket`. Where
-`network` is unset or `true` it SHALL also reach the name resolver's, the
-system log's, the Nix daemon's and the git hook's.
+those that the host's settings give as a cache's `socket`; and the git
+hook's, since it is sluice's own question about a git write and no network
+of the check's. Where `network` is unset or `true` it SHALL also reach the
+name resolver's, the system log's and the Nix daemon's.
 
 #### Scenario: Each network
 
@@ -358,8 +361,7 @@ Of a server's socket the words SHALL name the socket, or the place of
 `deny` that holds it, and the way to it: a cache's `socket` in the
 computer's settings, or, for the container engine, `docker = true` on the
 branch, saying that a submission which adds that line is tested without it;
-for the git hook's, a repository of the check's own; for one
-in `deny`, taking it out there; for sluice's host process none, but to run
+for one in `deny`, taking it out there; for sluice's host process none, but to run
 the command outside the run.
 
 #### Scenario: A server's socket is named with the way to it
