@@ -336,12 +336,12 @@ branch of its own passes, and a write to a protected branch is refused.
 
 In the sandbox each run has such a socket to itself, whatever `network`
 says. It is there while the run and its release command run, and it judges
-writes of the run's own repository alone. A repository that a test makes
-under `SLUICE_TMP`, which is `TMPDIR` in the sandbox, is the test's: its
-writes pass, even where a `core.hooksPath` in your git configuration has
-sluice's hook run there. Where the hook runs in a repository anywhere else,
-one in the checkout among them, its writes are refused, so have the test
-make it under `SLUICE_TMP` or run git with `-c core.hooksPath=/dev/null`.
+writes of the run's own repository alone. A write in any other repository
+that the sandbox lets the run write passes, such as one that a test makes in
+the checkout or under `SLUICE_TMP`, or one in a build tool's cache, even
+where a `core.hooksPath` in your git configuration has sluice's hook run
+there. A repository outside the folders that the run may write is kept by the
+sandbox itself: git can't lock its branches.
 
 On macOS, sluice says beside a test's fail which socket it was refused, and
 the way to it: `sluice's sandbox refused the run network-outbound

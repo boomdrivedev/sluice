@@ -26,21 +26,12 @@ use tokio_util::sync::CancellationToken;
 use crate::profiles::places::{make_own, repository_key};
 use crate::Locked as _;
 
-/// What a run's door is bound to, each by its real path as the door opened:
-/// a run of a plain clone may write the clone's git directory, and what it
-/// puts there later moves no door.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Own {
-    /// The common git directory of the repository of the run's checkout.
-    pub repository: PathBuf,
-    /// The run's own temporary folder, `SLUICE_TMP`, whose repositories its
-    /// tests make.
-    pub scratch: Option<PathBuf>,
-}
-
-/// What answers a connection that came by a door: the connection, and what
-/// the door is bound to.
-type Serve = Box<dyn Fn(UnixStream, Arc<Own>) + Send + Sync>;
+/// What answers a connection that came by a door: the connection, and the
+/// repository that the door is bound to, the common git directory of the
+/// run's checkout by its real path as the door opened: a run of a plain clone
+/// may write the clone's git directory, and what it puts there later moves no
+/// door.
+type Serve = Box<dyn Fn(UnixStream, Arc<Path>) + Send + Sync>;
 
 /// The doors that are open, each by its path, with the number of the
 /// opening that holds the path now.
@@ -126,7 +117,7 @@ impl Doors {
 
     /// Answer each connection with `serve`. One that comes before is closed,
     /// and its hook asks again.
-    pub fn served_by(&self, serve: impl Fn(UnixStream, Arc<Own>) + Send + Sync + 'static) {
+    pub fn served_by(&self, serve: impl Fn(UnixStream, Arc<Path>) + Send + Sync + 'static) {
         let _ = self.serve.set(Box::new(serve));
     }
 
@@ -153,14 +144,9 @@ impl Doors {
         );
         let repository = super::repository_of_run(dir)
             .with_context(|| format!("{} is no run's folder", dir.display()))?;
-        let own = Arc::new(Own {
-            repository: std::fs::canonicalize(&repository)
-                .with_context(|| format!("reading {}", repository.display()))?,
-            scratch: request
-                .env
-                .get("SLUICE_TMP")
-                .and_then(|scratch| std::fs::canonicalize(scratch).ok()),
-        });
+        let own: Arc<Path> = std::fs::canonicalize(&repository)
+            .with_context(|| format!("reading {}", repository.display()))?
+            .into();
         if let Some(folder) = at.parent() {
             make_own(folder)?;
         }
@@ -267,10 +253,8 @@ mod tests {
     fn run(state: &Path, repository: &str, n: &str, doors: Option<&Doors>) -> PathBuf {
         let dir = state.join(repository).join("sluice/.runs/session").join(n);
         std::fs::create_dir_all(&dir).unwrap();
-        let scratch = scratch(state);
-        std::fs::create_dir_all(&scratch).unwrap();
         let mut request = serde_json::json!({
-            "argv": [], "cwd": "/", "env": {"SLUICE_TMP": scratch}, "limit": null
+            "argv": [], "cwd": "/", "env": {}, "limit": null
         });
         if let Some(doors) = doors {
             request["door"] = doors.at(&dir).to_string_lossy().into();
@@ -279,28 +263,21 @@ mod tests {
         dir
     }
 
-    /// The temporary folder of each run of [`run`].
-    fn scratch(state: &Path) -> PathBuf {
-        state.join("scratch")
-    }
-
     /// What the door of a run of `<state>/<repository>` is bound to.
-    fn bound_to(state: &Path, repository: &str) -> Own {
-        let real = |at: PathBuf| std::fs::canonicalize(at).unwrap();
-        Own {
-            repository: real(state.join(repository)),
-            scratch: Some(real(scratch(state))),
-        }
+    fn bound_to(state: &Path, repository: &str) -> PathBuf {
+        std::fs::canonicalize(state.join(repository)).unwrap()
     }
 
     /// Doors under `<state>/u`, each connection told, and closed, by what
     /// its door is bound to.
-    fn doors(kit: &weir_resident::kit::Kit) -> (Doors, tokio::sync::mpsc::UnboundedReceiver<Own>) {
+    fn doors(
+        kit: &weir_resident::kit::Kit,
+    ) -> (Doors, tokio::sync::mpsc::UnboundedReceiver<PathBuf>) {
         let hook = kit.state().join("u/0123456789.sock");
         let doors = Doors::new(&hook, kit.tasks().scope());
         let (tell, told) = tokio::sync::mpsc::unbounded_channel();
         doors.served_by(move |_, own| {
-            let _ = tell.send((*own).clone());
+            let _ = tell.send(own.to_path_buf());
         });
         (doors, told)
     }

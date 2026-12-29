@@ -966,12 +966,17 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
 
 /// A sandboxed run that the host process starts asks at a door of its own,
 /// whatever the policy's `network` says: a commit on a branch of its own
-/// passes and a write to a protected branch is refused. A write in another
-/// repository that has sluice's hook is refused there, to any branch, and the
-/// same write of an open run passes. A commit in a repository that a check
-/// makes in its temporary folder passes in each, sluice's hook running there. The hook's common socket and the door of
-/// a run that has ended do not answer it, and its own door is gone with it
-/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+/// passes and a write to a protected branch is refused. A commit in a
+/// repository in the checkout's own `target` folder, and in one that a check
+/// makes in its temporary folder, passes in each, sluice's hook running there.
+/// A write in a second repository of the host, to a protected branch or
+/// another, is refused by the system as git takes the ref's lock: the hook is
+/// not asked for a decision, the ref stays where it was and no record says
+/// anything of it, where an open run's is judged and recorded. The hook's
+/// common socket does not answer a sandboxed run, and its own door is gone
+/// with it
+/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`,
+/// `a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
 #[cfg(all(feature = "tools", target_os = "macos"))]
 #[test]
 fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
@@ -997,14 +1002,35 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
         let env = support::env_of(&like);
         let client = sluice::host_process::client::Client::new(sluice_bin(), env.clone()).unwrap();
         let hook = client.paths().hook.clone();
-        // Another repository, in the checkout, where a sandboxed run may
-        // write, its hook the same sluice's.
-        let second = repo.dir().join("second");
-        repo.git(&["init", "-q", "second"]);
-        let mut protects = sluice_command(&repo, sluice_bin(), "no-state", &["protect"]);
-        protects.current_dir(&second);
-        let out = repo.programs().output("sluice", protects).unwrap();
-        assert!(out.status.success(), "{out:?}");
+        // Two more repositories, each with the same sluice's hook: one in the
+        // checkout, where a sandboxed run may write, and one beside it.
+        let second = repo.dir().join("target/second");
+        repo.git(&["init", "-q", "target/second"]);
+        let other = guarded(&kit, "e2e-door-other");
+        let sluice_at = |dir: &std::path::Path, args: &[&str]| {
+            let mut c = sluice_command(&repo, sluice_bin(), "no-state", args);
+            c.current_dir(dir);
+            let out = repo.programs().output("sluice", c).unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            out.stdout
+        };
+        for dir in [second.as_path(), other.dir()] {
+            // A hook already there runs once sluice's lets the write go, and
+            // so says that git asked for the decision.
+            use std::os::unix::fs::PermissionsExt;
+            let hook = dir.join(".git/hooks/reference-transaction");
+            std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            let marks = "#!/bin/sh\ncat >/dev/null\n\
+                         if [ \"$1\" = prepared ]; then : >\"$SLUICE_TMP/asked\"; fi\n";
+            std::fs::write(&hook, marks).unwrap();
+            std::fs::set_permissions(&hook, PermissionsExt::from_mode(0o755)).unwrap();
+            sluice_at(dir, &["protect"]);
+        }
+        let recorded = || {
+            let out = sluice_at(other.dir(), &["status", "bolt/x", "--json"]);
+            let doc: serde_json::Value = serde_json::from_slice(&out).unwrap();
+            doc["refused_writes"].as_array().expect("a list").len()
+        };
 
         // A run keeps none of these, so its hook is told where the test's own
         // host process is.
@@ -1032,6 +1058,19 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
             connects("\"${SLUICE_RUN_DOOR#*:}\""),
         );
         let tip = repo.rev("bolt/x");
+        let theirs = [other.rev("bolt/x"), other.rev("unit/a")];
+        // The system refuses the ref's lock, before sluice's hook is asked.
+        let locked_out = |branch: &str, to: &str| {
+            format!(
+                "rm -f \"$SLUICE_TMP/asked\"; \
+                 if said=$(git -C '{}' update-ref 'refs/heads/{branch}' {to} 2>&1); \
+                 then exit 1; fi; echo \"$said\"; [ ! -e \"$SLUICE_TMP/asked\" ] || exit 1; \
+                 case \"$said\" in *'branch protection'*|\
+                 *'protected by sluice'*) exit 1;; \
+                 *'cannot lock ref'*'Operation not permitted'*) exit 0;; esac; exit 1",
+                other.dir().display()
+            )
+        };
         for base in [
             "bolt/unset",
             "bolt/sealed",
@@ -1041,7 +1080,10 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
         ] {
             let open = base == "bolt/open";
             let branch = format!("committed/{}", base.trim_start_matches("bolt/"));
-            let in_second = format!("cd second && {commit}");
+            let in_second = format!(
+                "rm -f \"$SLUICE_TMP/asked\" && cd target/second && {commit} && \
+                 [ -e \"$SLUICE_TMP/asked\" ]"
+            );
             // As where the person's git settings name the hook's folder for
             // every repository.
             let in_made = format!(
@@ -1052,6 +1094,7 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
             );
             let mut scripts = vec![
                 in_made,
+                in_second,
                 format!("git checkout -q -B '{branch}' unit/a && {commit}"),
                 refused(
                     "git branch -f bolt/x unit/a",
@@ -1060,15 +1103,16 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
             ];
             scripts.extend(match open {
                 true => vec![
-                    in_second,
+                    refused(
+                        &format!("git -C '{}' branch -f bolt/x unit/a", other.dir().display()),
+                        "bolt/x is protected by sluice",
+                    ),
                     common.clone(),
                     "[ -z \"${SLUICE_RUN_DOOR:-}\" ]".into(),
                 ],
                 false => vec![
-                    format!(
-                        "cd second && {}",
-                        refused(commit, "the repository of its own checkout alone")
-                    ),
+                    locked_out("bolt/x", &theirs[1]),
+                    locked_out("unit/a", &theirs[0]),
                     format!("! {common}"),
                     door.clone(),
                 ],
@@ -1085,6 +1129,8 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
                 "{base}"
             );
             assert_eq!(repo.rev("bolt/x"), tip, "{base}: a protected branch moved");
+            assert_eq!([other.rev("bolt/x"), other.rev("unit/a")], theirs, "{base}");
+            assert_eq!(recorded(), usize::from(open), "{base}");
         }
         // Each run's door goes with the run.
         for entry in std::fs::read_dir(hook.parent().unwrap()).unwrap() {

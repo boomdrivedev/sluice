@@ -15,7 +15,6 @@ use std::sync::Arc;
 
 use sluice_core::{Sluice, SystemClock};
 
-use super::doors::Own;
 use super::protocol::Output;
 use super::Hosting;
 use crate::exec::Host as _;
@@ -48,141 +47,100 @@ pub(crate) struct Asked {
 }
 
 /// The common git directory of the repository that `dir` is in, by its real
-/// path; `None` where it holds no repository that can be read.
-fn common_of(dir: &Path) -> Option<PathBuf> {
-    let repo = crate::profiles::git_read::open(dir).ok()?;
-    std::fs::canonicalize(repo.common_dir()).ok()
+/// path.
+fn common_of(dir: &Path) -> anyhow::Result<PathBuf> {
+    let repo = crate::profiles::git_read::open(dir)?;
+    Ok(std::fs::canonicalize(repo.common_dir())?)
 }
 
-/// Whether a transaction at a sandboxed run's door is of a repository that the
-/// run's own tests made: one whose common git directory, `common`, lies in
-/// the run's temporary folder, or, where it can't be read, whose folder `dir`
-/// does. It is no repository of the person's, and one gets sluice's hook where
-/// their git settings name its folder for every repository, so its writes go
-/// unjudged and unrecorded, as they do with no hook.
-fn made_by_the_run(own: &Own, common: Option<&Path>, dir: &Path) -> bool {
-    let at = match common {
-        Some(common) => Some(common.to_path_buf()),
-        None => std::fs::canonicalize(dir).ok(),
-    };
-    own.scratch
-        .as_ref()
-        .zip(at)
-        .is_some_and(|(scratch, at)| at.starts_with(scratch))
-}
-
-/// What the hook is told at a sandboxed run's door of a transaction in a
-/// repository that is neither that of the run's checkout nor
-/// [the run's own](made_by_the_run): its write is refused, and nothing of it
-/// is judged or written.
-fn elsewhere() -> Output {
+/// A transaction let go for `why`, which the hook is told.
+fn let_go_unread(why: &anyhow::Error) -> Output {
     Output {
         stdout: String::new(),
-        stderr: vec![
-            "error: a test in the sandbox writes the repository of its own checkout alone here, \
-             and those it makes under SLUICE_TMP, so sluice's branch protection refuses this \
-             write\n  \
-             make the repository under SLUICE_TMP, or run git there without sluice's hook: \
-             git -c core.hooksPath=/dev/null"
-                .to_string(),
-        ],
-        code: 1,
+        stderr: vec![crate::protect::unread(why)],
+        code: 0,
         pass: None,
     }
 }
 
 /// Answer the hook's `reference-transaction`: its refusal's words on
 /// standard error, and the exit, 0 or 1. Where it came by a sandboxed run's
-/// door, `only` is what the door is bound to: a transaction of a repository
-/// that the run made goes, and one of any other but its checkout's is
-/// refused, whatever it updates.
+/// door, `only` is the repository that the door is bound to, the one that is
+/// judged: a transaction of any other goes, unjudged and unrecorded, since the
+/// sandbox alone keeps the run from writing outside its place
+/// (`a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
 pub(crate) async fn answer(
     hosting: &Arc<Hosting>,
     asked: Asked,
     asker: Asker,
-    only: Option<Arc<Own>>,
+    only: Option<Arc<Path>>,
 ) -> Output {
     let held = hosting.clone();
     let (output, line) = answered(&hosting.connected, asked, only, move |dir, by, lines| {
         judge(&held, dir, by, lines, asker)
     })
     .await;
-    super::log(&line);
+    if let Some(line) = line {
+        super::log(&line);
+    }
     output
 }
 
-/// [`answer`], and the host's log line of it: each transaction that names a
-/// branch judged by `judge` as a
-/// core call of `tasks`, with no wait for a round or a reading, after `only`
-/// let its repository pass. A panic of
-/// the judgment is said to the hook, which lets the transaction go, as a
-/// transaction it cannot read is
+/// [`answer`], and the host's log line of it, `None` for a transaction that
+/// `only` leaves unjudged: each other one that names a branch judged by
+/// `judge` as a core call of `tasks`, with no wait for a round or a reading. A
+/// panic of the judgment is said to the hook, which lets the transaction go,
+/// as a transaction it cannot read is
 /// (`the-protection-passes-what-it-cannot-read-said-once`). The line names the
 /// repository as the host found it, and holds none of `asked`'s words.
 async fn answered(
     tasks: &weir_resident::tasks::Tasks,
     asked: Asked,
-    only: Option<Arc<Own>>,
+    only: Option<Arc<Path>>,
     judge: impl FnOnce(&Path, &str, &str) -> Output + Send + 'static,
-) -> (Output, String) {
+) -> (Output, Option<String>) {
     let began = std::time::Instant::now();
-    let judges = names_a_branch(&asked.lines);
-    let (output, of) = match judges || only.is_some() {
-        false => (Output::default(), "one of no branch".to_string()),
+    let (output, of) = match names_a_branch(&asked.lines) {
+        false => (Output::default(), Some("one of no branch".to_string())),
         true => tasks
             .core_caught(move |_| {
                 let dir = named(&asked.folder, asked.git_dir.as_deref());
                 let common = common_of(&dir);
-                match only {
-                    Some(own) if common.as_ref() != Some(&own.repository) => {
-                        match made_by_the_run(&own, common.as_deref(), &dir) {
-                            true => (
-                                Output::default(),
-                                "a sandboxed run's, in its temporary folder".to_string(),
-                            ),
-                            false => (
-                                elsewhere(),
-                                format!("a sandboxed run's, outside {}", own.repository.display()),
-                            ),
-                        }
+                let dir = match (only, &common) {
+                    (None, _) => dir,
+                    (Some(own), Ok(common)) if **common != *own => {
+                        return (Output::default(), None);
                     }
-                    only => {
-                        // At a door the repository it is bound to is judged,
-                        // and what was asked is not opened a second time.
-                        let dir = only.map_or(dir, |own| own.repository.clone());
-                        let of = match &common {
-                            Some(common) => format!("{:?}", common.display().to_string()),
-                            None => "a folder that holds no repository".to_string(),
-                        };
-                        let output = match judges {
-                            true => judge(&dir, &asked.by, &asked.lines),
-                            false => Output::default(),
-                        };
-                        (output, of)
+                    // The repository that the door is bound to is judged, and
+                    // what was asked is not opened a second time.
+                    (Some(own), Ok(_)) => own.to_path_buf(),
+                    (Some(_), Err(e)) => {
+                        let of = "one of a repository that cannot be read".to_string();
+                        return (let_go_unread(e), Some(of));
                     }
-                }
+                };
+                let of = match &common {
+                    Ok(common) => format!("{:?}", common.display().to_string()),
+                    Err(_) => "a folder that holds no repository".to_string(),
+                };
+                (judge(&dir, &asked.by, &asked.lines), Some(of))
             })
             .await
             .unwrap_or_else(|panicked| {
-                let output = Output {
-                    stdout: String::new(),
-                    stderr: vec![crate::protect::unread(&anyhow::anyhow!(
-                        "the judgment ended: {panicked}"
-                    ))],
-                    code: 0,
-                    pass: None,
-                };
-                (output, "one whose judgment ended".to_string())
+                let output = let_go_unread(&anyhow::anyhow!("the judgment ended: {panicked}"));
+                (output, Some("one whose judgment ended".to_string()))
             }),
     };
-    let line = format!(
-        "sluice host: reference transaction, {of}: {} in {} ms",
-        match output.code {
-            0 => "let go",
-            _ => "refused",
-        },
-        began.elapsed().as_millis()
-    );
+    let line = of.map(|of| {
+        format!(
+            "sluice host: reference transaction, {of}: {} in {} ms",
+            match output.code {
+                0 => "let go",
+                _ => "refused",
+            },
+            began.elapsed().as_millis()
+        )
+    });
     (output, line)
 }
 
@@ -324,59 +282,47 @@ mod tests {
     }
 
     /// At a sandboxed run's door a transaction of the run's own repository is
-    /// judged, from a worktree of it as from the repository itself. One of
-    /// another repository, or of a folder that holds none, is refused, a tag's
-    /// among them, and never reaches the judgment. At the common socket, where
-    /// an open run asks, a second repository's is judged as the first's is.
+    /// judged, from a worktree of it wherever that lies as from the repository
+    /// itself. One of any other repository goes and never reaches the judgment
+    /// or the host's log, wherever it lies and whatever it updates; one whose
+    /// repository cannot be read goes too, said once. At the common socket,
+    /// where an open run asks, a second repository's is judged as the first's
+    /// is.
     #[test]
     fn a_runs_door_judges_the_runs_own_repository_alone() {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
             let state = std::fs::canonicalize(kit.state()).unwrap();
             let own = repository(&state, "own.git");
             let other = repository(&state, "other.git");
-            // What the run's tests made. A worktree there of another
-            // repository is the other's.
-            let scratch = state.join("scratch");
-            std::fs::create_dir_all(&scratch).unwrap();
-            let made = repository(&scratch, "made.git");
-            let theirs = scratch.join("theirs");
-            std::fs::create_dir_all(&theirs).unwrap();
-            let at = format!("gitdir: {}\n", other.join("worktrees/w").display());
-            std::fs::write(theirs.join(".git"), at).unwrap();
-            let none = state.join("none");
-            std::fs::create_dir_all(&none).unwrap();
+            // As a test makes one in its checkout's own folder.
+            std::fs::create_dir_all(state.join("own.git-w/target")).unwrap();
+            let made = repository(&state.join("own.git-w/target"), "made.git");
+            // A worktree of the run's own repository beside it.
+            let ours = state.join("own.git-w/target/ours");
+            std::fs::create_dir_all(&ours).unwrap();
+            let at = format!("gitdir: {}\n", own.join("worktrees/w").display());
+            std::fs::write(ours.join(".git"), at).unwrap();
             let zero = "0".repeat(40);
             let line = |name: &str| format!("{zero} {} {name}\n", "1".repeat(40));
             let (branch, tag) = (line("refs/heads/unit/s"), line("refs/tags/v1"));
             let tree = |name: &str| state.join(format!("{name}-w"));
-            let bound = Arc::new(Own {
-                repository: own.clone(),
-                scratch: Some(scratch.clone()),
-            });
-            let door = Some(bound.clone());
-            for (folder, git_dir, lines, only, judged, code) in [
-                (own.clone(), None, &branch, &door, true, 0),
-                (tree("own.git"), None, &branch, &door, true, 0),
-                (
-                    tree("own.git"),
-                    Some(own.join("worktrees/w")),
-                    &branch,
-                    &door,
-                    true,
-                    0,
-                ),
-                (own.clone(), None, &tag, &door, false, 0),
-                (other.clone(), None, &branch, &door, false, 1),
-                (other.clone(), None, &tag, &door, false, 1),
-                (tree("other.git"), None, &branch, &door, false, 1),
+            let door: Option<Arc<Path>> = Some(own.clone().into());
+            let gitdir = own.join("worktrees/w");
+            for (folder, git_dir, lines, only, judged) in [
+                (own.clone(), None, &branch, &door, true),
+                (tree("own.git"), None, &branch, &door, true),
+                (tree("own.git"), Some(gitdir), &branch, &door, true),
+                (ours.clone(), None, &branch, &door, true),
+                (own.clone(), None, &tag, &door, false),
+                (other.clone(), None, &branch, &door, false),
+                (other.clone(), None, &tag, &door, false),
+                (tree("other.git"), None, &branch, &door, false),
                 // What git names decides, not where it ran.
-                (own.clone(), Some(other.clone()), &branch, &door, false, 1),
-                (none.clone(), None, &branch, &door, false, 1),
-                (made.clone(), None, &branch, &door, false, 0),
-                (scratch.join("made.git-w"), None, &branch, &door, false, 0),
-                (theirs.clone(), None, &branch, &door, false, 1),
-                (own.clone(), None, &branch, &None, true, 0),
-                (other.clone(), None, &branch, &None, true, 0),
+                (own.clone(), Some(other.clone()), &branch, &door, false),
+                (other.clone(), Some(own.clone()), &branch, &door, true),
+                (made.clone(), None, &branch, &door, false),
+                (own.clone(), None, &branch, &None, true),
+                (other.clone(), None, &branch, &None, true),
             ] {
                 let seen = Arc::new(std::sync::Mutex::new(None));
                 let saw = seen.clone();
@@ -387,33 +333,41 @@ mod tests {
                     only.clone(),
                     move |dir, _, _| {
                         *saw.lock().unwrap() = Some(dir.to_path_buf());
-                        Output::default()
+                        Output {
+                            code: 1,
+                            ..Output::default()
+                        }
                     },
                 )
                 .await;
-                assert_eq!(output.code, code, "{at}");
+                assert_eq!(output.code, i32::from(judged), "{at}");
+                assert!(output.stderr.is_empty(), "{at}: {:?}", output.stderr);
                 // At a door it is the door's own repository that is judged.
-                let at_door = only.as_ref().map(|own| own.repository.clone());
+                let at_door = only.as_ref().map(|own| own.to_path_buf());
                 let judges = at_door.unwrap_or_else(|| named(&folder, git_dir.as_deref()));
                 assert_eq!(*seen.lock().unwrap(), judged.then_some(judges), "{at}");
-                assert_eq!(output.stderr.is_empty(), code == 0, "{at}");
-                // The host's log names the repository that it found, and never
-                // the command or, at a door, another repository's path.
-                assert!(!line.contains("git commit"), "{line}");
-                if only.is_some() {
-                    assert!(
-                        line.contains("own.git") || line.contains("in its temporary folder"),
-                        "{line}"
-                    );
-                    assert!(!line.contains("other.git"), "{line}");
+                // The host's log names the repository that it judged, and
+                // never the command.
+                match line {
+                    Some(line) if judged => {
+                        assert!(line.contains(".git\""), "{line}");
+                        assert!(!line.contains("git commit"), "{line}");
+                    }
+                    Some(line) => assert!(line.contains("of no branch"), "{line}"),
+                    None => assert!(!judged && *lines == branch, "{at}"),
                 }
             }
-            // One that can't be read is the run's by its folder.
-            assert!(made_by_the_run(&bound, None, &theirs));
-            assert!(!made_by_the_run(&bound, None, &none));
-            assert!(!made_by_the_run(&bound, None, &scratch.join("gone")));
-            let said = elsewhere().stderr.join("\n");
-            assert!(said.contains("its own checkout alone"), "{said}");
+            let (output, line) = answered(
+                kit.tasks(),
+                asked(state.join("gone"), None, &branch),
+                door,
+                |_, _, _| panic!("judged"),
+            )
+            .await;
+            assert_eq!(output.code, 0);
+            assert_eq!(output.stderr.len(), 1, "{:?}", output.stderr);
+            assert!(output.stderr[0].contains("let this through unread"));
+            assert!(line.unwrap().contains("cannot be read"));
         });
     }
 

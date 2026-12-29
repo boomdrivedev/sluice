@@ -57,6 +57,20 @@ with one warning saying why, rather than aborting git's write (124).
 - **WHEN** the policy at `bolt/x`'s revision and at `bolt/y`'s cannot be parsed, and someone runs `git update-ref --stdin` with one transaction moving both
 - **THEN** the update succeeds, git's error output holds exactly one warning from sluice saying its branch protection let the transaction through and why, and no log has a `protected` line
 
+### Requirement: A sandboxed run's writes are judged in its checkout's repository alone
+
+At a sandboxed run's door the protection SHALL judge the repository of the
+run's checkout alone, and let a write in any other pass, unjudged and
+unrecorded.
+
+#### Scenario: A repository that a test makes in its checkout
+
+- **WHEN** a sandboxed check commits in a repository in its checkout's
+  `target` folder, where sluice's hook runs
+- **THEN** the commit passes, and no record says anything of it
+  (`a_runs_door_judges_the_runs_own_repository_alone` in
+  `crates/sluice/src/host_process/transaction.rs`)
+
 ### Requirement: A refusal is recorded with what wrote and both revisions
 
 A refused write whose cause does not stand SHALL be recorded in the
@@ -93,6 +107,10 @@ copy of the branch itself, at each landing (1, 124).
 #### Scenario: The refusal names the command and both revisions
 - **WHEN** the host's `bolt/x` is at `10e4791`, origin's at `8079db3`, and a tool runs `git update-ref refs/heads/bolt/x 8079db3`
 - **THEN** git's error output starts with sluice's lines saying `bolt/x is protected by sluice`, naming `git update-ref refs/heads/bolt/x 8079db3`, `10e4791` and `8079db3`, and saying sluice levels this host's `bolt/x` at each landing; git's own `fatal` line comes after them
+
+#### Scenario: A commit that the host does not hold is said back
+- **WHEN** a write asks to set `bolt/x` to a commit that this host does not hold
+- **THEN** its refusal says that commit back to whoever ran it, as they gave it, `which this host does not hold`, and no record holds it (`a_record_holds_no_word_of_the_one_that_asks` in `crates/sluice/src/protect.rs`)
 
 #### Scenario: A deletion's refusal says what still needs the branch
 - **WHEN** `bolt/x` holds submission #1 in its queue and someone runs `git branch -D bolt/x`

@@ -82,6 +82,20 @@ reach the host process of its own.
   `a_command_in_a_run_finds_its_hosts_moved_state_folder` in
   `crates/sluice/src/host_process/client.rs`)
 
+### Requirement: The hook's socket is no tool's socket
+
+A tool's socket is one on which a tool takes a command or gives what it
+holds. A socket that takes only git's question whether a write is allowed,
+and answers yes or no, is none, so a run MAY reach it. Those of sluice's git
+hook SHALL take and give nothing else.
+
+#### Scenario: A command on the hook's socket
+
+- **WHEN** a command of sluice's is sent to the hook's common socket or to a
+  run's door
+- **THEN** it is refused (`the_hooks_socket_takes_its_transaction_alone` in
+  `crates/sluice/src/host_process/mod.rs`)
+
 ### Requirement: git's hook asks on a socket of its own
 
 The host process SHALL take the transactions of sluice's git hook on a
@@ -126,9 +140,9 @@ write SHALL be refused with the reason, never let through.
 ### Requirement: A sandboxed run has a door bound to its repository
 
 The host process SHALL open one socket for each sandboxed run, its door.
-The door SHALL take what the hook's common socket takes, of the repository
-of the run's checkout alone, which the host process reads from the run's
-folder, once as the door opens, and from nothing that is asked. The run
+The door SHALL take what the hook's common socket takes, and SHALL be bound
+to the repository of the run's checkout, which the host process reads from
+the run's folder, once as the door opens, and from nothing that is asked. The run
 SHALL reach its own door and neither the common socket nor another run's
 door.
 
@@ -147,30 +161,39 @@ door.
   (`each_run_has_a_door_bound_to_its_repository_and_closed_with_it` in
   `crates/sluice/src/host_process/doors.rs`)
 
-### Requirement: A door takes a test's own repository and refuses any other
+### Requirement: A door judges the repository of its run's checkout alone
 
-At a run's door a transaction of a repository under the run's own
-`SLUICE_TMP`, which its tests made, SHALL pass unjudged. One of any other
-repository but that of the run's checkout SHALL be refused. Neither SHALL be
-recorded.
-
-#### Scenario: Another repository
-
-- **WHEN** a sandboxed run writes in a second repository that has sluice's
-  hook, and an open run does the same
-- **THEN** the first is refused and the second is judged as any write is
-  (`a_runs_door_judges_the_runs_own_repository_alone` in
-  `crates/sluice/src/host_process/transaction.rs`, and
-  `a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own`)
+At a run's door a write in the repository of the run's checkout SHALL be
+judged as any write is. One in any other repository SHALL pass, unjudged and
+unrecorded, wherever that repository lies. The sandbox alone SHALL keep a run
+from writing outside its place
+(`a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
 
 #### Scenario: A repository that a test makes
 
-- **WHEN** a test makes a repository under `SLUICE_TMP` and commits there,
-  and the person's git settings name the folder of sluice's hook for every
-  repository
-- **THEN** the commit passes under each value of `network`, and under the
-  open executor (`a_runs_door_judges_the_runs_own_repository_alone` and
+- **WHEN** a check commits in a repository in its checkout's `target` folder
+  and in one that it makes under `SLUICE_TMP`, sluice's hook running in each
+- **THEN** each commit passes under each value of `network`, and under the
+  open executor (`a_runs_door_judges_the_runs_own_repository_alone` in
+  `crates/sluice/src/host_process/transaction.rs`, and
   `a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own`)
+
+#### Scenario: A repository that cannot be read
+
+- **WHEN** the host process cannot read the repository that a transaction at
+  a door is of
+- **THEN** the write passes with one warning saying why
+  (`a_runs_door_judges_the_runs_own_repository_alone`)
+
+#### Scenario: A second repository of the host
+
+- **WHEN** a sandboxed run, under each value of `network`, writes to a
+  protected branch and to another of a repository outside the folders it may
+  write, and an open run writes to that protected branch
+- **THEN** the system refuses the sandboxed run's as git takes the ref's
+  lock, before sluice's hook asks, each ref stays where it was, and no record
+  says anything of it; the open run's is judged, refused and recorded
+  (`a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own`)
 
 ### Requirement: A door is open while its run is
 

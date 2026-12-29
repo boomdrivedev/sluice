@@ -52,7 +52,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context as _, Result};
-use sluice_core::refused_writes::{is_unheld, unheld};
+use sluice_core::refused_writes::unheld;
 use sluice_core::Sluice;
 use sluice_seams::{HostCopy, Rev};
 
@@ -273,6 +273,9 @@ struct Refused {
     branch: String,
     from: Rev,
     to: Option<Rev>,
+    /// What the write asked to set, as it was given, where this host holds no
+    /// such commit: said to the asker alone.
+    asked: Option<String>,
     needing: Vec<u64>,
     copy: bool,
     /// The pattern of the policy's table that guards the branch.
@@ -280,22 +283,24 @@ struct Refused {
 }
 
 /// What a refused update is told, on stderr, before git's own error. `by` is
-/// the command as the asker gives it, said back to the asker alone: no record
-/// and no log holds these words ([`told`]).
+/// the command as the asker gives it. It and a commit that this host does not
+/// hold are said back to the asker alone: no record and no log holds these
+/// words ([`told`]).
 fn refusal(r: &Refused, by: &str) -> String {
     let branch = &r.branch;
     let mut said =
         format!("error: {branch} is protected by sluice; submit the change to sluice instead\n");
     match &r.to {
-        Some(to) if is_unheld(to) => said.push_str(&format!(
-            "  `{by}` would move it from {} to a commit this host does not hold\n",
-            r.from.short()
-        )),
-        Some(to) => said.push_str(&format!(
-            "  `{by}` would move it from {} to {}\n",
-            r.from.short(),
-            to.short()
-        )),
+        Some(to) => {
+            let to = match &r.asked {
+                Some(asked) => format!("{asked}, which this host does not hold"),
+                None => to.short().to_string(),
+            };
+            said.push_str(&format!(
+                "  `{by}` would move it from {} to {to}\n",
+                r.from.short()
+            ));
+        }
         None => {
             let ids: Vec<String> = r.needing.iter().map(|i| format!("#{i}")).collect();
             said.push_str(&format!(
@@ -773,9 +778,12 @@ fn judge(
         } else {
             Vec::new()
         };
+        let held = new.as_ref().and_then(|new| found(s, new));
+        let asked = new.filter(|_| held.is_none());
         refused.push(Refused {
             branch: branch.to_string(),
-            to: new.map(|new| found(s, &new).unwrap_or_else(|| unheld(&cur))),
+            to: held.or_else(|| asked.as_ref().map(|_| unheld(&cur))),
+            asked: asked.map(|new| new.as_str().to_string()),
             from: cur,
             needing,
             copy,
@@ -1312,8 +1320,8 @@ mod tests {
     /// nothing else that was asked for: an object name that it does not hold,
     /// a word that is none, and a ref that is no branch here each stand as the
     /// same zeros, and a branch that the write would point to as the commit it
-    /// stands at. No record holds what was asked for or the command, which
-    /// the asker alone is told, and all of them are one cause.
+    /// stands at. No record holds what was asked for or the command. The asker
+    /// alone is told both, as they gave them, and all of them are one cause.
     #[test]
     fn a_record_holds_no_word_of_the_one_that_asks() {
         crate::in_kit(|kit, _| {
@@ -1346,7 +1354,12 @@ mod tests {
                     causes[0].command, "a program that had ended, under [branches.\"bolt/*\"]",
                     "{new}"
                 );
-                assert!(said[0].contains(&format!("`{by}` would move")), "{said:?}");
+                let told = match *to == zeros {
+                    true => format!("{new}, which this host does not hold\n"),
+                    false => format!("{}\n", head.short()),
+                };
+                let told = format!("`{by}` would move it from {} to {told}", tip.short());
+                assert!(said[0].contains(&told), "{said:?}");
                 let snap = sluice_seams::State::read(&f.state, "bolt/x").unwrap();
                 let kept = format!(
                     "{causes:?} {:?}",
