@@ -318,17 +318,28 @@ fn a_saved_answer_is_named_by_the_run_that_made_the_files() {
     let one = h.submit("unit/again");
     let landed = lands(&h, one);
     assert_eq!(named(&h, &landed), of_other);
+    // Both branches formed the same revision, so the records tell the two
+    // runs of it apart by their branch.
     let tested = h.sub(one).tested.unwrap().combination;
     for task in ["a:test", "b:test"] {
-        let kinds = passes(&h, task, &tested);
-        assert!(
-            kinds.iter().all(|r| r.kind == ResultKind::Replayed),
-            "{kinds:?}"
-        );
+        let all = passes(&h, task, &tested);
+        let (here, there): (Vec<_>, Vec<_>) = all.into_iter().partition(|r| r.branch == BRANCH);
+        let [replay] = &here[..] else {
+            panic!("one answer on this branch: {here:?}");
+        };
+        assert_eq!(replay.kind, ResultKind::Replayed);
+        assert_eq!(replay.made, None, "a replay made no files");
+        let [ran] = &there[..] else {
+            panic!("one run on the other branch: {there:?}");
+        };
+        assert_eq!((ran.kind, ran.branch.as_str()), (ResultKind::Ran, other));
+        let made = ran.made.as_ref().expect("its files");
+        assert!(made.pushed);
+        assert_eq!(of_other[task], made.signed, "the run that made them");
     }
-    let names = h.requests();
-    let of_run = names.iter().filter(|r| r.revision == tested).count();
-    assert_eq!(of_run, 1, "nothing ran again");
+    let took = runs_of(&h, &tested);
+    let whole = (vec!["#gate".to_string()], true);
+    assert_eq!(took, [whole.clone(), whole], "one on each branch, no more");
 }
 
 /// `a-landing-commit-names-the-signed-result-of-each-check-that-makes-files@1ba0b71e8f78`:
