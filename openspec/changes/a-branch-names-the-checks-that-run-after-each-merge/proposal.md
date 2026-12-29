@@ -38,10 +38,10 @@ require = ["#lint", "#unit"]              # before the merge
 after_merge = ["#integration", "#e2e"]    # at the merged commit
 ```
 
-The key is `after_merge`, the name in the accepted decision. The person reads the
-setting's page once, before a release
-(`a-settings-names-are-settled-on-its-draft-documentation@0a38fb85ae53`), and no
-other repository's policy takes the key before that.
+The key is `after_merge`, the name in the accepted decision. The person approved
+it with the setting's page on 29 December 2026
+(`a-settings-names-are-settled-on-its-draft-documentation@0a38fb85ae53`). No
+other repository's policy takes the key before a release.
 
 Out of scope:
 
