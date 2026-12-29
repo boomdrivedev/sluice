@@ -25,6 +25,7 @@ use clap::{CommandFactory as _, FromArgMatches as _};
 use sluice_seams::{Delivery, Driver, Notification, Rev, Session, Submitter};
 
 use super::git_read;
+use crate::scrub::Scrub;
 
 pub mod flow;
 pub mod herdr;
@@ -203,7 +204,13 @@ impl Driver for Worktrunk {
             return undelivered(format!("{session} is no herdr pane"));
         };
         Ok(
-            match herdr::prompt(pane, socket, &words(n), herdr::BOUND, &self.programs)? {
+            match herdr::prompt(
+                pane,
+                socket,
+                &words(n, Scrub::here),
+                herdr::BOUND,
+                &self.programs,
+            )? {
                 herdr::Answer::Took => Delivery::Handed {
                     way: "notice".into(),
                     to: session.clone(),
@@ -216,14 +223,15 @@ impl Driver for Worktrunk {
 }
 
 /// What is typed into the pane for `n`: the notice, the key the agent
-/// there confirms it by, then the end of what each failed check printed.
-fn words(n: &Notification) -> String {
+/// there confirms it by, then the end of what each failed check printed, as
+/// `scrub` cleans it.
+fn words(n: &Notification, scrub: impl FnOnce() -> Result<Scrub>) -> String {
     let notice = format!(
         "{} sluice confirm {} once you have read it.",
         sluice_core::notice(n.submission, &n.branch, &n.decided),
         n.id
     );
-    crate::failed_output::after(notice, &n.decided)
+    crate::failed_output::after(notice, &n.decided, scrub)
 }
 
 /// The `sluice` command line a `wt submit` stands for.
@@ -1103,10 +1111,10 @@ mod tests {
             };
             let line = "[sluice] #1 failed on bolt/x: make check. sluice wait 1 shows why. \
                         sluice confirm 1:failed once you have read it.";
-            assert_eq!(words(&n), line);
+            assert_eq!(words(&n, || Ok(Scrub::shapes())), line);
             std::fs::write(&at, "greeting: no name given\n").unwrap();
             assert_eq!(
-                words(&n),
+                words(&n, || Ok(Scrub::shapes())),
                 format!("{line}\nThe end of what make check printed:\ngreeting: no name given")
             );
         })

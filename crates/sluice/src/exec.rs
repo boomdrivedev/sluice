@@ -22,6 +22,7 @@ use sluice_seams::{
 };
 
 use crate::profiles::fetches::CopyAge;
+use crate::scrub::Scrub;
 use crate::sessions::SessionRun;
 use crate::telemetry;
 use crate::told::{self, Kind};
@@ -466,7 +467,8 @@ pub struct Following {
     /// The bytes of the run's output sent so far.
     #[serde(default)]
     pub shown: usize,
-    /// Under `--json`, the output's line not yet ended, held until it is.
+    /// The output's line not yet ended, and what a secret may begin in,
+    /// held until the rest is printed.
     #[serde(default)]
     pub held: String,
     #[serde(default)]
@@ -1146,11 +1148,18 @@ impl Exec<'_> {
         let seams = s.seams();
         let command = work.command().is_some();
         let run = following.run.clone();
-        let log = self.host.run_dir(&run).map(|d| d.join("out.log"));
+        let dir = self.host.run_dir(&run);
+        let log = dir.as_ref().map(|d| d.join("out.log"));
+        let mut scrub = Scrub::of_run(dir.as_deref());
         let progress = loop {
             let p = seams.tests.progress(&run)?;
             let ended = !matches!(p, Progress::Running);
-            show(out, json, log.as_deref(), following, ended)?;
+            // Its own shell writes what its toolchain gave it once it has
+            // entered it, which can be after this began to follow.
+            if scrub.is_err() {
+                scrub = Scrub::of_run(dir.as_deref());
+            }
+            show(out, json, log.as_deref(), &scrub, following, ended)?;
             if ended {
                 break p;
             }
@@ -1167,6 +1176,7 @@ impl Exec<'_> {
             }
             if !self.pause.pause() {
                 self.host.end_run(&run)?;
+                show(out, json, log.as_deref(), &scrub, following, true)?;
                 self.host.end_session(worktree)?;
                 unkept(s.session_ended(
                     &following.place.name,
@@ -1617,13 +1627,18 @@ enum Followed {
     HandedOver,
 }
 
-/// The run's output its client has not been sent yet, from its log, sent:
-/// as it comes, or under `--json` as sluice says a line on stderr, a line
-/// not yet ended held in `following` until it is, or until the `last` look.
+/// The run's output its client has not been sent yet, from its log, sent as
+/// it comes, each line once it is whole, or under `--json` as sluice says a
+/// line on stderr. It is cleaned by `scrub`, [`Scrub::of_run`], so what a
+/// secret may begin in is held in `following` until its end is printed, or
+/// until the `last` look
+/// (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`). Where a
+/// secret is not known, the last look says why and where the output is kept.
 fn show(
     out: &mut dyn Write,
     json: bool,
     log: Option<&Path>,
+    scrub: &std::result::Result<Scrub, &str>,
     following: &mut Following,
     last: bool,
 ) -> Result<()> {
@@ -1631,24 +1646,40 @@ fn show(
     if let Some(bytes) = bytes.filter(|b| b.len() > following.shown) {
         let text = String::from_utf8_lossy(&bytes[following.shown..]).into_owned();
         following.shown = bytes.len();
+        following.held.push_str(&text);
+    }
+    let scrub = match scrub {
+        Ok(scrub) => scrub,
+        Err(why) => {
+            let unsaid = last && !std::mem::take(&mut following.held).is_empty();
+            return match log.filter(|_| unsaid) {
+                Some(log) => say(out, json, &format!("{why} It is kept at {}", log.display())),
+                None => Ok(()),
+            };
+        }
+    };
+    let whole = match last {
+        true => following.held.len(),
+        false => scrub.whole(&following.held),
+    };
+    if whole > 0 {
+        let printed: String = following.held.drain(..whole).collect();
+        let text = scrub.scrub(&printed);
         match json {
-            true => following.held.push_str(&text),
+            true => {
+                let text = text.strip_suffix('\n').unwrap_or(&text);
+                text.split('\n').for_each(telemetry::say);
+            }
             false => {
                 out.write_all(text.as_bytes())?;
                 out.flush()?;
             }
         }
     }
-    if json {
-        while let Some(at) = following.held.find('\n') {
-            telemetry::say(&following.held[..at]);
-            following.held.drain(..=at);
-        }
-        if last && !following.held.is_empty() {
-            telemetry::say(&std::mem::take(&mut following.held));
-        }
+    match scrub.left().filter(|_| last && following.shown > 0) {
+        Some(left) => say(out, json, &left),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The age of this host's copy of the remote `branch` is on, by the route
@@ -1773,9 +1804,59 @@ fn passed(report: &RunReport) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{changed_text, opening};
+    use super::{changed_text, opening, show, Following};
+    use crate::scrub::{Scrub, NOT_SHOWN};
     use sluice_core::session::SessionWork;
     use sluice_seams::Rev;
+
+    /// A run's output is sent as it comes with no secret the host gives its
+    /// runs, one printed in two parts among them, and where the host's
+    /// settings do not read the words say where it is kept.
+    #[test]
+    fn a_runs_output_is_sent_with_no_secret_of_the_hosts() {
+        crate::in_kit(|kit, _| {
+            let log = kit.state().join("out.log");
+            let place = sluice_seams::Place {
+                name: "session/a".into(),
+                path: kit.state().to_path_buf(),
+                tmp: kit.state().to_path_buf(),
+                env: Default::default(),
+            };
+            let run = sluice_seams::RunHandle("session/a#1".into());
+            let given = [("CACHE_PASSWORD".to_string(), "made-up-by-this-test".into())];
+            let scrub = Ok(Scrub::with(std::iter::empty(), given.into_iter()));
+            let mut following = Following::of(place.clone(), run.clone());
+            let mut sent = Vec::new();
+            for (printed, last, all) in [
+                ("one\nlogin made-up-", false, "one\n"),
+                (
+                    "one\nlogin made-up-by-this-test\ntw",
+                    false,
+                    "one\nlogin [redacted]\n",
+                ),
+                (
+                    "one\nlogin made-up-by-this-test\ntwo",
+                    true,
+                    "one\nlogin [redacted]\ntwo",
+                ),
+            ] {
+                std::fs::write(&log, printed).unwrap();
+                show(&mut sent, false, Some(&log), &scrub, &mut following, last).unwrap();
+                assert_eq!(String::from_utf8_lossy(&sent), all);
+            }
+
+            let unread = Err(NOT_SHOWN);
+            let mut following = Following::of(place, run);
+            let mut sent = Vec::new();
+            for last in [false, true] {
+                show(&mut sent, false, Some(&log), &unread, &mut following, last).unwrap();
+            }
+            assert_eq!(
+                String::from_utf8_lossy(&sent),
+                format!("{NOT_SHOWN} It is kept at {}\n", log.display())
+            );
+        })
+    }
 
     /// A worktree behind its branch, and no history in common: a run opens
     /// with where the worktree left its branch, and the branch's revision

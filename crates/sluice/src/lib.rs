@@ -5513,7 +5513,8 @@ fn document(
 /// computer keeps it.
 fn with_printed(doc: &mut serde_json::Value, decided: Option<&Decided>) {
     if let (Some(notice), Some(decided)) = (doc["notice"].as_str(), decided) {
-        doc["notice"] = failed_output::after(notice.to_string(), decided).into();
+        doc["notice"] =
+            failed_output::after(notice.to_string(), decided, scrub::Scrub::here).into();
     }
 }
 
@@ -6276,7 +6277,10 @@ fn report(
             for w in ways_on(s, sub, branch)? {
                 writeln!(out, "{w}")?;
             }
-            if let Some(printed) = sub.decided().as_ref().and_then(failed_output::of) {
+            if let Some(printed) = sub
+                .decided()
+                .and_then(|d| failed_output::of(&d, scrub::Scrub::here))
+            {
                 writeln!(out, "{printed}")?;
             }
         }

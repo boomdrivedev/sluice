@@ -258,8 +258,13 @@ impl Machine<'_> {
             .output("setup", command)
             .with_context(|| format!("running {name}"))?;
         if !ended.status.success() {
-            let said = String::from_utf8_lossy(&ended.stderr);
-            bail!("{name}, {}: {}", ended.status, said.trim());
+            // It goes into the build's log and the run's signed result
+            // (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+            let said = match crate::scrub::Scrub::here() {
+                Ok(scrub) => scrub.scrub(String::from_utf8_lossy(&ended.stderr).trim()),
+                Err(_) => crate::scrub::NOT_SHOWN.into(),
+            };
+            bail!("{name}, {}: {said}", ended.status);
         }
         Ok(ended.stdout)
     }

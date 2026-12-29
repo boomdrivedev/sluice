@@ -41,7 +41,10 @@ env = { MOON_CACHE_SHARED_WORKTREE_CACHE = "true", MOON_EXPERIMENT_CAS_OUTPUTS_C
 Every run on the host gets each `env`, written as the agents' shells have
 it, and the sandbox opens each `dir` and `socket`. The sandbox also opens
 where moon keeps what it shares for a run, whatever `dir` says, wherever
-the repository moves moon's home. sluice starts no cache's server. A cache
+the repository moves moon's home. A secret an `env` holds, by its name, as
+`CACHE_TOKEN`, or as an address's password, is taken out of what sluice
+shows of a failed check. One under eight bytes is not, and sluice names its
+variable there: give it a longer one. sluice starts no cache's server. A cache
 table an older policy's `[checkout]` still holds is read as nothing.
 
 ## Services and the release command

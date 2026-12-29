@@ -357,7 +357,7 @@ impl Moon {
             argv.splice(0..0, ["/bin/sh", "-c", OWN_STORE, "sh"]);
         }
         Ok(Plan {
-            argv: Some(cx.argv(&argv)),
+            argv: Some(cx.run_argv(&argv)),
             targets,
             holds_processors: true,
             // proto stamps each toolchain it runs as used.
@@ -822,7 +822,7 @@ impl Moon {
             return Err(Exited {
                 command: argv.join(" "),
                 status: out.status,
-                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                stderr: cx.cleaned(String::from_utf8_lossy(&out.stderr).trim()),
             }
             .into());
         }
@@ -3724,6 +3724,7 @@ mod tests {
                 toolchain: None,
                 jobs: 4,
                 programs,
+                caches: &[],
             };
             Moon.plan_by(&cx, &asks).unwrap().never_cached
         };
@@ -4468,6 +4469,7 @@ mod tests {
                 toolchain: None,
                 jobs: 1,
                 programs,
+                caches: &[],
             }
         }
     }
@@ -4850,6 +4852,7 @@ mod tests {
                 toolchain: None,
                 jobs: 4,
                 programs,
+                caches: &[],
             };
             Moon.plan_by(&cx, asks).unwrap()
         }
@@ -4867,6 +4870,7 @@ mod tests {
                 toolchain: None,
                 jobs: 4,
                 programs,
+                caches: &[],
             };
             let pairs: Vec<(Rev, Rev)> = pairs
                 .iter()

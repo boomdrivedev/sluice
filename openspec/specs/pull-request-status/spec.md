@@ -207,8 +207,10 @@ failed checks SHALL NOT be named (20).
 The end of a failed check's output SHALL be posted in the report only
 when the branch's policy sets `pull_requests.log_lines`. The policy is
 read from the branch's revision (56). At most that many lines SHALL be
-posted, with secrets and token-shaped strings scrubbed as telemetry
-scrubs them. Otherwise the report SHALL say where the output is kept.
+posted, cleaned of secrets before they are cut, as the output handed over
+with a failure is, a secret too short to take out named by its variable.
+Otherwise, and where the host's settings do not read, the report SHALL
+say where the output is kept.
 
 #### Scenario: Not asked
 - **WHEN** `main`'s policy sets no `log_lines` and `app:test` failed

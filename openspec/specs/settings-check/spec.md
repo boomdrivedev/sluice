@@ -26,6 +26,21 @@ the words the round refuses it with.
 - **THEN** its combination fails the settings check, which says that the
   tree has no `.config/sluice.toml`
 
+### Requirement: A refused policy is named by its line and never quoted
+
+Where a tree's `.config/sluice.toml` does not read as TOML, or a value or
+a key is one its form does not take, the words that refuse it SHALL name
+the line, the column and the key where one is known, and quote no value
+of the line
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+
+#### Scenario: A value of the wrong kind
+
+- **WHEN** a submission gives a key of `.config/sluice.toml` a text where
+  the key takes a number
+- **THEN** its combination fails the settings check with words that name
+  the line, the column and the key, and not the text
+
 ### Requirement: Each other table of a tree gives a gate
 
 The settings check SHALL fail a tree where a round would refuse any
