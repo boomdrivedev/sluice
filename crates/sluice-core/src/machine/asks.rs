@@ -51,6 +51,7 @@ pub(super) fn ask(draft: &mut Draft, ask: &Ask) -> Result<(), Refusal> {
         entry: entry.as_ref(),
         host: &draft.turn.host,
         unpushing: Vec::new(),
+        judged: false,
     };
     let already = |check: &str| {
         let checks = entry.iter().flat_map(|e| &e.checks);
@@ -213,6 +214,7 @@ pub(super) fn open_asked(draft: &mut Draft, open: &OpenAsked) -> Result<(), Refu
         entry: Some(&entry),
         host: &draft.turn.host,
         unpushing: Vec::new(),
+        judged: false,
     };
     type Lacking = (BTreeMap<String, Vec<String>>, Vec<String>);
     let mut groups: BTreeMap<Option<BTreeSet<CheckPlace>>, Lacking> = BTreeMap::new();

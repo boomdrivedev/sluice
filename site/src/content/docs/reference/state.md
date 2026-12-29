@@ -651,7 +651,9 @@ it follows among them. sluice asks for the branch's
 [`after_merge`](/reference/configuration/#after_merge) list there. It's left out
 before the first landing.
 
-`after_merge_asks` holds the last 200 asks of that list, oldest first:
+`after_merge_asks` holds the last 200 asks of that list, oldest first. Before
+them it keeps each older ask that a failure after a merge can still be read from,
+two for each name at most, and each with a run still to end:
 `[{"revision": "b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47", "checks":
 ["#check-e2e"]}]`. By them, `sluice check --status` says that a commit was
 passed over. It's left out where the list was never asked for.
@@ -850,8 +852,10 @@ ended. Beyond those it keeps, for each check of the branch's list, the newest
 ask of the list that has the check's result on every system. It keeps each
 newer one that failed on one system too, and each ask since with a result of the
 check, as one of them can hold the pass that cleared a failure. So a failure
-after a merge stays with its log until the check passes, and does not come back
-after it. The results stay as every result does, under each check's key.
+after a merge stays with its log until the check passes, however many merges
+come first, and does not come back after it. A check asked for once more keeps
+its last answer until the new run ends. The results stay as every result does,
+under each check's key.
 
 ## A landing the forge refused
 

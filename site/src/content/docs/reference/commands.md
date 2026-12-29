@@ -1666,7 +1666,9 @@ merged commit, where the list has yet to be asked for there.
 The second part gives each check whose last result after a merge is a failure:
 the commit, what failed, and where its output is kept. A failure stands until
 the check passes at a commit that holds the failed one, whoever asked, or until
-you take the check off the list. A run with `--again` changes nothing here.
+you take the check off the list. Where you ask for the check once more at that
+commit, the failure stands until the new run ends. A run with `--again` changes
+nothing here.
 
 With `--json`, the branch's document gives both under `after_merge`, which is
 `null` for a branch with no list:

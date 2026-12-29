@@ -236,8 +236,8 @@ of a branch's last 200 asks of its list. A name asked for there still runs.
 `sluice status <branch>` SHALL show each check of the list whose newest result
 at a commit that the list asked it at is a failure, with that commit, why, and
 where its output is kept. It SHALL show it until the check passes at a commit
-that holds that one, whoever asked, or the list no longer names it. A run with
-`--again` SHALL change nothing of it.
+that holds that one, whoever asked, or the list no longer names it, however often
+the list is asked for since. A run with `--again` SHALL change nothing of it.
 
 #### Scenario: It fails, waits and passes
 
@@ -259,10 +259,26 @@ that holds that one, whoever asked, or the list no longer names it. A run with
 - **WHEN** `#e2e` failed at A, has run at no newer commit, and thirty other asks ended since
 - **THEN** the status still shows the failure at A, with its log
 
+#### Scenario: It waits through many merges
+
+- **WHEN** `app:gpu` failed at A, the one machine that may run it is gone, and the list is asked for at 205 newer commits
+- **THEN** the status still shows the failure at A, with its log
+
 #### Scenario: Cleared a long time ago
 
 - **WHEN** `#e2e` failed at A, passed at the newer C by a `sluice check`, and then failed at another commit by one, and thirty other asks ended since
 - **THEN** the status shows no failure at A
+
+### Requirement: A failure stands while its check runs once more
+
+Where somebody asks once more for a check at a commit that it failed at after a
+merge, `sluice status <branch>` SHALL show that failure until the new run ends.
+A pass at a commit where the check runs once more SHALL count until then too.
+
+#### Scenario: Asked for once more
+
+- **WHEN** `#e2e` failed at A, and `sluice check A --check '#e2e'` runs
+- **THEN** the status shows the failure at A while the new run waits and runs, and shows none once that run ends and the check reads as passed at A
 
 ### Requirement: The status shows where the list stands
 

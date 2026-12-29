@@ -363,6 +363,9 @@ pub(crate) struct ReadFrom<'r> {
     pub host: &'r str,
     /// Each pool that takes none of the entry's open runs, with why.
     pub unpushing: Vec<(String, String)>,
+    /// A check that runs once more stands as its run before left it, until the
+    /// new one ends.
+    pub judged: bool,
 }
 
 /// The chains of `runs`, each a run and those that follow it up, in order.
@@ -467,6 +470,23 @@ impl AskedChecks {
         last.into_values().collect()
     }
 
+    /// On each system that `tasks` ran on, the last chain that is over for them
+    /// and says what they came to; none where no chain there does yet. While
+    /// they run once more, that is the chain before.
+    fn judged_chains(&self, tasks: &[String]) -> Vec<Option<Vec<usize>>> {
+        let mut judged: BTreeMap<Option<&str>, Option<Vec<usize>>> = BTreeMap::new();
+        for chain in chains(&self.runs) {
+            if self.is_held_by(&chain, tasks) {
+                let last = judged.entry(self.runs[chain[0]].system.as_deref());
+                let last = last.or_default();
+                if self.judged(&chain, tasks) {
+                    *last = Some(chain);
+                }
+            }
+        }
+        judged.into_values().collect()
+    }
+
     /// Whether the first run of `chain` holds every one of `tasks`.
     fn is_held_by(&self, chain: &[usize], tasks: &[String]) -> bool {
         let holds = self.tasks_of_all(&self.runs[chain[0]].checks);
@@ -512,32 +532,31 @@ impl AskedChecks {
     }
 
     /// Whether the check asked for by the name `check` has its answer here on
-    /// every system: its last runs are each over and say what it came to, or
-    /// the results alone answered it, so that none was opened. False where the
-    /// branch's list gave it up on one of them. Whether the answer is a pass
+    /// every system: a run on each is over and says what it came to, or the
+    /// results alone answered it, so that none was opened. An answer stays one
+    /// while the check runs once more. False where the branch's list gave the
+    /// check up on a system before it had one. Whether the answer is a pass
     /// is the results' and the policy's to say: a run's end does not tell of a
     /// key that came to something else in another run.
     pub(crate) fn has_answer(&self, check: &str) -> bool {
         let mut checks = self.checks.iter().filter(|c| c.check == check);
         checks.any(|c| {
-            !c.wanted
-                && (c.listed || c.others)
-                && self
-                    .last_chains(&c.tasks)
-                    .iter()
-                    .all(|chain| self.judged(chain, &c.tasks))
+            let judged = self.judged_chains(&c.tasks);
+            (c.listed || c.others)
+                && !(c.wanted && judged.is_empty())
+                && judged.iter().all(Option::is_some)
         })
     }
 
-    /// Whether the last runs of the check asked for by the name `check` failed
-    /// it on one system. It reads failed then, whatever is left on another,
-    /// but for a branch that reads a flaky key as passed.
+    /// Whether the last runs that judged the check asked for by the name
+    /// `check` failed it on one system. It reads failed then, whatever is left
+    /// on another, but for a branch that reads a flaky key as passed.
     pub(crate) fn failed_somewhere(&self, check: &str) -> bool {
         let mut checks = self.checks.iter().filter(|c| c.check == check);
         checks.any(|c| {
-            let failed =
-                |chain: &Vec<usize>| self.judged(chain, &c.tasks) && !self.passed(chain, &c.tasks);
-            self.last_chains(&c.tasks).iter().any(failed)
+            let judged = self.judged_chains(&c.tasks);
+            let mut judged = judged.iter().flatten();
+            judged.any(|chain| !self.passed(chain, &c.tasks))
         })
     }
 
@@ -690,12 +709,19 @@ impl AskedChecks {
     }
 
     /// The last chain on `system` whose first run holds every one of
-    /// `tasks`; on any system where it is `None`.
-    fn chain_of(&self, tasks: &[String], system: Option<&str>) -> Option<Vec<usize>> {
-        chains(&self.runs).into_iter().rev().find(|chain| {
+    /// `tasks`; on any system where it is `None`. With `judged`, the last that
+    /// is over for them and says what they came to, where there is one.
+    fn chain_of(&self, tasks: &[String], system: Option<&str>, judged: bool) -> Option<Vec<usize>> {
+        let of = |chain: &Vec<usize>| {
             let root = &self.runs[chain[0]];
             (system.is_none() || root.system.as_deref() == system) && self.is_held_by(chain, tasks)
-        })
+        };
+        let mut held: Vec<Vec<usize>> = chains(&self.runs).into_iter().filter(of).collect();
+        let last = held.iter().rposition(|chain| self.judged(chain, tasks));
+        match last.filter(|_| judged) {
+            Some(last) => Some(held.swap_remove(last)),
+            None => held.pop(),
+        }
     }
 }
 
@@ -873,7 +899,7 @@ impl ReadFrom<'_> {
     pub(crate) fn standing(&self, check: &str, tasks: &[String], system: Option<&str>) -> Standing {
         let chain = self
             .entry
-            .and_then(|e| Some((e, e.chain_of(tasks, system)?)));
+            .and_then(|e| Some((e, e.chain_of(tasks, system, self.judged)?)));
         if let Some((e, chain)) = &chain {
             let left = e.tasks_of_all(&e.left(chain));
             if tasks.iter().any(|t| left.contains(t)) {
@@ -1112,6 +1138,9 @@ pub(crate) enum For {
     Ask,
     /// A status, which asks for nothing.
     Status,
+    /// What the check last came to: a status that passes over a run that has
+    /// yet to judge it once more.
+    Found,
 }
 
 impl Sluice<'_> {
@@ -1324,6 +1353,7 @@ impl Sluice<'_> {
             entry,
             host: &self.peer.name,
             unpushing: entry.map(|e| line.unpushing(&e.id)).unwrap_or_default(),
+            judged: to == For::Found,
         };
         let unled = self.unled(line, &tip, &rules)?;
         let checks = asked
@@ -1357,7 +1387,7 @@ impl Sluice<'_> {
     ) -> RunAnswer {
         // The tasks of a tag never asked for are not known, and every run
         // holds all of none.
-        if to == For::Status && check.tasks.is_empty() {
+        if to != For::Ask && check.tasks.is_empty() {
             return RunAnswer::of(Stands::NotAsked, system);
         }
         let asks = || from.entry.into_iter().flat_map(|e| &e.checks);
@@ -1365,7 +1395,7 @@ impl Sluice<'_> {
         let asked = match (to, named) {
             // An ask that waits for a tag stands for each of its tasks, on
             // the systems it is for.
-            (For::Status, named) if !named.is_some_and(|x| x.wanted) => asks()
+            (For::Status | For::Found, named) if !named.is_some_and(|x| x.wanted) => asks()
                 .filter(|x| x.wanted && check.tasks.iter().all(|t| x.tasks.contains(t)))
                 .find(|x| system.is_none() || asked_on(from.rules, &x.check).contains(&system))
                 .or(named),
@@ -1426,6 +1456,8 @@ impl Sluice<'_> {
                 answer
             }
             Standing::Unanswered(last) => match (asked, last) {
+                // Asked for once more, and not judged again yet.
+                (_, Some(failed)) if to == For::Found => failed,
                 // Asked, and no round has taken the ask up.
                 (Some(a), _) if a.wanted => RunAnswer {
                     asked_at: Some(a.at.clone()),
@@ -1442,7 +1474,7 @@ impl Sluice<'_> {
                     ..RunAnswer::of(Stands::Waiting, system)
                 },
                 (_, Some(failed)) => failed,
-                (_, None) if to == For::Status => RunAnswer::of(Stands::NotAsked, system),
+                (_, None) if to != For::Ask => RunAnswer::of(Stands::NotAsked, system),
                 // No event names a system, so a request for this one alone
                 // counts for nothing, and nobody waits for it.
                 (_, None) if from.entry.is_some_and(|e| e.holds_or_passed(&check.tasks)) => {

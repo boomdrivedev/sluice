@@ -984,3 +984,39 @@ fn a_flaky_failure_that_was_cleared_does_not_come_back() {
     assert!(h.doc().asked.len() < 30, "older asks were let go of");
     assert_eq!(failed(&h), []);
 }
+
+/// satisfies: after-merge-checks, "A failure stands while its check runs once
+/// more": somebody asks for a check where the list's run of it failed, and the
+/// failure stands with its log until the new run ends.
+#[test]
+fn a_failure_stands_while_the_check_runs_once_more() {
+    let h = rig(&listing(E2E).replace("flaky = \"fail\"", "flaky = \"pass\""));
+    // An older pass of the list never shows through.
+    let before = merge(&h, 1);
+    settle(&h);
+    assert_eq!(stands(&h, &before, "#e2e"), Stands::Passed);
+    h.w().flaky("a:e2e", &[Outcome::Fail]);
+    let a = merge(&h, 2);
+    settle(&h);
+    let as_it_failed = |h: &Harness| {
+        assert_eq!(failed(h), [("#e2e".to_string(), a.clone())]);
+        let of = after_merge(h).failed.remove(0).check;
+        assert_eq!(of.state, Stands::Failed);
+        assert_eq!(of.why.as_deref(), Some("a:e2e failed"));
+        assert!(of.runs[0].failed[0].log.is_some(), "{of:?}");
+    };
+    as_it_failed(&h);
+
+    h.w().flaky("a:e2e", &[Outcome::Pass]);
+    ask(&h, &a, "#e2e", false);
+    assert_eq!(stands(&h, &a, "#e2e"), Stands::Waiting);
+    as_it_failed(&h);
+    h.w().hold_runs(true);
+    settle(&h);
+    assert_eq!(stands(&h, &a, "#e2e"), Stands::Running);
+    as_it_failed(&h);
+    h.w().hold_runs(false);
+    settle(&h);
+    assert_eq!(stands(&h, &a, "#e2e"), Stands::Passed);
+    assert_eq!(failed(&h), []);
+}

@@ -19,7 +19,7 @@ use crate::records::{
     GateHold, HeldEntry, InStep, KeyHold, LandingCommitRecord, LandingIntent, LandingRefused,
     ListAsk, LostRun, OutboxItem, ProofMissing, QueueStep, Recorded, RecordedTests, RefusedWrite,
     RunLog, RunState, SentBack, State, StoodOn, Submission, SystemRun, Tested, UnprovenKey,
-    WayBack, Withdrawal, KEPT_LIST_ASKS, SETTINGS_CHECK, SUBMISSION_SCHEMA,
+    WayBack, Withdrawal, SETTINGS_CHECK, SUBMISSION_SCHEMA,
 };
 use crate::refused_writes::{command_of, ends};
 use crate::{proof, start_failures};
@@ -1951,9 +1951,7 @@ fn list_asked(line: &mut Line, now: &str, id: &str, revision: &Rev, checks: Vec<
             revision: revision.clone(),
             checks: Vec::new(),
         });
-        let over = line.doc.after_merge_asks.len();
-        let over = over.saturating_sub(KEPT_LIST_ASKS);
-        line.doc.after_merge_asks.drain(..over);
+        line.doc.let_go_of_list_asks();
     }
     let mut asks = line.doc.after_merge_asks.iter_mut().rev();
     if let Some(ask) = asks.find(|a| a.revision == *revision) {

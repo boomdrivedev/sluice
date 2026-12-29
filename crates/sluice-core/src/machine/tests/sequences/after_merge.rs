@@ -10,7 +10,7 @@ use super::super::super::takes::Take;
 use super::super::Kept;
 use super::*;
 use crate::asked::AskedFor;
-use crate::records::{AskedChecks, BranchDoc, KEPT_ASKED, KEPT_LIST_ASKS};
+use crate::records::{AskedChecks, BranchDoc, ListAsk, KEPT_ASKED, KEPT_LIST_ASKS};
 
 /// `a` leads the branch, which has had no landing.
 fn led(hosts: &[&'static str]) -> World {
@@ -508,26 +508,139 @@ fn pruning_keeps_what_the_list_last_found() {
     }
 
     let mut kept = Kept::new();
-    let merges = KEPT_LIST_ASKS + 5;
-    for n in 0..merges {
-        let merged = commit(&format!("merge {n}"));
-        kept.line.doc.merged = Some(merged.clone());
-        let ask = AskList {
-            gate: Gate {
-                at: Rev::new("b0"),
-                rules: rules("a:test"),
-                home: None,
-                before: None,
-            },
-            merged,
-            checks: named(&["a:e2e"]),
-        };
-        kept.make(Request::AskList(ask)).unwrap();
+    for n in 0..KEPT_LIST_ASKS + 5 {
+        merged_again(&mut kept, n, &["a:e2e"]);
     }
     let asks = &kept.line.doc.after_merge_asks;
     assert_eq!(asks.len(), KEPT_LIST_ASKS);
     assert_eq!(asks[0].revision, commit("merge 5"));
     assert!(kept.line.doc.asked.len() <= KEPT_ASKED + 1);
+}
+
+/// The list, `checks`, is asked for at merge `n` of a branch that the host
+/// keeps, where nothing then runs.
+fn merged_again(kept: &mut Kept, n: usize, checks: &[&str]) {
+    let merged = commit(&format!("merge {n}"));
+    kept.line.doc.merged = Some(merged.clone());
+    let ask = AskList {
+        gate: Gate {
+            at: Rev::new("b0"),
+            rules: rules("a:test"),
+            home: None,
+            before: None,
+        },
+        merged,
+        checks: named(checks),
+    };
+    kept.make(Request::AskList(ask)).unwrap();
+}
+
+/// The asks of the list that its newest answer for `check` is read from.
+fn answers(doc: &BranchDoc, check: &str) -> Vec<Rev> {
+    let found = doc.list_answers(check).into_iter();
+    found.map(|(_, a)| a.revision.clone()).collect()
+}
+
+/// A check that failed, and then waits for a machine at more merges than the
+/// records keep asks of the list for, is still read from the ask it failed at,
+/// until it has an answer at a newer one.
+#[test]
+fn a_failure_outlives_the_lists_last_asks() {
+    let mut w = led(&["a"]);
+    let failed = merge(&mut w, 1);
+    let of_list = list(&w, &failed, &["a:gpu"]);
+    w.make(A, of_list);
+    runs(&mut w, &failed, Outcomes::Fail);
+    let of_world = w.line().doc;
+    let mut kept = Kept::new();
+    kept.line.doc.asked = of_world.asked;
+    kept.line.doc.after_merge_asks = of_world.after_merge_asks;
+    let merges = KEPT_LIST_ASKS + 5;
+    for n in 0..merges {
+        merged_again(&mut kept, n, &["a:gpu"]);
+        assert_eq!(answers(&kept.line.doc, "a:gpu"), [failed.clone()], "{n}");
+    }
+    let doc = &kept.line.doc;
+    assert_eq!(doc.after_merge_asks.len(), KEPT_LIST_ASKS + 1);
+    assert_eq!(doc.after_merge_asks[0].revision, failed);
+    // What was passed over is read from the last ones alone.
+    assert_eq!(doc.last_list_asks()[0].revision, commit("merge 5"));
+    assert!(doc.asked.len() <= KEPT_ASKED + 2);
+
+    // It has its answer at the newest, and the old ask goes with the next.
+    let newest = commit(&format!("merge {}", merges - 1));
+    let of = kept.line.doc.asked.iter_mut();
+    let of = of.rev().find(|a| a.revision == newest).unwrap();
+    of.checks[0].wanted = false;
+    assert_eq!(answers(&kept.line.doc, "a:gpu"), [newest]);
+    merged_again(&mut kept, merges, &["a:gpu"]);
+    let doc = &kept.line.doc;
+    assert_eq!(doc.after_merge_asks.len(), KEPT_LIST_ASKS);
+    assert!(!doc.list_asked_at(&failed));
+
+    // One that fails on one system at each merge, and never runs on another,
+    // keeps two asks beyond the last ones, however many there were.
+    let mut doc = w.line().doc;
+    let mut on_one = doc.asked[0].clone();
+    let mut waits = on_one.runs[0].clone();
+    on_one.runs[0].system = Some("linux-x64".into());
+    waits.system = Some("macos-arm64".into());
+    waits.state = RunState::Closed;
+    (waits.claim, waits.ended) = (None, None);
+    on_one.runs.push(waits);
+    for n in 0..KEPT_LIST_ASKS + 5 {
+        let revision = commit(&format!("merge {n}"));
+        doc.after_merge_asks.push(ListAsk {
+            revision: revision.clone(),
+            checks: vec!["a:gpu".into()],
+        });
+        doc.asked.push(AskedChecks {
+            id: format!("merge {n}"),
+            revision,
+            ..on_one.clone()
+        });
+    }
+    doc.let_go_of_list_asks();
+    let asks: Vec<&Rev> = doc.after_merge_asks.iter().map(|a| &a.revision).collect();
+    assert_eq!(asks.len(), KEPT_LIST_ASKS + 2);
+    assert_eq!(asks[..2], [&failed, &commit("merge 4")]);
+}
+
+/// Somebody asks once more for a check where the list's run of it failed. That
+/// failure stays the list's newest answer until the new run ends, and pruning
+/// keeps it meanwhile, with the pass that cleared it.
+#[test]
+fn a_second_ask_leaves_the_lists_answer_until_its_run_ends() {
+    let mut w = led(&["a"]);
+    let failed = merge(&mut w, 1);
+    let of_list = list(&w, &failed, &["a:e2e"]);
+    w.make(A, of_list);
+    runs(&mut w, &failed, Outcomes::Fail);
+    let newer = commit("newer");
+    let ask = person(&w, &newer, &["a:e2e"]);
+    w.make(A, ask);
+    runs(&mut w, &newer, Outcomes::Pass);
+
+    let stands = |w: &World| {
+        let doc = crowded(w.line().doc);
+        assert_eq!(answers(&doc, "a:e2e"), [failed.clone()]);
+        assert!(entry(w, &failed).failed_somewhere("a:e2e"));
+        assert!(doc.asked_at(&newer).is_some(), "the pass that cleared it");
+    };
+    stands(&w);
+    let ask = person(&w, &failed, &["a:e2e"]);
+    w.make(A, ask);
+    assert!(entry(&w, &failed).checks[0].wanted);
+    stands(&w);
+    open(&mut w, &failed);
+    assert_eq!(entry(&w, &failed).runs[1].state, RunState::Open);
+    stands(&w);
+    let claim = claim(&w, A, &failed, 1);
+    w.make(A, claim);
+    stands(&w);
+    ends(&mut w, A, &failed, 1, Some(Outcomes::Pass));
+    let of = entry(&w, &failed);
+    assert!(of.has_answer("a:e2e") && !of.failed_somewhere("a:e2e"));
 }
 
 /// `doc` after thirty more asks of another check ended and it was pruned.

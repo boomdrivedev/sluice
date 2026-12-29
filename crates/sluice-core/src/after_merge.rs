@@ -110,7 +110,8 @@ impl Sluice<'_> {
     /// The first commit after `at` that the list asked for `check` at, where
     /// it asked for it at `at` or before too.
     fn passed_over_for(&self, line: &Line, check: &str, at: &Rev) -> Result<Option<Rev>> {
-        let asks = line.doc.after_merge_asks.iter();
+        // An older one that is kept for its answer has asks let go of after it.
+        let asks = line.doc.last_list_asks().iter();
         let asks = asks.filter(|ask| ask.checks.iter().any(|c| c == check));
         let mut before = false;
         for ask in asks {
@@ -149,7 +150,7 @@ impl Sluice<'_> {
         };
         let mut checks = Vec::new();
         if let Some(revision) = &revision {
-            checks = self.list_at(line, revision, list)?.checks;
+            checks = self.list_at(line, revision, list, For::Status)?.checks;
             for check in &mut checks {
                 if check.state == Stands::NotAsked {
                     check.why = self.why_not_asked(line, revision, &check.check);
@@ -164,10 +165,10 @@ impl Sluice<'_> {
         }))
     }
 
-    /// Where each of `checks` stands at `revision`, as a status reads it.
-    fn list_at(&self, line: &Line, revision: &Rev, checks: &[String]) -> Result<Answer> {
+    /// Where each of `checks` stands at `revision`, read for `to`.
+    fn list_at(&self, line: &Line, revision: &Rev, checks: &[String], to: For) -> Result<Answer> {
         let asked = asked_at(line, revision, checks);
-        self.answer_from(line, &asked, For::Status)
+        self.answer_from(line, &asked, to)
     }
 
     /// Why the list asked for nothing by the name `check` at `revision`: this
@@ -200,7 +201,8 @@ impl Sluice<'_> {
 
     /// Each check of `list` whose newest answer at a commit that the list
     /// asked for it at is a failure, unless it passed at a commit that holds
-    /// that one, whoever asked. A request with `--again` says nothing of it.
+    /// that one, whoever asked. A request with `--again` says nothing of it,
+    /// and one more run at either commit nothing until it ends.
     fn failed_after_merge(&self, line: &Line, list: &[String]) -> Result<Vec<FailedAfterMerge>> {
         let mut read: BTreeMap<(Rev, String), CheckAnswer> = BTreeMap::new();
         let mut answer = |at: &Rev, check: &String| -> Result<CheckAnswer> {
@@ -208,7 +210,7 @@ impl Sluice<'_> {
             if let Some(found) = read.get(&key) {
                 return Ok(found.clone());
             }
-            let of = self.list_at(line, at, std::slice::from_ref(check))?;
+            let of = self.list_at(line, at, std::slice::from_ref(check), For::Found)?;
             let of = of.checks.into_iter().next().expect("one answer for one");
             read.insert(key, of.clone());
             Ok(of)
@@ -216,16 +218,11 @@ impl Sluice<'_> {
         let names = |a: &&AskedChecks, check: &String| a.checks.iter().any(|c| c.check == *check);
         let mut failed = Vec::new();
         for check in list {
-            let asks = line.doc.after_merge_asks.iter().rev();
             let mut found = None;
-            for ask in asks.filter(|ask| ask.checks.contains(check)) {
-                let kept = line.doc.asked_at(&ask.revision);
-                if !kept.is_some_and(|a| names(&a, check)) {
-                    continue;
-                }
-                let of = answer(&ask.revision, check)?;
+            for (_, a) in line.doc.list_answers(check) {
+                let of = answer(&a.revision, check)?;
                 if of.state.ended() {
-                    found = Some((ask.revision.clone(), of));
+                    found = Some((a.revision.clone(), of));
                     break;
                 }
             }

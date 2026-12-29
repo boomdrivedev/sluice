@@ -154,8 +154,9 @@ place of what waits. No host claims a run whose every check is `listed`, not
 ### D5. Passed over
 
 The state keeps the list's last 200 asks, each its revision and names, in order,
-apart from the asks that are pruned. For a check with no result that counts and
-no ask that stands at commit X, a status reads:
+apart from the asks that are pruned. Older ones stay only for a failure (D6), and
+nothing here reads them, since the asks after them are gone. For a check with no
+result that counts and no ask that stands at commit X, a status reads:
 
 - Y, the oldest of those asks that names the check at another commit that holds X;
 - P, one before Y that names the check at X or at a commit that X holds.
@@ -185,7 +186,13 @@ built from the records and the results, through `answer_from`, which `sluice che
 - **Failures.** For each name of the list, the newest ask of the list with an
   ended answer. Where that is a failure, it stands unless a kept plain ask at a
   commit that holds that one passed the check. The newest ask's own failure shows
-  in both places, so a reader finds every failure in one.
+  in both places, so a reader finds every failure in one. A check that is asked
+  for once more at such a commit stands there as its last ended run left it until
+  the new run ends, so a second ask hides no failure and brings none back.
+
+One function of the branch's records, `list_answers`, names the asks that a
+check's newest answer is read from. The status reads the results of those alone,
+and pruning keeps them.
 
 `prune_asked` keeps every ask that this can be read from. The records do not say
 which answer is a pass: that is read from the results by the policy, and a run
@@ -202,8 +209,17 @@ holds which. So for each check that the list asked for it keeps:
   part in that older ask, its place says nothing, and the one before it is taken.
 
 So a failure outlives twenty later asks, with its log, and so does the pass that
-cleared it, and the status picks. They go as the list gets newer answers, or once
-the failure's ask is no more among the list's last 200 (D5).
+cleared it, and the status picks. They go as the list gets newer answers.
+
+A failure stands until the check passes, however often the list is asked for
+since. So as the list lets go of its asks before the last 200 (D5), it keeps of
+those older ones, for each check with no answer on every system since, the newest
+that its answer is read from and the one with an answer on every system. That is
+two asks for each name at most. It keeps one with a run still to end too.
+
+Not taken: a failure that goes after 200 asks of the list. The claim has it stand
+until the check passes or leaves the list, and a check that waits for a machine
+would lose its failure with no pass.
 
 In words, after the queue's rows:
 
@@ -272,8 +288,8 @@ for what somebody acts on.
 - **The document of a branch's state grows.** It is the body of a row of
   `queue_documents`, in the host's own database, made from the events alone, and
   the state page describes it. It gains `merged`, `after_merge_asks` (the list's
-  last 200 asks, each `revision` and `checks`), and in each of
-  `asked[].checks[]`, `listed` and `others`. Each is left out where it is empty or
+  last 200 asks and the older ones of D6, each `revision` and `checks`), and in
+  each of `asked[].checks[]`, `listed` and `others`. Each is left out where it is empty or
   false.
 - A document that an earlier sluice wrote reads with none of them: nothing merged
   yet, and each check asked for by somebody other than the list. The landing that
@@ -287,7 +303,7 @@ for what somebody acts on.
   overview` and `sluice check` each only gain what D5, D6 and D7 name.
 
 Not taken: a table of the list's asks. It would change the schema of every host's
-database for at most 200 short lines of one document.
+database for little more than 200 short lines of one document.
 
 ### D9. The draft documentation
 

@@ -1302,7 +1302,8 @@ pub struct ListAsk {
     pub checks: Vec<String>,
 }
 
-/// How many asks of its list a branch's records keep.
+/// How many asks of its list a branch's records keep, but for those that what
+/// the list last found is read from ([`BranchDoc::let_go_of_list_asks`]).
 pub const KEPT_LIST_ASKS: usize = 200;
 
 impl AskedChecks {
@@ -1622,7 +1623,9 @@ pub struct BranchDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<Rev>,
     /// The last [`KEPT_LIST_ASKS`] asks of the branch's `after_merge`, oldest
-    /// first, apart from [`BranchDoc::asked`], which lets go of old ones.
+    /// first, and before them each older one that a standing failure can be
+    /// read from. They are apart from [`BranchDoc::asked`], which lets go of
+    /// old ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after_merge_asks: Vec<ListAsk>,
     /// What the events of the branch name by ids of their own.
@@ -1920,40 +1923,86 @@ impl BranchDoc {
         self.asked.iter().any(AskedChecks::list_goes)
     }
 
+    /// The asks of the list that its newest answer for `check` is read from,
+    /// the newest first, each with its place among the list's asks: each that
+    /// failed on one system, back to the first with an answer on every system.
+    /// What a check that runs once more came to before counts until the new
+    /// run ends. Both the status and what is kept for it read this, so that
+    /// the two take one ask as the newest answer.
+    pub(crate) fn list_answers(&self, check: &str) -> Vec<(usize, &AskedChecks)> {
+        let mut answers = Vec::new();
+        for (n, ask) in self.after_merge_asks.iter().enumerate().rev() {
+            if !ask.checks.iter().any(|c| c == check) {
+                continue;
+            }
+            let Some(a) = self.asked_at(&ask.revision) else {
+                continue;
+            };
+            let whole = a.has_answer(check);
+            if whole || a.failed_somewhere(check) {
+                answers.push((n, a));
+            }
+            if whole {
+                break;
+            }
+        }
+        answers
+    }
+
+    /// Every name that the list's kept asks were for.
+    fn list_names(&self) -> BTreeSet<&String> {
+        let asks = self.after_merge_asks.iter();
+        asks.flat_map(|ask| &ask.checks).collect()
+    }
+
+    /// The last [`KEPT_LIST_ASKS`] asks of the list, oldest first, with none
+    /// left out between them.
+    pub(crate) fn last_list_asks(&self) -> &[ListAsk] {
+        let asks = &self.after_merge_asks;
+        &asks[asks.len().saturating_sub(KEPT_LIST_ASKS)..]
+    }
+
+    /// Let go of the list's asks before the last [`KEPT_LIST_ASKS`]. A failure
+    /// stands until the check passes, however often the list is asked for
+    /// since, so of each check's [`BranchDoc::list_answers`] among them the
+    /// newest and the oldest stay, two for each name at most: the oldest is
+    /// the one with an answer on every system. So does each ask with a run
+    /// still to end.
+    pub(crate) fn let_go_of_list_asks(&mut self) {
+        let over = self.after_merge_asks.len() - self.last_list_asks().len();
+        if over == 0 {
+            return;
+        }
+        let mut kept = BTreeSet::new();
+        for check in self.list_names() {
+            let answers = self.list_answers(check).into_iter();
+            let old: Vec<usize> = answers.map(|(n, _)| n).filter(|n| *n < over).collect();
+            kept.extend(old.first().into_iter().chain(old.last()));
+        }
+        let runs = |ask: &ListAsk| self.asked_at(&ask.revision).is_some_and(|a| !a.ended());
+        let asks = self.after_merge_asks.iter().enumerate();
+        let asks = asks.filter(|(n, ask)| *n >= over || kept.contains(n) || runs(ask));
+        self.after_merge_asks = asks.map(|(_, ask)| ask.clone()).collect();
+    }
+
     /// The asks that the status can read what the list last found from, by
-    /// their ids. The status takes the newest ask of the list with an answer,
-    /// and a pass at a commit that holds that one clears a failure. The
-    /// records do not say which answer is a pass, since that is read from the
-    /// results by the policy, nor which commit holds which. So for each check
-    /// that the list asked for these are kept:
+    /// their ids. A pass at a commit that holds the one of the newest answer
+    /// clears a failure. The records do not say which answer is a pass, since
+    /// that is read from the results by the policy, nor which commit holds
+    /// which. So for each check that the list asked for these are kept:
     ///
-    /// - the newest ask of the list with an answer on every system, and each
-    ///   newer one that failed on one;
+    /// - its [`BranchDoc::list_answers`];
     /// - each ask of anybody with an answer, where it can be of a commit that
     ///   holds the oldest of those.
     fn list_found(&self) -> BTreeSet<String> {
-        let asks = &self.after_merge_asks;
-        let checks: BTreeSet<&String> = asks.iter().flat_map(|ask| &ask.checks).collect();
         let mut kept = BTreeSet::new();
-        for check in checks {
-            let mut oldest = None;
-            for (n, ask) in asks.iter().enumerate().rev() {
-                let Some(a) = self.asked_at(&ask.revision) else {
-                    continue;
-                };
-                let whole = a.has_answer(check);
-                if whole || a.failed_somewhere(check) {
-                    kept.insert(a.id.clone());
-                    oldest = Some(n);
-                }
-                if whole {
-                    break;
-                }
-            }
-            let Some(oldest) = oldest else {
+        for check in self.list_names() {
+            let answers = self.list_answers(check);
+            let Some((oldest, _)) = answers.last() else {
                 continue;
             };
-            let since = self.asked_before_merge(oldest);
+            kept.extend(answers.iter().map(|(_, a)| a.id.clone()));
+            let since = self.asked_before_merge(*oldest);
             let can_hold = self.asked[since..].iter().filter(|a| !a.again);
             let answered = can_hold.filter(|a| a.has_answer(check));
             kept.extend(answered.map(|a| a.id.clone()));
