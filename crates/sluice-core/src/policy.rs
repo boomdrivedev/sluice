@@ -411,6 +411,11 @@ pub struct Rules {
     /// The line of `.config/sluice.toml` each of `require` is written on,
     /// in the same order, so a refusal can name it.
     pub require_lines: Vec<usize>,
+    /// `after_merge`: the checks that run after each merge, at the merged
+    /// commit, named as `require` names them, each once and in the order
+    /// written. No gate and no landing reads it
+    /// (`the-policy-names-the-checks-that-run-after-each-merge@a2f57776ffc8`).
+    pub after_merge: Vec<String>,
     /// `policy`: auto, or manual, where a submission waits for an approval
     /// of its head.
     pub policy: Promotion,
@@ -698,6 +703,7 @@ impl Default for Rules {
         Rules {
             require: Vec::new(),
             require_lines: Vec::new(),
+            after_merge: Vec::new(),
             policy: Promotion::Auto,
             approvers: Vec::new(),
             approvals: 1,
@@ -812,6 +818,7 @@ struct RulesForm {
     require: Option<Vec<toml::Spanned<String>>>,
     /// The gate's old word for `require`, read as it with a warning.
     required: Option<Vec<toml::Spanned<String>>>,
+    after_merge: Option<Vec<String>>,
     policy: Option<String>,
     approvers: Option<Vec<String>>,
     approvals: Option<i64>,
@@ -1262,17 +1269,23 @@ impl Policy {
                 .iter()
                 .map(|e| line_at(text, e.span().start))
                 .collect();
+            // The suite's command is named by its check.
+            let check = |name: String| match suite == Some(&name) {
+                true => command_check(&name),
+                false => name,
+            };
+            let mut after_merge: Vec<String> = Vec::new();
+            for name in r.after_merge.unwrap_or_default().into_iter().map(check) {
+                if !after_merge.contains(&name) {
+                    after_merge.push(name);
+                }
+            }
             branches.push((
                 pattern,
                 Rules {
-                    require: require
-                        .into_iter()
-                        .map(|e| match suite == Some(e.get_ref()) {
-                            true => command_check(e.get_ref()),
-                            false => e.into_inner(),
-                        })
-                        .collect(),
+                    require: require.into_iter().map(|e| check(e.into_inner())).collect(),
                     require_lines,
+                    after_merge,
                     policy,
                     approvers,
                     approvals,
@@ -2124,6 +2137,9 @@ fn held_by_the_store(
         let at = format!("[branches.\"{pattern}\"]");
         for check in &rules.require {
             asked(format!("{at} require: a check"), check)?;
+        }
+        for check in &rules.after_merge {
+            asked(format!("{at} after_merge: a check"), check)?;
         }
         for approver in &rules.approvers {
             asked(format!("{at} approvers: a member id"), approver)?;
@@ -3129,6 +3145,54 @@ hold = "5m"
         let bolt = p.rules_for("bolt/x").unwrap().unwrap();
         assert!(bolt.require.is_empty() && bolt.require_lines.is_empty());
         assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    }
+
+    /// A branch's table names the checks that run after each merge with
+    /// `after_merge`, each once and in order, for a pattern of branches too.
+    /// A table with none, or an empty one, runs none. A name that `require`
+    /// could not hold is refused, naming the table and the key; the suite's
+    /// command is named as `require` names it; and no gate tells of the list
+    /// (after-merge-checks, "A branch's table names the checks that run after
+    /// each merge").
+    #[test]
+    fn a_branchs_list_of_checks_after_a_merge_is_read() {
+        let p = Policy::parse(
+            "[branches.main]\n\
+             require = [\"#unit\"]\n\
+             after_merge = [\"#integration\", \"app:e2e\", \"#integration\"]\n\n\
+             [branches.\"bolt/*\"]\n\
+             after_merge = [\"#integration\"]\n\n\
+             [branches.next]\n\
+             after_merge = []\n\n\
+             [branches.old]\n\
+             require = [\"#unit\"]\n",
+        )
+        .unwrap();
+        let list = |branch: &str| p.rules_for(branch).unwrap().unwrap().after_merge.clone();
+        assert_eq!(list("main"), ["#integration", "app:e2e"]);
+        assert_eq!(list("bolt/x"), ["#integration"]);
+        assert!(list("next").is_empty() && list("old").is_empty());
+        assert_eq!(p.rules_for("main").unwrap().unwrap().require, ["#unit"]);
+
+        let gates = crate::machine::Gates::of(&p);
+        let told: Vec<&String> = gates.patterns.iter().flat_map(|g| &g.checks).collect();
+        assert_eq!(told, ["#unit", "#unit"]);
+
+        let broken = "[branches.main]\nafter_merge = [\"a:test\\nb:test\"]\n";
+        let said = format!("{:#}", Policy::parse(broken).unwrap_err());
+        assert!(
+            said.contains("[branches.\"main\"] after_merge") && said.contains("line break"),
+            "{said}"
+        );
+
+        let command = format!("cargo test {}", "--exclude a".repeat(20));
+        let suite = Policy::parse(&format!(
+            "[tests]\nrunner = \"command\"\ncommand = {command:?}\n\n\
+             [branches.main]\nafter_merge = [{command:?}]\n"
+        ))
+        .unwrap();
+        let rules = suite.rules_for("main").unwrap().unwrap();
+        assert_eq!(rules.after_merge, [command_check(&command)]);
     }
 
     /// The branch patterns that name no check under the moon runner: a
