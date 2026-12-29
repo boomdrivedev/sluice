@@ -514,6 +514,27 @@ mod tests {
         }
     }
 
+    /// What a push that failed said holds no secret the host gives its runs,
+    /// one that the cut falls inside among them, and none of it is given
+    /// where the host's settings do not read.
+    #[test]
+    fn a_failed_pushs_words_hold_no_secret() {
+        let made = "made-up-by-this-test";
+        let scrub = || {
+            let given = [("CACHE_PASSWORD".to_string(), made.to_string())];
+            Ok(Scrub::with(std::iter::empty(), given.into_iter()))
+        };
+        let refused = format!("refused {made}\n");
+        let clean = "refused [redacted]";
+        assert_eq!(said_by(refused.as_bytes(), b"", scrub()), clean);
+        assert_eq!(said_by(b"", refused.as_bytes(), scrub()), clean);
+        let long = format!("{made}{}", "x".repeat(SAID_MOST - 5));
+        let said = said_by(long.as_bytes(), b"", scrub());
+        assert!(!said.contains("test"), "{said}");
+        let unread = said_by(refused.as_bytes(), b"", Err(anyhow::anyhow!("unread")));
+        assert_eq!(unread, NOT_SHOWN);
+    }
+
     /// satisfies: `a-run-takes-the-same-steps-on-every-machine@3b672e481dce`:
     /// a push gets one folder of the files that the signed result names, each
     /// with the digest that it gives, and the signed result in its stored
@@ -580,27 +601,6 @@ mod tests {
             let (words, _) = refused(&signed(&[("aa11.link", "x")]), 1 << 20);
             assert!(words.contains("no regular file"), "{words}");
         })
-    }
-
-    /// What a push that failed said holds no secret the host gives its runs,
-    /// one that the cut falls inside among them, and none of it is given
-    /// where the host's settings do not read.
-    #[test]
-    fn a_failed_pushs_words_hold_no_secret() {
-        let made = "made-up-by-this-test";
-        let scrub = || {
-            let given = [("CACHE_PASSWORD".to_string(), made.to_string())];
-            Ok(Scrub::with(std::iter::empty(), given.into_iter()))
-        };
-        let refused = format!("refused {made}\n");
-        let clean = "refused [redacted]";
-        assert_eq!(said_by(refused.as_bytes(), b"", scrub()), clean);
-        assert_eq!(said_by(b"", refused.as_bytes(), scrub()), clean);
-        let long = format!("{made}{}", "x".repeat(SAID_MOST - 5));
-        let said = said_by(long.as_bytes(), b"", scrub());
-        assert!(!said.contains("test"), "{said}");
-        let unread = said_by(refused.as_bytes(), b"", Err(anyhow::anyhow!("unread")));
-        assert_eq!(unread, NOT_SHOWN);
     }
 
     /// The folder of a run's files is one word of the push command, whatever
