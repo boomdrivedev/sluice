@@ -272,8 +272,11 @@ database for at most 200 short lines of one document.
 ### D9. The draft documentation
 
 The configuration reference gains this section after `### require`, as written
-here. It is the setting's draft documentation, which the person reads before the
-change is built (`a-settings-names-are-settled-on-its-draft-documentation@0a38fb85ae53`).
+here. It is the setting's draft documentation
+(`a-settings-names-are-settled-on-its-draft-documentation@0a38fb85ae53`). The
+drive's design agent read it for the build, and the person reads the page once,
+before a release. The order for an older sluice stands last, under a heading of
+its own, so that it stops no new reader.
 
 > ### `after_merge`
 >
@@ -308,6 +311,8 @@ change is built (`a-settings-names-are-settled-on-its-draft-documentation@0a38fb
 >
 > A name that no task has stops no merge and no other check. The status shows it
 > as not asked.
+>
+> #### Coming from an older sluice
 >
 > A sluice older than the release that reads `after_merge` refuses the whole
 > policy. Take it in this order:
