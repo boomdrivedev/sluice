@@ -374,7 +374,11 @@ impl Pooled {
     /// `f` as a job of a workflow run that was started on `main`.
     fn of_workflow<T>(&self, f: impl FnOnce() -> T) -> T {
         let sha = self.f.world.tip("main").to_string();
-        let vars = [("GITHUB_SHA".to_string(), sha)];
+        let vars = [
+            ("GITHUB_SHA".to_string(), sha),
+            ("GITHUB_SERVER_URL".to_string(), "https://github.com".into()),
+            ("GITHUB_REPOSITORY".to_string(), "acme/shop".into()),
+        ];
         sluice::caller::as_caller(vars.into(), f)
     }
 
@@ -1115,6 +1119,9 @@ fn a_failed_check_is_signed_as_a_fail() {
         let (code, said) = p.job_sign().unwrap();
         assert_eq!(code, 0, "{said}");
         let signed = p.signed();
+        // The repository that GitHub names to the job.
+        let repository = signed.run.repository.as_ref().map(|at| at.as_str());
+        assert_eq!(repository, Some("https://github.com/acme/shop"));
         let of = |check: &str| {
             let mut results = signed.run.results.iter();
             results.find(|r| r.check == check).map(|r| r.outcome)
@@ -1374,7 +1381,10 @@ fn the_lead_records_a_signed_result_whole() {
         };
         let left = bundle(&signed);
         assert_eq!(run.signer, "forge");
-        let proof = serde_json::json!({ "certificate": { "rawBytes": "AA==" } });
+        let proof = serde_json::json!({
+            "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+            "verificationMaterial": { "certificate": { "rawBytes": "AA==" } },
+        });
         assert_eq!(run.material, Some(proof));
         assert_eq!(run.signatures, [(None, "c2lnbmVk".to_string())]);
         let statement = sluice::pool_hand_over::statement_in(&left).unwrap();

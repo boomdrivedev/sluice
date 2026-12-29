@@ -23,6 +23,7 @@ use super::workflows;
 use crate::pool_hand_over::{verified, RunInputs, Start};
 use crate::profiles::checks::{Asked, Gone, Handed, Launcher, Signed};
 use crate::profiles::pushed_refs::remote_url;
+use crate::signing::address::Address;
 
 pub struct Actions {
     app: Arc<App>,
@@ -317,10 +318,11 @@ impl Launcher for Actions {
         let by = field(asked.signer, "workflow")?;
         let on = ref_of(asked.signer);
         let identity = Identity::workflow(&repo.owner, &repo.name, &by, &on);
+        let own = Address::of_remote(&repo.https());
         let mut signed = None;
         for bundle in signed_bundles(&self.app, &repo, id).map_err(gone)? {
             let bundle = bundle.map_err(gone)?;
-            let read = verified(&bundle, &identity, &asked.of)
+            let read = verified(&bundle, &identity, own.as_ref(), &asked.of)
                 .map(|run| Box::new(Signed { run, bundle }))
                 .map_err(|e| format!("its signed result counts for nothing: {e:#}"));
             let counts = read.is_ok();

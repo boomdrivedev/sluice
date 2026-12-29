@@ -64,6 +64,7 @@
         "name": "executor",
         "content": "Y29udGFpbmVy",
         "annotations": {
+          "repository": "https://github.com/acme/shop",
           "platform": "x86_64-linux",
           "system": "linux-x64",
           "confined": true,

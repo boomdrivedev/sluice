@@ -82,7 +82,8 @@ pub fn sign(envelope: &mut Envelope, signer: &str, key: &PrivateKey) -> Result<(
 }
 
 /// The principal of the first allowed signer whose key made one of the
-/// envelope's signatures over exactly its payload, in this namespace.
+/// envelope's signatures over exactly its payload, in this namespace. A
+/// signature in another form than the file that `ssh-keygen` writes is none.
 pub fn verify<'a>(envelope: &Envelope, allowed: &'a [Allowed]) -> Result<Option<&'a Allowed>> {
     let msg = envelope.signed_bytes()?;
     for s in &envelope.signatures {
@@ -93,6 +94,9 @@ pub fn verify<'a>(envelope: &Envelope, allowed: &'a [Allowed]) -> Result<Option<
         let Ok(sig) = SshSig::from_pem(pem) else {
             continue;
         };
+        if sig.to_pem(LineEnding::LF).ok().as_deref() != Some(pem) {
+            continue;
+        }
         for a in allowed {
             if a.key.key_data() == sig.public_key() && a.key.verify(NAMESPACE, &msg, &sig).is_ok() {
                 return Ok(Some(a));
@@ -161,6 +165,36 @@ mod tests {
         e.sign_with("box", "", sig.to_pem(LineEnding::LF).unwrap().as_bytes());
         let list = allowed(&line("box", &k)).unwrap();
         assert!(verify(&e, &list).unwrap().is_none());
+    }
+
+    /// `sig` is the base64 of the `.sig` file as `ssh-keygen` writes it. The
+    /// example was signed by `ssh-keygen`: sluice writes the same signature in
+    /// the same bytes, and reads the bare signature, or the file with other
+    /// ends of its lines, as none.
+    #[test]
+    fn a_signature_is_the_file_that_ssh_keygen_writes() {
+        let example = include_str!("../../tests/signing/run-with-files/signed-run.json");
+        let example: Envelope = serde_json::from_str(example).unwrap();
+        let file = example.signatures[0].bytes().unwrap();
+        let sig = SshSig::from_pem(&file).unwrap();
+        assert_eq!(sig.to_pem(LineEnding::LF).unwrap().as_bytes(), file);
+
+        let k = key();
+        let mut e = Envelope::new(IN_TOTO, b"{\"run\":1}");
+        sign(&mut e, "box", &k).unwrap();
+        let list = allowed(&line("box", &k)).unwrap();
+        assert!(verify(&e, &list).unwrap().is_some());
+        let file = e.signatures[0].bytes().unwrap();
+        assert!(file.starts_with(b"-----BEGIN SSH SIGNATURE-----\n"));
+        assert!(file.ends_with(b"-----END SSH SIGNATURE-----\n"));
+        let sig = SshSig::from_pem(&file).unwrap();
+        let bare = sig.signature_bytes().to_vec();
+        let crlf = sig.to_pem(LineEnding::CRLF).unwrap().into_bytes();
+        for (form, other) in [("bare", bare), ("crlf", crlf)] {
+            let mut changed = Envelope::new(IN_TOTO, b"{\"run\":1}");
+            changed.sign_with("box", "", &other);
+            assert!(verify(&changed, &list).unwrap().is_none(), "{form}");
+        }
     }
 
     #[test]

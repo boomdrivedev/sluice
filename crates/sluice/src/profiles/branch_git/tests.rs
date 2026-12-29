@@ -596,6 +596,44 @@ fn clone_at(world: &World, address: &str) -> ScratchRepo {
     a
 }
 
+/// `each-claim-that-timber-signs-names-its-repository-and-its-component@073e6f40211d`,
+/// for sluice's own records: a host names the repository of the branch's
+/// remote in what it signs, however the remote is written, and a clone of
+/// another repository that lists the same key counts none of it.
+#[test]
+fn a_hosts_result_counts_only_in_the_repository_that_it_names() {
+    crate::in_kit(|kit, _| {
+        let k = key();
+        let policy = signers_policy(&[("box", &[&k])]);
+        let clone = |name: &str, address: &str| {
+            let world = under(&kit, name, &policy);
+            let a = clone_at(&world, address);
+            (world, a)
+        };
+        let (shop, a) = clone("bg-shop", "git@github.com:acme/shop.git");
+        let (same, b) = clone("bg-shop-too", "https://github.com/Acme/Shop");
+        let (site, c) = clone("bg-site", "https://github.com/acme/site.git");
+        let runs = signed(&kit, &shop, &a, ("box", &k), ("a:test", "main"));
+        let body = envelope(&runs[0]).body().unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body["predicate"]["configuration"][1]["annotations"]["repository"],
+            "https://github.com/acme/shop"
+        );
+        assert_eq!(counted(&host(&shop, &a), "main", &runs), ["a:test"]);
+        assert_eq!(counted(&host(&same, &b), "main", &runs), ["a:test"]);
+        assert!(counted(&host(&site, &c), "main", &runs).is_empty());
+        // On a path of the computer's own a repository has no address, which
+        // its results say, and none of a repository that has one counts there.
+        let local = under(&kit, "bg-path", &policy);
+        let d = local.clone("a");
+        assert!(counted(&host(&local, &d), "main", &runs).is_empty());
+        let none = signed(&kit, &local, &d, ("box", &k), ("a:test", "main"));
+        assert_eq!(counted(&host(&local, &d), "main", &none), ["a:test"]);
+        assert!(counted(&host(&shop, &a), "main", &none).is_empty());
+    })
+}
+
 /// A run that a `github` signer's workflow signed is verified from its record
 /// alone, by the identity that the branch's policy and remote name. One that
 /// holds no material counts for nothing, and so does every run where the remote
@@ -622,7 +660,7 @@ fn a_github_signers_run_counts_only_with_its_own_bundle() {
         assert_eq!(*identity, ours);
         // The signature holds, and what is left to refuse is that the
         // recorded statement is of a package.
-        let read = crate::signing::runs::verify("forge", &signers["forge"], &run);
+        let read = crate::signing::runs::verify("forge", &signers["forge"], None, &run);
         let said = format!("{:#}", read.unwrap_err());
         assert!(said.contains("the signed statement is no run's"), "{said}");
         let unnamed = SignedRun {
@@ -719,7 +757,7 @@ fn a_workflows_signature_is_verified_again_from_the_events_alone() {
             assert_eq!(whole.is_ok(), *counts, "{name}: {whole:?}");
 
             let mut material = read.material.clone().unwrap();
-            let certificate = &mut material["certificate"]["rawBytes"];
+            let certificate = &mut material["verificationMaterial"]["certificate"]["rawBytes"];
             let mut bytes = certificate.as_str().expect("a certificate").to_string();
             let middle = bytes.len() / 2;
             let other = match bytes.as_bytes()[middle] {
@@ -733,7 +771,7 @@ fn a_workflows_signature_is_verified_again_from_the_events_alone() {
                 ..read
             };
             let key = SignerKey::Keyless(Some(identity.clone()));
-            let said = crate::signing::runs::verify("forge", &key, &changed).unwrap_err();
+            let said = crate::signing::runs::verify("forge", &key, None, &changed).unwrap_err();
             assert!(
                 !format!("{said:#}").contains("is no run's"),
                 "{name}: the signature is refused, and not what it signs: {said:#}"
