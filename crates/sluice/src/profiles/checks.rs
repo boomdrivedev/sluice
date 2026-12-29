@@ -1272,8 +1272,9 @@ fn fetch_call(cx: &Context, argv: &[&str]) -> EquipStep {
 }
 
 /// What a check may need of sluice's own environment: paths, the user,
-/// the locale, the terminal, and the tool homes `PATH` points into.
-const KEEP: [&str; 10] = [
+/// the locale, the terminal, the tool homes `PATH` points into, and where
+/// moon's plugins come from.
+const KEEP: [&str; 11] = [
     "PATH",
     "HOME",
     "USER",
@@ -1285,6 +1286,9 @@ const KEEP: [&str; 10] = [
     // A proto shim on PATH resolves its tool under its home.
     "PROTO_HOME",
     "MOON_HOME",
+    // Where moon fetches its own plugins from, which a fresh moon home has
+    // none of. It names the registry's owner and changes no check.
+    "MOON_BUILTIN_REGISTRY_NAMESPACE",
 ];
 
 /// Whether a run keeps `name` of the environment it is started from, `KEEP`
@@ -5620,6 +5624,33 @@ mod tests {
             ]
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .into()
+        );
+    }
+
+    /// Of moon's own variables a run keeps its home and where its plugins
+    /// come from, and none that could change what a check does.
+    #[test]
+    fn a_run_keeps_where_moons_plugins_come_from_and_no_setting_of_moons() {
+        let request = run_request(equipped_by("command", false));
+        let caller = [
+            ("MOON_BUILTIN_REGISTRY_NAMESPACE", "titon"),
+            ("MOON_CACHE", "off"),
+            ("MOON_HOME", "/moon-home"),
+            ("MOON_LOG", "trace"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        let env = with_run_env(caller.into(), || environment(&request, 4, &[]));
+        let moons: Vec<(&str, &str)> = env
+            .iter()
+            .filter(|(k, _)| k.starts_with("MOON_"))
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            moons,
+            [
+                ("MOON_BUILTIN_REGISTRY_NAMESPACE", "titon"),
+                ("MOON_HOME", "/moon-home"),
+            ]
         );
     }
 

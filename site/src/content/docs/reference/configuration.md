@@ -1670,7 +1670,8 @@ know, a `dir` or `socket` that is neither absolute nor under `~/`, or an
 `env` value that is not a string. It names the cache by its place among
 the `[[caches]]`, and the key. It refuses a variable it sets for every
 run itself: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`,
-`LANG`, `TERM`, `PROTO_HOME`, `MOON_HOME`, `NIX_CONFIG`, `DEVENV_CORES`,
+`LANG`, `TERM`, `PROTO_HOME`, `MOON_HOME`,
+`MOON_BUILTIN_REGISTRY_NAMESPACE`, `NIX_CONFIG`, `DEVENV_CORES`,
 `DEVENV_MAX_JOBS`, `LC_*` and `SLUICE_*`. It
 refuses one variable set by two caches.
 
