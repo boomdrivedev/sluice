@@ -49,7 +49,7 @@ use crate::machine::facts::Copied;
 use crate::machine::forming::{self, Gate};
 use crate::machine::holds::{self, Tree};
 use crate::machine::landing::signed::{
-    copied, missing, names, Asked, LandingOf, Names, Repair, Trailers,
+    asked_of, copied, missing, names, Asked, LandingOf, Names, Repair, Trailers,
 };
 use crate::machine::landing::{self, Came, Ready};
 use crate::machine::lead::{Cloud, Lead, Next, Sight, Waited};
@@ -5442,9 +5442,10 @@ impl Sluice<'_> {
 
     /// The checks of `rules`, the gate as `c` is asked for it, that `c`'s
     /// combination cannot change from `since`, by the reading that
-    /// [`Sluice::unaffected`] describes. It rules out none that makes files
-    /// and that the branch's revision `base` names no signed result of: the
-    /// combination runs it, whatever it changes.
+    /// [`Sluice::unaffected`] describes. It rules out none that holds a task
+    /// that makes files and that the branch's revision `base` names no signed
+    /// result of, by the task's name or by a tag: the combination runs it,
+    /// whatever it changes.
     fn unaffected_since(
         &self,
         c: &Candidate,
@@ -5478,11 +5479,11 @@ impl Sluice<'_> {
             })
         };
         let missing = self.missing_at(base, &c.revision, rules, tests)?;
-        let runs = |check: &String| missing.iter().any(|asked| asked.by == *check);
+        let runs = |check: &String| !missing(std::slice::from_ref(check)).is_empty();
         let checks = rules.require.iter().filter(|c| given(c) && !runs(c));
         Ok(Unaffected {
             checks: checks.cloned().collect(),
-            nothing_read: affected.is_empty() && missing.is_empty(),
+            nothing_read: affected.is_empty() && missing(&rules.require).is_empty(),
         })
     }
 
@@ -5516,20 +5517,33 @@ impl Sluice<'_> {
     }
 
     /// The checks of `rules` that make files at `at`, as `tests` give their
-    /// tasks there, by their own names. The runner is asked of a branch that
-    /// pushes its runs' files alone, and once of a revision, since each answer
-    /// makes a checkout.
+    /// tasks there, by their own names.
     fn making(
         &self,
         at: &Rev,
         rules: &Rules,
         tests: &sluice_seams::Settings,
     ) -> Result<Vec<Asked>> {
+        Ok(landing::signed::asked(
+            rules,
+            &self.tasks_held_at(at, rules, tests)?,
+        ))
+    }
+
+    /// The tasks that each check of `rules` holds at `at`. The runner is asked
+    /// of a branch that pushes its runs' files alone, and once of a revision,
+    /// since each answer makes a checkout.
+    fn tasks_held_at(
+        &self,
+        at: &Rev,
+        rules: &Rules,
+        tests: &sluice_seams::Settings,
+    ) -> Result<BTreeMap<String, sluice_seams::TasksHeld>> {
         if !rules.pushes || rules.require.is_empty() {
-            return Ok(Vec::new());
+            return Ok(BTreeMap::new());
         }
         let key = (at.clone(), rules.require.clone());
-        let held = match self.policies.held.get(&key) {
+        Ok(match self.policies.held.get(&key) {
             Some(held) => held,
             None => {
                 let held = self.seams.tests.tasks_of(&TasksOf {
@@ -5541,8 +5555,7 @@ impl Sluice<'_> {
                 self.policies.held.keep(key, held.clone());
                 held
             }
-        };
-        Ok(landing::signed::asked(rules, &held))
+        })
     }
 
     /// The signed results that the commit `at` of the branch names; none,
@@ -5554,17 +5567,20 @@ impl Sluice<'_> {
         Ok(signed_results_of(&self.seams.branch.message(at)?))
     }
 
-    /// The checks of `rules` that make files at `at` and that the branch's
-    /// revision `base` names no signed result of.
-    fn missing_at(
+    /// What gives, for some of the checks of `rules`, the tasks they hold that
+    /// make files at `at` and that the branch's revision `base` names no
+    /// signed result of. A task that a name and a tag both hold is missing for
+    /// each of them.
+    fn missing_at<'r>(
         &self,
         base: &Rev,
         at: &Rev,
-        rules: &Rules,
+        rules: &'r Rules,
         tests: &sluice_seams::Settings,
-    ) -> Result<Vec<Asked>> {
-        let making = self.making(at, rules, tests)?;
-        Ok(missing(&self.named_at(base, &making)?, &making))
+    ) -> Result<impl Fn(&[String]) -> Vec<Asked> + 'r> {
+        let held = self.tasks_held_at(at, rules, tests)?;
+        let before = self.named_at(base, &landing::signed::asked(rules, &held))?;
+        Ok(move |checks: &[String]| missing(&before, &asked_of(checks, rules, &held)))
     }
 
     /// What `run`, one of those `c` holds, is given beside its checks: the
@@ -5582,8 +5598,9 @@ impl Sluice<'_> {
             return (since, Vec::new());
         };
         let checks = given_checks(c, run, rules);
-        let missing = match self.missing_at(base, &c.revision, &gate_of(c, rules), tests) {
-            Ok(missing) => missing,
+        let gate = gate_of(c, rules);
+        let missing = match self.missing_at(base, &c.revision, &gate, tests) {
+            Ok(missing) => missing(&checks),
             Err(e) => {
                 warn!(
                     sluice.candidate = %c.revision,
@@ -5595,10 +5612,7 @@ impl Sluice<'_> {
         let here = |asked: &Asked| {
             asked.system.is_none() || run.system.is_none() || asked.system == run.system
         };
-        let missing: Vec<Asked> = missing
-            .into_iter()
-            .filter(|asked| here(asked) && checks.contains(&asked.by))
-            .collect();
+        let missing: Vec<Asked> = missing.into_iter().filter(here).collect();
         (since, landing::tasks(&missing))
     }
 
@@ -8774,8 +8788,9 @@ mod tests {
     /// on a branch that pushes its runs' files, a check that makes files and
     /// that the branch's revision names no signed result of is never read as
     /// one that the combination cannot change, for a landing and for a pool's
-    /// start. Every other check is read as before, and so is that one once the
-    /// revision names it.
+    /// start, by its name and by a tag that holds it. A run that was given
+    /// either alone runs it. Every other check is read as before, and so is
+    /// that one once the revision names it.
     #[test]
     fn a_check_with_no_trailer_is_never_unaffected() {
         let f = Fakes::new();
@@ -8813,6 +8828,24 @@ mod tests {
                 nothing_read: false,
             }
         );
+        // Each run of a gate that is split by its places.
+        let owner = RunOwner::from(&c);
+        let always = |given: &str, on: &Rev| {
+            let alone = Rules {
+                require: vec![given.into()],
+                ..pushes.clone()
+            };
+            let run = crate::machine::checks::open_runs(&alone, None).remove(0);
+            s.with_always(&owner, &run, Some(on.clone()), (&pushes, &tests))
+        };
+        for (given, runs) in [
+            ("b:lint", vec!["b:lint".to_string()]),
+            ("#lint", vec!["b:lint".to_string()]),
+            ("a:test", vec![]),
+            ("#gate", vec![]),
+        ] {
+            assert_eq!(always(given, &base), (Some(base.clone()), runs), "{given}");
+        }
 
         // The revision that names it.
         let names = Names::Results(Trailers::from([(
@@ -8835,6 +8868,7 @@ mod tests {
         let landed = s.seams.branch.commit("main", &landed).unwrap();
         line.doc.base = Some(landed.clone());
         assert_eq!(read(&line, &page(&landed), &pushes), every);
+        assert_eq!(always("#lint", &landed), (Some(landed), Vec::new()));
     }
 
     /// `a-gate-never-passes-on-a-check-that-nothing-gives@a785fedf622d`,

@@ -195,8 +195,11 @@ check, the check SHALL run for the combination before it lands.
 Where the revision that the work lands on has no trailer for a required
 check that makes files, each combination on that revision SHALL run the
 check, whether or not the combination can change it, and SHALL run no
-other check for that reason. A trailer that is in no form of sluice's
-SHALL be missing.
+other check for that reason. Where the policy requires the check by its
+name and by a tag, or by two tags, it SHALL be missing for each of them:
+none is read as one that the combination cannot change, and each run that
+holds one of them runs the check. A trailer that is in no form of
+sluice's SHALL be missing.
 
 #### Scenario: The first landing after the push is named
 
@@ -210,6 +213,14 @@ SHALL be missing.
 - **WHEN** somebody pushed to `main` past the queue
 - **THEN** the next combination runs every required check, and its commit
   names each one that makes files
+
+#### Scenario: A name and a tag hold one check
+
+- **WHEN** `main` requires `cli:build` and `#build`, whose one task is
+  `cli:build`, its newest commit has no trailer for it, and `#1` changes
+  only a page
+- **THEN** neither is read as unaffected, and a run that holds `#build`
+  alone runs `cli:build`
 
 ### Requirement: A pass by --again takes the place of a copied trailer
 

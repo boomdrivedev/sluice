@@ -171,8 +171,18 @@ pub fn missing(before: &Trailers, checks: &[Asked]) -> Vec<Asked> {
 /// system that the gate asks them on, where `held` gives the tasks of each.
 /// None on a branch that does not push its runs' files.
 pub fn asked(rules: &Rules, held: &BTreeMap<String, TasksHeld>) -> Vec<Asked> {
+    asked_of(&rules.require, rules, held)
+}
+
+/// What [`asked`] gives for `checks` alone, some of the required ones: a task
+/// that a check outside of them holds too is asked for by one of these.
+pub fn asked_of(
+    checks: &[String],
+    rules: &Rules,
+    held: &BTreeMap<String, TasksHeld>,
+) -> Vec<Asked> {
     let mut found: BTreeMap<(String, Option<String>), String> = BTreeMap::new();
-    for check in rules.require.iter().filter(|_| rules.pushes) {
+    for check in checks.iter().filter(|_| rules.pushes) {
         let making = held.get(check).map(|h| &h.makes_files[..]);
         for task in making.unwrap_or_default() {
             let systems = rules.systems_of(check);
