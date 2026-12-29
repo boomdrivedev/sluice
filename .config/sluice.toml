@@ -41,10 +41,13 @@ runners = { pool-macos-arm64 = "macos-15", linux-x64 = "ubuntu-24.04", linux-arm
 require = [
   "#check-static",
   "#check-fast",
-  "cli:dist-x86_64-linux",
-  "cli:dist-aarch64-linux",
-  "cli:dist-aarch64-darwin",
-  "site:archive",
+  # Off since 28 December 2026: GitHub's jobs can't fetch moon's plugins at their old
+  # address. They come back, all together, once a Sluice that gives the new address
+  # runs in those jobs.
+  # "cli:dist-x86_64-linux",
+  # "cli:dist-aarch64-linux",
+  # "cli:dist-aarch64-darwin",
+  # "site:archive",
 ]
 systems = ["macos-arm64"]
 trust = ["sessions", "forge"]
@@ -61,10 +64,13 @@ remote = "origin"
 require = [
   "#check-static",
   "#check-fast",
-  "cli:dist-x86_64-linux",
-  "cli:dist-aarch64-linux",
-  "cli:dist-aarch64-darwin",
-  "site:archive",
+  # Off since 28 December 2026: GitHub's jobs can't fetch moon's plugins at their old
+  # address. They come back, all together, once a Sluice that gives the new address
+  # runs in those jobs.
+  # "cli:dist-x86_64-linux",
+  # "cli:dist-aarch64-linux",
+  # "cli:dist-aarch64-darwin",
+  # "site:archive",
 ]
 systems = ["macos-arm64"]
 batch = true

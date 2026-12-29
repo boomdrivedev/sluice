@@ -146,16 +146,23 @@ deneb's signer does not claim, and SHALL trust `forge`
 `main` SHALL run `#check-static` and `#check-fast` on `macos-arm64`, and
 require no dist task whose archive the release does not publish.
 
+These tasks are off since 28 December 2026: GitHub's jobs can't fetch
+moon's plugins at their old address. Until a Sluice that gives the new
+address runs in those jobs, no gate requires them, `root:release` asks
+no gate for them, and their systems, pool and signer stay declared. They
+come back all together.
+
 #### Scenario: The policy
 
-- **WHEN** `root:release` reads `.config/sluice.toml`
+- **WHEN** the tasks are on, and `root:release` reads
+  `.config/sluice.toml`
 - **THEN** `main` and `bolt/*` each require each output's task, the
   site's among them, on a system that `[pools.forge]` has a runner for
   and that `[signers.sessions]` does not claim, and each trusts `forge`
 
 #### Scenario: A bolt's gate without an archive
 
-- **WHEN** `bolt/*` requires no `site:archive`
+- **WHEN** the tasks are on, and `bolt/*` requires no `site:archive`
 - **THEN** `root:release` fails, naming `bolt/*`, `site:archive` and
   `sluice-site.tar.gz`
 
@@ -184,7 +191,8 @@ require no dist task whose archive the release does not publish.
 
 #### Scenario: A bolt's gate without the macOS archive
 
-- **WHEN** `bolt/*` requires no `cli:dist-aarch64-darwin`
+- **WHEN** the tasks are on, and `bolt/*` requires no
+  `cli:dist-aarch64-darwin`
 - **THEN** `root:release` fails, naming `bolt/*`,
   `cli:dist-aarch64-darwin` and `sluice-aarch64-darwin.tar.gz`
 
