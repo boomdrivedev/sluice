@@ -43,7 +43,7 @@ use crate::line::{HoldsRuns, Line, RunOwner};
 use crate::machine::act::Begin;
 use crate::machine::checks::{
     empty, gate_of, given_checks, is_over, lost, open_runs, placed_checks, seconds_between,
-    still_waits, takes_alone, to_open, waits_there, Unaffected, EVERY_CHECK, START_REFUSED,
+    still_waits, takes_alone, to_open, waits_there, Unaffected, EVERY_CHECK, NOT_STARTED,
     UNNAMED_TESTS,
 };
 use crate::machine::facts::Copied;
@@ -3924,8 +3924,7 @@ impl Sluice<'_> {
                         step: StartFailed::DISPATCH.into(),
                         words: capped(why),
                     };
-                    let not_run =
-                        lost(&given_checks(c, r, rules), &format!("{START_REFUSED}{why}"));
+                    let not_run = lost(&given_checks(c, r, rules), &format!("{NOT_STARTED}{why}"));
                     let end = End {
                         run: run_ref(&c.id, i),
                         hold: Hold::Held(host),
@@ -7022,7 +7021,7 @@ impl Sluice<'_> {
                         Ok(()) => None,
                         Err(e) if sluice_seams::unanswered(&e) => Some(format!("{e:#}")),
                         Err(e) => {
-                            let why = format!("{START_REFUSED}{e:#}");
+                            let why = format!("{NOT_STARTED}{e:#}");
                             let host = start_failures::pool_name(&pool.name);
                             let failed = StartFailed {
                                 step: StartFailed::DISPATCH.into(),

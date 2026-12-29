@@ -361,15 +361,17 @@ fn a_pools_start_with_no_job_is_a_run_that_could_not_start() {
     let h = with_pool();
     let (claim, _, _) = launched(&h);
     let words = "AccountLimitExceededException: no more builds";
-    let said = format!("the pool refused its start: {words}");
     let why = words.into();
     h.w().move_job(&claim, sluice_seams::Job::Unstarted { why });
     keeper(&h).step(BRANCH).unwrap();
-    assert_eq!(not_run(&h), [gate_not_run(&said)]);
+    assert_eq!(not_run(&h), [gate_not_run(&could_not_start(words))]);
     assert_eq!(in_a_row(&h), 0, "it counts toward nothing");
     assert!(h.w().delivered().is_empty(), "nobody is blamed");
     let r = &runs(&h)[0];
-    assert!(ended_with_none(r, "#gate", &said), "{r:?}");
+    assert!(
+        ended_with_none(r, "#gate", &could_not_start(words)),
+        "{r:?}"
+    );
     let faults = h.doc().start_failures;
     assert_eq!(faults.len(), 1, "{faults:?}");
     let f = &faults[0];

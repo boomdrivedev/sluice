@@ -149,6 +149,15 @@ pub fn pack(
     std::fs::rename(packed, into).with_context(|| format!("writing {}", into.display()))
 }
 
+/// Whether `commit`, as git keeps it, has `base` as its one parent. git
+/// refuses to graft such a commit onto `base`, since that changes nothing.
+fn is_child_of(commit: &[u8], base: &Rev) -> bool {
+    let commit = String::from_utf8_lossy(commit);
+    let head = commit.lines().take_while(|l| !l.is_empty());
+    let parents = head.filter_map(|l| l.strip_prefix("parent "));
+    parents.eq([base.as_str()])
+}
+
 /// Make the new repository `into` of the source `packed`, whose branch
 /// `branch` is at `base`, and whose `revision` has `base` as its one parent.
 /// Refused where the source lacks either commit or any object of their
@@ -188,7 +197,9 @@ pub fn unpack(
     drop(shallow);
     let of_branch = format!("refs/heads/{branch}");
     run(&["update-ref", &of_branch, base.as_str()], b"").context("placing the branch")?;
-    if base != revision {
+    if base != revision
+        && !is_child_of(&run(&["cat-file", "commit", revision.as_str()], b"")?, base)
+    {
         let graft = ["replace", "--graft", revision.as_str(), base.as_str()];
         run(&graft, b"").context("placing the commit under test on its base")?;
     }

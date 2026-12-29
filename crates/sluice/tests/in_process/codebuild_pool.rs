@@ -1273,8 +1273,8 @@ fn pool_check_reads_a_codebuild_pool() {
     let says = "failed  [pools.aws]: [signers.aws] public is not the public half of the key";
     assert!(said.contains(says), "{said}");
     let disabled = pool_in_aws(&key, "");
-    let states = &mut disabled.state().key_states;
-    states.insert(KEY.into(), "Disabled".into());
+    // In one statement, so that the check finds the fake's lock free.
+    (disabled.state().key_states).insert(KEY.into(), "Disabled".into());
     let (code, said) = check(&policy(&key), Some(&disabled));
     assert_eq!(code, sluice::FAILED, "{said}");
     assert!(

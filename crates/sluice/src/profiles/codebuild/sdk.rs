@@ -1397,6 +1397,23 @@ mod tests {
         }
         assert!(left.is_empty(), "no change tried for {left:?}");
 
+        // A project that names a group and no stream: AWS names the stream of
+        // its build with the id alone.
+        let (mut plain, mut named) = (build.clone(), project.clone());
+        let stream =
+            format!("arn:aws:logs:us-west-2:111122223333:log-group:acme-builds:log-stream:{id}");
+        plain["logs"]["streamName"] = json!(id);
+        plain["logs"]["cloudWatchLogsArn"] = json!(stream);
+        let watch = named["logsConfig"]["cloudWatchLogs"].as_object_mut();
+        watch.unwrap().remove("streamName").unwrap();
+        let (same, own) = read(&plain, &named);
+        assert_eq!(judged(&same, &own, &of).unwrap(), "linux-x64");
+        plain["logs"]["groupName"] = json!("another");
+        plain["logs"]["cloudWatchLogsArn"] = json!(stream.replace("acme-builds", "another"));
+        let (other, own) = read(&plain, &named);
+        let said = judged(&other, &own, &of).unwrap_err().to_string();
+        assert!(said.contains("another log's stream than"), "{said}");
+
         // How a build's artifacts were asked for cannot be read from it, so a
         // project with artifacts is refused also where the build has them.
         let mut leaves = project.clone();

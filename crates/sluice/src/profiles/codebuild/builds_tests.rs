@@ -61,7 +61,10 @@ fn runners() -> BTreeMap<String, String> {
 
 impl Pool {
     fn on(kit: &weir_resident::kit::Kit, remote: &str) -> Pool {
-        let repo = ScratchRepo::new(kit.state(), "codebuild-pool");
+        // A test has more than one, each in a folder of its own.
+        std::fs::create_dir_all(kit.state()).unwrap();
+        let folder = tempfile::tempdir_in(kit.state()).unwrap().keep();
+        let repo = ScratchRepo::new(&folder, "codebuild-pool");
         repo.config(&format!("[remote \"origin\"]\n\turl = {remote}\n"));
         let base = repo.commit(&[], &[("lib/a", "1\n")]);
         let revision = repo.commit(&[&base], &[("lib/a", "2\n")]);
@@ -492,14 +495,15 @@ fn a_result_of_another_repository_counts_for_nothing() {
         let other = Rev::new("c".repeat(40));
         let cases: [(&str, Vec<u8>); 7] = [
             (
-                "acme/site",
+                "https://github.com/acme/site, and not of the repository \
+                 https://github.com/Acme/shop",
                 pool.signed(|s| {
                     s.run.repository = Address::parse("https://github.com/acme/site");
                 }),
             ),
             ("repository", pool.signed(|s| s.run.repository = None)),
             (
-                "claim",
+                "pool/aws/13-4f2c9e1b7a30",
                 pool.signed(|s| s.run.claim = Some("pool/aws/13-4f2c9e1b7a30".into())),
             ),
             (

@@ -191,7 +191,8 @@ both commits by name and for every object of their trees. It then writes:
 1. the base into `shallow`, so it has no parents;
 2. `refs/heads/<branch>` at the base;
 3. `git replace --graft <revision> <base>`, so the commit under test has the
-   base as its one parent.
+   base as its one parent, unless it has that already: git refuses a graft
+   that changes nothing.
 
 The graft is needed. With both commits marked as having no parents,
 `git merge-base` finds none and exits 1. With the graft, git 2.54 lists the
@@ -228,7 +229,7 @@ and then asks CodeBuild about the build:
 
 `Job::Unstarted` is new. The core ends such a run as it ends one whose
 dispatch the pool refused, at the step `dispatch`, which counts toward no
-runs in a row. Each check of either run says `the pool refused its start:` and
+runs in a row. Each check of either run says `could not start:` and
 the pool's words, on the round that ends it and as the log is read back. A result of another run under the same name
 counts for nothing by the checks of D12.
 
