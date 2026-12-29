@@ -29,6 +29,7 @@
 pub mod connected;
 pub mod event_refused;
 mod remote;
+mod spelling;
 pub mod too_large;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +39,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
 use sluice_events::Event;
+pub use spelling::Spelling;
 
 mod own;
 
@@ -2579,6 +2582,26 @@ pub trait Branch {
     /// is free.
     fn revisions_of(&self, name: &str) -> Result<Vec<Rev>> {
         Ok(self.held(name)?.into_iter().collect())
+    }
+
+    /// Which spellings of a branch's name are one ref on this host, as the
+    /// host itself finds it in the file system that keeps its refs, never by a
+    /// setting that whoever writes a ref can change.
+    fn spelling(&self) -> Result<Spelling> {
+        Ok(Spelling::Exact)
+    }
+
+    /// Every branch in the host's own refs, by the name that it is kept
+    /// under; asked only where [`Branch::spelling`] joins names.
+    fn names(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// The branch that this host holds, in its own refs or as a remote's last
+    /// fetched, that `branch` is in another spelling; `None` where one is held
+    /// under the name `branch` itself, and where names are exact.
+    fn spelled(&self, _branch: &str) -> Result<Option<String>> {
+        Ok(None)
     }
 
     /// Move the branch aside to the free name `to` as `by`, its lead, only

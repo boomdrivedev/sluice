@@ -3266,6 +3266,18 @@ impl Branch for FetchedOnce<'_> {
         self.branch.revisions_of(name)
     }
 
+    fn spelling(&self) -> Result<sluice_seams::Spelling> {
+        self.branch.spelling()
+    }
+
+    fn names(&self) -> Result<Vec<String>> {
+        self.branch.names()
+    }
+
+    fn spelled(&self, branch: &str) -> Result<Option<String>> {
+        self.branch.spelled(branch)
+    }
+
     fn set_aside(&self, branch: &str, to: &str, by: &Holder, expected: &Rev) -> Result<Landed> {
         self.branch.set_aside(branch, to, by, expected)
     }

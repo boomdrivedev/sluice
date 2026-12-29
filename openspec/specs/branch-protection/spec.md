@@ -33,6 +33,71 @@ deletes it while anything still needs it, SHALL be refused (1, 124).
 - **WHEN** `bolt/x` has no `remote` and someone runs `git reset --hard` in a worktree on it, then `git reset --hard unit/a` there
 - **THEN** the first passes, the second is refused, and `bolt/x` is where it was
 
+### Requirement: A write is judged as one of the branch whose ref it moves
+
+The protection SHALL judge a write as one of each branch whose ref it
+moves on the host: where the file system that keeps the refs joins two
+names, a write by the one is a write of the branch kept by the other, loose
+or packed, and of the branch that the policy names. The refusal SHALL say
+both names to whoever ran the command, and the records SHALL hold the
+branch's own (`the-protection-refuses-a-change-of-a-guarded-refs-value@0e772c166197`).
+
+#### Scenario: A name in other letters
+
+- **WHEN** `bolt/x` is protected on a host whose file system joins large
+  and small letters, and a write asks to move `refs/heads/Bolt/X`
+- **THEN** it is refused as a write of `bolt/x`, says that the one name is
+  the other there, and is counted in `bolt/x`'s records
+  (`a_name_in_other_letters_is_judged_as_the_branch_it_is_there` in
+  `crates/sluice/src/protect.rs`)
+
+#### Scenario: A packed branch
+
+- **WHEN** `main` is protected and in `packed-refs` alone on such a host,
+  and a write asks to move `refs/heads/Main`
+- **THEN** it is refused as a write of `main`
+  (`a_repositorys_own_file_system_says_which_names_are_one` in
+  `crates/sluice/src/protect.rs`)
+
+#### Scenario: A new branch
+
+- **WHEN** someone makes `bolt/New` on such a host, where no branch is
+  `bolt/new` in any letters
+- **THEN** it is made; and where a protected `bolt/new` is there, at
+  another commit, the write is refused as a move of it
+
+#### Scenario: A deletion by the other name
+
+- **WHEN** a deletion names a protected branch in another spelling, and
+  `packed-refs` holds the branch
+- **THEN** it is judged as a move to the packed value, which the branch
+  then has: it passes where that is the value the branch has now
+  (`a_deletion_by_another_spelling_is_judged_by_what_it_leaves` in
+  `crates/sluice/src/protect.rs`)
+
+### Requirement: The file system says which names are one
+
+`sluice host` SHALL find which names are joined from the file system that
+keeps the refs, never from git's `core.ignorecase`. Large and small letters
+are joined where it joins them, and the forms in which Unicode writes one
+letter there and on macOS. Where it joins no names, each name SHALL be a
+branch of its own.
+
+#### Scenario: Two forms of a letter
+
+- **WHEN** `café` is protected with its `é` as one character, on macOS, and
+  a write names it with `e` and an accent
+- **THEN** it is refused as a write of the protected branch
+  (`a_name_in_another_form_of_unicode_is_judged_as_the_branch_it_is_there`
+  in `crates/sluice/src/protect.rs`)
+
+#### Scenario: A file system that tells letters apart
+
+- **WHEN** `main` is protected on a host whose file system joins no names,
+  and someone moves `Main`
+- **THEN** the write passes, `main` is where it was, and no record says
+  anything of it
+
 ### Requirement: The protection judges the repository git names
 The protection SHALL judge a transaction in the repository it is of, as
 git names it, wherever the command was run from: the repository

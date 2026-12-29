@@ -1447,6 +1447,36 @@ fn the_branch_protection_against_real_git() {
     });
 }
 
+/// A write of a protected branch by its name in other letters, over git's own
+/// refs: refused where the file system joins the two names, the branch loose
+/// and packed, and the making of a branch of its own where it does not.
+#[test]
+fn a_protected_branch_in_other_letters_against_real_git() {
+    support::in_kit(|kit| {
+        let repo = guarded(&kit, "protect-letters");
+        stops_host_of(&repo, "no-state");
+        let out = sluice_in(&repo, sluice_bin(), "no-state", &["protect"]);
+        assert!(out.status.success(), "{}", text(&out));
+        let (tip, head) = (repo.rev("bolt/x"), repo.rev("unit/a"));
+        let joined = repo.dir().join(".git/refs/HEADS").exists();
+        for name in ["refs/heads/Bolt/x", "refs/heads/bolt/X"] {
+            for pack in [false, true] {
+                if pack {
+                    repo.git(&["pack-refs", "--all"]);
+                }
+                let out = git_in(&repo, repo.dir(), &["update-ref", name, &head]);
+                let t = text(&out);
+                assert_eq!(out.status.success(), !joined, "{name}: {t}");
+                assert_eq!(t.contains("bolt/x is protected by sluice"), joined, "{t}");
+                assert_eq!(repo.rev("bolt/x"), tip, "{name}, packed {pack}");
+                if !joined {
+                    repo.git(&["update-ref", "-d", name]);
+                }
+            }
+        }
+    });
+}
+
 /// `from` at `to` too, an executable at a path of its own: a hard link,
 /// or, where the two folders are on different file systems, a copy
 /// written, synced and closed before anything runs it.

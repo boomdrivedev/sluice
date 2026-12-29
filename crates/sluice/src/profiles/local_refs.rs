@@ -25,7 +25,7 @@ use gix::refs::Target;
 use gix::ObjectId;
 use sluice_seams::{
     Branch, ContestingCommit, Formed, Holder, HostCopy, Landed, LandingCommit, Merges, Moved,
-    Named, Over, Rev, Taken,
+    Named, Over, Rev, Spelling, Taken,
 };
 
 use crate::identity::Author;
@@ -250,6 +250,78 @@ impl LocalRefs {
             }
         }
         Ok(names)
+    }
+
+    /// The names under `prefix`, such as `refs/heads/`, that this host keeps
+    /// a ref by, each as it is written: a loose ref's by its file and folders,
+    /// and a packed one's by its line. A ref that holds no revision is named
+    /// too, since a write of it is a write of its name.
+    fn named_under(&self, prefix: &str) -> Result<std::collections::BTreeSet<String>> {
+        let common = self.repo().common_dir().to_path_buf();
+        let mut names = std::collections::BTreeSet::new();
+        // git's own lock files among them, whose names no ref may have.
+        let mut keep = |name: &str| {
+            if gix::refs::FullName::try_from(format!("{prefix}{name}")).is_ok() {
+                names.insert(name.to_string());
+            }
+        };
+        let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        let mut folders = vec![(common.join(prefix), String::new())];
+        while let Some((folder, within)) = folders.pop() {
+            let entries = match std::fs::read_dir(&folder) {
+                Ok(entries) => entries,
+                Err(e) if gone(&e) => continue,
+                Err(e) => return Err(e).with_context(|| format!("reading {}", folder.display())),
+            };
+            for entry in entries {
+                let entry = entry.with_context(|| format!("reading {}", folder.display()))?;
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let name = format!("{within}{name}");
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => folders.push((entry.path(), format!("{name}/"))),
+                    Ok(_) => keep(&name),
+                    Err(e) if gone(&e) => {}
+                    Err(e) => return Err(e).with_context(|| format!("reading {name}")),
+                }
+            }
+        }
+        let packed = match std::fs::read(common.join("packed-refs")) {
+            Ok(packed) => packed,
+            Err(e) if gone(&e) => Vec::new(),
+            Err(e) => return Err(e).context("reading packed-refs"),
+        };
+        for line in packed.split(|b| *b == b'\n') {
+            let line = std::str::from_utf8(line).unwrap_or_default();
+            let name = line.split_once(' ').map(|(_, name)| name.trim_end());
+            if let Some(name) = name.and_then(|n| n.strip_prefix(prefix)) {
+                keep(name);
+            }
+        }
+        Ok(names)
+    }
+
+    /// The name that `branch` is kept by under one of `prefixes`, where it is
+    /// kept by none as it is written ([`Branch::spelled`]).
+    pub(super) fn spelled_under(
+        &self,
+        branch: &str,
+        prefixes: &[String],
+    ) -> Result<Option<String>> {
+        let spelling = self.spelling()?;
+        if !spelling.joins() {
+            return Ok(None);
+        }
+        let mut found = None;
+        for prefix in prefixes {
+            let names = self.named_under(prefix)?;
+            if names.contains(branch) {
+                return Ok(None);
+            }
+            found = found.or_else(|| names.into_iter().find(|n| spelling.same(n, branch)));
+        }
+        Ok(found)
     }
 
     /// The tips of every branch the host holds, its own and each remote's
@@ -869,6 +941,31 @@ fn full_name(branch: &str) -> String {
     format!("refs/heads/{branch}")
 }
 
+/// How the file system that keeps the refs of the common git directory
+/// `common` joins their names, found by asking it for a folder that is there by
+/// its name in other letters. git's `core.ignorecase` says the same of most
+/// repositories, but whoever runs git can set it for one command. macOS joins
+/// the forms of a letter on each of its own file systems, and one that joins
+/// large letters with small ones joins the forms too.
+fn spelling_of(common: &Path) -> Result<Spelling> {
+    use std::os::unix::fs::MetadataExt as _;
+    let what = |path: PathBuf| match std::fs::symlink_metadata(&path) {
+        Ok(m) => Ok(Some((m.dev(), m.ino()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    for (name, other) in [("refs", "REFS"), ("refs/heads", "refs/HEADS")] {
+        let there = what(common.join(name))?;
+        if there.is_some() && there == what(common.join(other))? {
+            return Ok(Spelling::Letters);
+        }
+    }
+    Ok(match cfg!(target_os = "macos") {
+        true => Spelling::Forms,
+        false => Spelling::Exact,
+    })
+}
+
 fn is_object_id(field: &[u8]) -> bool {
     matches!(field.len(), 40 | 64) && field.iter().all(u8::is_ascii_hexdigit)
 }
@@ -1235,6 +1332,18 @@ impl Branch for LocalRefs {
         }
     }
 
+    fn spelling(&self) -> Result<Spelling> {
+        spelling_of(self.repo().common_dir())
+    }
+
+    fn names(&self) -> Result<Vec<String>> {
+        Ok(self.named_under("refs/heads/")?.into_iter().collect())
+    }
+
+    fn spelled(&self, branch: &str) -> Result<Option<String>> {
+        self.spelled_under(branch, &["refs/heads/".to_string()])
+    }
+
     fn set_aside(&self, branch: &str, to: &str, _: &Holder, expected: &Rev) -> Result<Landed> {
         let at = Target::Object(self.id(expected)?);
         let made = Change::Update {
@@ -1306,6 +1415,37 @@ mod tests {
             assert_eq!(moved.unwrap(), Landed::Moved);
             assert_eq!(r.held("bolt/x").unwrap(), None);
             assert_eq!(r.held("ended/bolt/x").unwrap(), Some(x));
+        })
+    }
+
+    /// The branches are named as they are kept, loose, packed or both, one
+    /// that holds no revision and one deep in folders among them, and never
+    /// git's lock files. Whether one there is `branch` in another spelling is
+    /// what the file system says, and none is where the name itself is there.
+    #[test]
+    fn a_branch_is_found_in_another_spelling_as_the_file_system_joins_them() {
+        crate::in_kit(|kit, _| {
+            let (repo, main, x) = two_branches(kit.state(), "spelled");
+            let at = |name: &str| repo.git_dir().join("refs/heads").join(name);
+            std::fs::write(at("broken"), "nothing\n").unwrap();
+            std::fs::write(at("main.lock"), "").unwrap();
+            std::fs::write(
+                repo.git_dir().join("packed-refs"),
+                format!(
+                    "# pack-refs with: peeled fully-peeled sorted \n{main} refs/heads/a/b/c\n\
+                     {x} refs/heads/bolt/x\n{main} refs/tags/v1\n^{x}\n"
+                ),
+            )
+            .unwrap();
+            let r = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(r.names().unwrap(), ["a/b/c", "bolt/x", "broken", "main"]);
+            let joined = at("MAIN").exists();
+            assert_eq!(r.spelling().unwrap() == Spelling::Letters, joined);
+            let there = |name: &str| joined.then(|| name.to_string());
+            assert_eq!(r.spelled("Main").unwrap(), there("main"));
+            assert_eq!(r.spelled("A/b/C").unwrap(), there("a/b/c"));
+            assert_eq!(r.spelled("main").unwrap(), None);
+            assert_eq!(r.spelled("other").unwrap(), None);
         })
     }
 

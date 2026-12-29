@@ -29,10 +29,12 @@
 //! `sluice host` judges a write by the value the branch's ref holds on this
 //! host, never by a fetch of its remote: for a branch kept on a remote that
 //! ref is sluice's copy, which only sluice's rounds level
-//! (`the-protection-refuses-a-change-of-a-guarded-refs-value`). Judging
-//! fetches nothing: git's own packing, which leaves every ref's value as it
-//! was, passes before any record is read, and what still needs a branch is
-//! read from its records as last fetched. It judges the repository git
+//! (`the-protection-refuses-a-change-of-a-guarded-refs-value`). A write is of
+//! each branch whose ref it moves: where the file system that keeps the refs
+//! joins two spellings of a name, the name that git gives is judged as the
+//! branch it is there. Judging fetches nothing: git's own packing, which
+//! leaves every ref's value as it was, passes before any record is read, and
+//! what still needs a branch is read from its records as last fetched. It judges the repository git
 //! names, wherever the command ran, and lets through, said once, a
 //! transaction it cannot read for a reason of its own, but refuses one that
 //! came by a sandboxed run's door.
@@ -49,13 +51,14 @@
 //! moves never reach the hook. Everything that runs git does. This guards
 //! against sessions running git; it is no security boundary.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context as _, Result};
 use sluice_core::refused_writes::{unheld, GuardedBy};
 use sluice_core::Sluice;
-use sluice_seams::{HostCopy, Rev};
+use sluice_seams::{HostCopy, Rev, Spelling};
 
 use crate::exec::Host;
 use crate::host_process::protocol::Output;
@@ -142,8 +145,9 @@ fn located(dir: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
 /// and finds its folder with the shell's own `read` and parameter
 /// expansion, starts `program` only in the `prepared` state, where git asks
 /// for a decision, and only where the transaction names a branch, the one
-/// kind of ref the protection judges; and it gives the hook it chains the
-/// whole transaction in every state. git runs a hook by its path, so
+/// kind of ref the protection judges, its folders in whatever letters a file
+/// system joins with theirs, `ſ` with `s` among them; and it gives the hook
+/// it chains the whole transaction in every state. git runs a hook by its path, so
 /// `${0%/*}` is the hooks folder.
 fn shim(program: &Path) -> String {
     let p = program.display().to_string().replace('\'', "'\\''");
@@ -154,7 +158,10 @@ fn shim(program: &Path) -> String {
          done\n\
          d=${{0%/*}}\n\
          case \"$1 $input\" in\n\
-         prepared*\" refs/heads/\"*)\n\
+         prepared*\" \"[Rr][Ee][Ff][Ss]/[Hh][Ee][Aa][Dd][Ss]/* | \
+         prepared*\" \"[Rr][Ee][Ff]ſ/[Hh][Ee][Aa][Dd][Ss]/* | \
+         prepared*\" \"[Rr][Ee][Ff][Ss]/[Hh][Ee][Aa][Dd]ſ/* | \
+         prepared*\" \"[Rr][Ee][Ff]ſ/[Hh][Ee][Aa][Dd]ſ/*)\n\
          \x20 if [ -x '{p}' ]; then\n\
          \x20   printf '%s' \"$input\" | '{p}' hook {HOOK} \"$1\" || exit $?\n\
          \x20 else\n\
@@ -281,6 +288,9 @@ struct Refused {
     copy: bool,
     /// The kind of the policy's table that guards the branch.
     rule: GuardedBy,
+    /// The ref that the write named, where it is the branch's in another
+    /// spelling: said to the asker alone.
+    spelled: Option<String>,
 }
 
 /// What a refused update is told, on stderr, before git's own error. `by` is
@@ -310,6 +320,11 @@ fn refusal(r: &Refused, by: &str) -> String {
                 ids.join(", ")
             ));
         }
+    }
+    if let Some(spelled) = &r.spelled {
+        said.push_str(&format!(
+            "  {spelled} is {branch} here: this repository's file system joins the two names\n"
+        ));
     }
     if r.copy {
         said.push_str(&format!(
@@ -448,26 +463,66 @@ fn is_a_name(branch: &str) -> bool {
     gix::refs::FullName::try_from(format!("refs/heads/{branch}")).is_ok()
 }
 
-/// Whether deleting `branch`, at `cur`, leaves it at `cur`: git's
-/// `pack-refs` writes the branch into `packed-refs` at the value it holds,
+/// Whether deleting the ref `name`, at `cur`, leaves it at `cur`: git's
+/// `pack-refs` writes the ref into `packed-refs` at the value it holds,
 /// then prunes the loose file in a transaction that leaves `packed-refs`
 /// alone. Every other deletion locks `packed-refs` before the hook runs,
-/// to take the branch out of it. `common` is the repository's common git
+/// to take the ref out of it. `common` is the repository's common git
 /// directory.
-fn pruned(common: &Path, branch: &str, cur: &Rev) -> Result<bool> {
+fn pruned(common: &Path, name: &str, cur: &Rev) -> Result<bool> {
     if common.join("packed-refs.lock").exists() {
         return Ok(false);
     }
+    Ok(packed(common, name)?.as_ref() == Some(cur))
+}
+
+/// The value that `packed-refs` in `common`, the repository's common git
+/// directory, holds for the ref `name`, a name that it keeps exactly.
+fn packed(common: &Path, name: &str) -> Result<Option<Rev>> {
     let packed = match std::fs::read_to_string(common.join("packed-refs")) {
         Ok(packed) => packed,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    let name = format!("refs/heads/{branch}");
     Ok(packed
         .lines()
         .filter_map(|l| l.split_once(' '))
-        .any(|(id, n)| n == name && id == cur.as_str()))
+        .find(|(_, n)| *n == name)
+        .map(|(id, _)| Rev::new(id)))
+}
+
+/// The branches in the host's own refs, by [`Spelling::key`]: read once for a
+/// transaction, at its first write of a branch, and only where the file system
+/// joins names.
+struct There {
+    spelling: Spelling,
+    names: Option<BTreeMap<String, Vec<String>>>,
+}
+
+impl There {
+    /// The branches whose refs a write of the ref of `written` moves: each one
+    /// there that `written` is here, and `written` itself where none is.
+    fn moved_by(&mut self, s: &Sluice<'_>, written: &str) -> Result<Vec<String>> {
+        let itself = || vec![written.to_string()];
+        if !self.spelling.joins() {
+            return Ok(itself());
+        }
+        let names = match &mut self.names {
+            Some(names) => names,
+            none => {
+                let mut by_key: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                for name in s.seams().branch.names()? {
+                    by_key
+                        .entry(self.spelling.key(&name))
+                        .or_default()
+                        .push(name);
+                }
+                none.insert(by_key)
+            }
+        };
+        let found = names.get(&self.spelling.key(written));
+        Ok(found.cloned().unwrap_or_else(itself))
+    }
 }
 
 /// The variable that names the `sluice host` whose git commands carry it,
@@ -793,6 +848,12 @@ fn found(s: &Sluice<'_>, new: &Rev) -> Option<Rev> {
 /// branch's own value on this host; none fetches. `repository` names the
 /// repository's common git directory, read only for a deletion, where
 /// git's own packing is told apart.
+///
+/// A write is judged as one of each branch whose ref it moves here: under the
+/// name that the branch is kept by, and under the one that its policy names it
+/// by, where the file system joins them with the name written. A loose ref of
+/// the name written is then the file that git reads for each of them, before
+/// any packed value.
 fn judge(
     s: &Sluice<'_>,
     repository: &dyn Fn() -> Result<String>,
@@ -800,62 +861,93 @@ fn judge(
 ) -> Result<Vec<Refused>> {
     let seams = s.seams();
     let mut refused = Vec::new();
+    let spelling = seams.branch.spelling()?;
+    let mut there = There {
+        spelling,
+        names: None,
+    };
     for line in text.lines() {
         let mut f = line.split(' ');
         let (Some(_old), Some(new), Some(name)) = (f.next(), f.next(), f.next()) else {
             continue;
         };
-        let Some(branch) = name.strip_prefix("refs/heads/") else {
+        let Some(written) = spelling.branch(name) else {
             continue;
         };
         // git makes and moves no such branch, so the line is none of git's,
         // and no word of it is recorded.
-        if !is_a_name(branch) {
+        if !is_a_name(written) {
             continue;
         }
-        // The caller's expected value is often all zeros; the ref as it
-        // stands is still the old one while the transaction is prepared.
-        let (cur, copy) = match seams.branch.copy(branch)? {
-            HostCopy::At(at) => (at, true),
-            HostCopy::Itself => (seams.branch.held(branch)?, false),
-        };
-        let Some(cur) = cur else {
-            continue; // a creation
-        };
         let deleting = new.bytes().all(|b| b == b'0');
-        let new = (!deleting).then(|| Rev::new(new));
-        if new.as_ref() == Some(&cur) {
-            continue;
+        let mut moved = there.moved_by(s, written)?;
+        let mut next = 0;
+        while let Some(branch) = moved.get(next).cloned() {
+            next += 1;
+            let branch = branch.as_str();
+            let kept = format!("refs/heads/{branch}");
+            let itself = name == kept;
+            // The caller's expected value is often all zeros; the ref as it
+            // stands is still the old one while the transaction is prepared.
+            let (cur, copy) = match seams.branch.copy(branch)? {
+                HostCopy::At(at) => (at, true),
+                HostCopy::Itself => (seams.branch.held(branch)?, false),
+            };
+            let Some(cur) = cur else {
+                continue; // a creation
+            };
+            // A deletion by another name takes the loose ref away and no packed
+            // one, whose value the branch then has.
+            let new = match (deleting, itself) {
+                (false, _) => Some(Rev::new(new)),
+                (true, true) => None,
+                (true, false) => {
+                    let common = repository()?;
+                    if pruned(Path::new(&common), name, &cur)? {
+                        continue;
+                    }
+                    packed(Path::new(&common), &kept)?
+                }
+            };
+            if new.as_ref() == Some(&cur) {
+                continue;
+            }
+            let Some(rule) = s.guarded_by(branch, &cur)? else {
+                // Its policy may name it in another spelling.
+                if spelling.joins() {
+                    let named = s.named_by_policy(branch, &cur, spelling)?;
+                    moved.extend(named.filter(|n| !moved.contains(n)));
+                }
+                continue;
+            };
+            let needing = if new.is_none() {
+                // git's own packing, which a fetch's maintenance runs, is let
+                // through before the records are read, since it leaves the
+                // branch's value as it was.
+                if itself && pruned(Path::new(&repository()?), name, &cur)? {
+                    continue;
+                }
+                let needing = s.needing(branch)?;
+                if needing.is_empty() {
+                    continue;
+                }
+                needing
+            } else {
+                Vec::new()
+            };
+            let held = new.as_ref().and_then(|new| found(s, new));
+            let asked = new.filter(|_| held.is_none());
+            refused.push(Refused {
+                branch: branch.to_string(),
+                to: held.or_else(|| asked.as_ref().map(|_| unheld(&cur))),
+                asked: asked.map(|new| new.as_str().to_string()),
+                from: cur,
+                needing,
+                copy,
+                rule,
+                spelled: (!itself).then(|| name.to_string()),
+            });
         }
-        let Some(rule) = s.guarded_by(branch, &cur)? else {
-            continue;
-        };
-        let needing = if deleting {
-            // git's own packing, which a fetch's maintenance runs, is let
-            // through before the records are read, since it leaves the
-            // branch's value as it was.
-            if pruned(Path::new(&repository()?), branch, &cur)? {
-                continue;
-            }
-            let needing = s.needing(branch)?;
-            if needing.is_empty() {
-                continue;
-            }
-            needing
-        } else {
-            Vec::new()
-        };
-        let held = new.as_ref().and_then(|new| found(s, new));
-        let asked = new.filter(|_| held.is_none());
-        refused.push(Refused {
-            branch: branch.to_string(),
-            to: held.or_else(|| asked.as_ref().map(|_| unheld(&cur))),
-            asked: asked.map(|new| new.as_str().to_string()),
-            from: cur,
-            needing,
-            copy,
-            rule,
-        });
     }
     Ok(refused)
 }
@@ -974,6 +1066,25 @@ mod tests {
             "{hook}"
         );
         assert!(!hook.contains("| sluice "), "{hook}");
+    }
+
+    /// The hook's script asks of a branch in each spelling of its folders.
+    #[test]
+    fn the_hooks_script_asks_of_a_branch_in_any_letters() {
+        let hook = shim(Path::new("/opt/sluice/bin/sluice"));
+        let asked = hook.lines().find(|l| l.starts_with("prepared*")).unwrap();
+        for folder in [
+            "[Rr][Ee][Ff][Ss]/[Hh][Ee][Aa][Dd][Ss]/",
+            "[Rr][Ee][Ff]\u{17f}/[Hh][Ee][Aa][Dd][Ss]/",
+            "[Rr][Ee][Ff][Ss]/[Hh][Ee][Aa][Dd]\u{17f}/",
+            "[Rr][Ee][Ff]\u{17f}/[Hh][Ee][Aa][Dd]\u{17f}/",
+        ] {
+            assert!(
+                asked.contains(&format!("prepared*\" \"{folder}*")),
+                "{asked}"
+            );
+        }
+        assert_eq!(asked.matches("prepared*").count(), 4, "{asked}");
     }
 
     /// `the-git-hook-asks-sluice-host`: the name a `sluice host` gives its
@@ -1108,6 +1219,222 @@ mod tests {
             ]
             .concat();
             assert!(judging(&f, &common.0, &text).is_empty());
+        })
+    }
+
+    /// `the-protection-refuses-a-change-of-a-guarded-refs-value`: where the
+    /// file system joins large and small letters, a write by a branch's name
+    /// in other letters is judged as one of that branch, loose or packed, and
+    /// told both names; one that leaves the branch where it stands passes, and
+    /// so does the making of a branch that none there is. Where it joins none,
+    /// each name is a branch of its own.
+    #[test]
+    fn a_name_in_other_letters_is_judged_as_the_branch_it_is_there() {
+        crate::in_kit(|kit, _| {
+            let (f, tip, head) = protected();
+            let common = Common::new(kit.state(), "protect-letters");
+            let write = |name: &str, to: &str| judging(&f, &common.0, &update(ZERO, to, name));
+            let names = [
+                "refs/heads/Bolt/X",
+                "refs/heads/bolt/X",
+                "refs/Heads/bolt/x",
+            ];
+            for name in names {
+                assert!(write(name, head.as_str()).is_empty(), "{name}, exact");
+            }
+            f.world.joins(Spelling::Letters);
+            for packed in [false, true] {
+                if packed {
+                    f.world.pack("bolt/x");
+                    std::fs::write(
+                        common.0.join("packed-refs"),
+                        format!("{tip} refs/heads/bolt/x\n"),
+                    )
+                    .unwrap();
+                }
+                for name in names {
+                    let refused = write(name, head.as_str());
+                    assert_eq!(refused.len(), 1, "{name}, packed {packed}");
+                    let r = &refused[0];
+                    assert_eq!(
+                        (r.branch.as_str(), &r.from, r.to.as_ref()),
+                        ("bolt/x", &tip, Some(&head))
+                    );
+                    let said = refusal(r, "git");
+                    assert!(
+                        said.contains(&format!("  {name} is bolt/x here: ")),
+                        "{said}"
+                    );
+                    assert!(write(name, tip.as_str()).is_empty(), "{name} stays");
+                    // The packed value stays when the other name goes, and a
+                    // branch that no submission needs may go.
+                    assert!(write(name, ZERO).is_empty(), "{name}, packed {packed}");
+                }
+            }
+            assert!(write("refs/heads/Bolt/new", head.as_str()).is_empty());
+            assert!(write("refs/tags/Bolt/X", head.as_str()).is_empty());
+            let itself = write("refs/heads/bolt/x", head.as_str());
+            assert_eq!(itself.len(), 1);
+            assert_eq!(itself[0].spelled, None);
+        })
+    }
+
+    /// A deletion by another spelling takes the loose ref alone, so it is a
+    /// move to the packed value where there is one, and otherwise a deletion,
+    /// refused while a submission needs the branch.
+    #[test]
+    fn a_deletion_by_another_spelling_is_judged_by_what_it_leaves() {
+        crate::in_kit(|kit, _| {
+            use sluice_core::{SubmitHead, SubmitRequest};
+            let (f, tip, head) = protected();
+            f.world.joins(Spelling::Letters);
+            let common = Common::new(kit.state(), "protect-letters-delete");
+            let delete = update(ZERO, ZERO, "refs/heads/Bolt/x");
+            assert!(judging(&f, &common.0, &delete).is_empty(), "none needs it");
+            let request = SubmitRequest {
+                head: SubmitHead::Worktree("unit/a".into()),
+                branch: "bolt/x".into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            };
+            let id = f.sluice().submit(&request).unwrap().unwrap().id;
+            let refused = judging(&f, &common.0, &delete);
+            assert_eq!(refused.len(), 1);
+            assert_eq!(refused[0].branch, "bolt/x");
+            assert_eq!(
+                (&refused[0].to, &refused[0].needing[..]),
+                (&None, &[id][..])
+            );
+
+            let packed = |at: &Rev| {
+                let line = format!("{at} refs/heads/bolt/x\n");
+                std::fs::write(common.0.join("packed-refs"), line).unwrap();
+            };
+            packed(&head);
+            let refused = judging(&f, &common.0, &delete);
+            assert_eq!(refused.len(), 1);
+            assert_eq!(refused[0].to.as_ref(), Some(&head));
+            packed(&tip);
+            assert!(judging(&f, &common.0, &delete).is_empty());
+        })
+    }
+
+    /// A branch that is kept under other letters than its policy's is the one
+    /// that the policy names: by a table of its whole name, and by a pattern.
+    #[test]
+    fn a_branch_kept_in_other_letters_is_the_one_that_its_policy_names() {
+        crate::in_kit(|kit, _| {
+            let f = sluice_fakes::Fakes::new();
+            let policy = "[branches.main]\n[branches.\"bolt/*\"]\n";
+            let tip = f.world.init("Main", &[(".config/sluice.toml", policy)]);
+            f.world.set_branch("BOLT/New", &tip);
+            f.world.set_branch("Unit/a", &tip);
+            let head = f.world.work(&tip, &[("a.txt", Some("a"))]);
+            let common = Common::new(kit.state(), "protect-letters-policy");
+            let write = |name: &str| {
+                let refused = judging(&f, &common.0, &update(ZERO, head.as_str(), name));
+                let said = refused.into_iter().map(|r| (r.branch, r.rule));
+                said.collect::<Vec<_>>()
+            };
+            assert!(write("refs/heads/Main").is_empty(), "exact");
+            f.world.joins(Spelling::Letters);
+            for name in ["refs/heads/Main", "refs/heads/main", "refs/heads/MAIN"] {
+                assert_eq!(write(name), [("main".into(), GuardedBy::Name)], "{name}");
+            }
+            let bolt = [("bolt/New".to_string(), GuardedBy::Pattern)];
+            assert_eq!(write("refs/heads/BOLT/New"), bolt);
+            assert!(write("refs/heads/unit/A").is_empty());
+        })
+    }
+
+    /// The two forms in which Unicode writes a letter are one name on macOS,
+    /// where a large letter may be another, and two where names are exact.
+    #[test]
+    fn a_name_in_another_form_of_unicode_is_judged_as_the_branch_it_is_there() {
+        crate::in_kit(|kit, _| {
+            let (f, tip, head) = protected();
+            f.world.set_branch("bolt/caf\u{e9}", &tip);
+            let common = Common::new(kit.state(), "protect-forms");
+            let write = |name: &str| {
+                let refused = judging(&f, &common.0, &update(ZERO, head.as_str(), name));
+                refused.into_iter().map(|r| r.branch).collect::<Vec<_>>()
+            };
+            let (form, large) = ("refs/heads/bolt/cafe\u{301}", "refs/heads/bolt/CAFE\u{301}");
+            for (spelling, of_form, of_large) in [
+                (Spelling::Exact, 0, 0),
+                (Spelling::Forms, 1, 0),
+                (Spelling::Letters, 1, 1),
+            ] {
+                f.world.joins(spelling);
+                let as_kept = ["bolt/caf\u{e9}".to_string()];
+                assert_eq!(write(form), as_kept[..of_form], "{spelling:?}");
+                assert_eq!(write(large), as_kept[..of_large], "{spelling:?}");
+            }
+        })
+    }
+
+    /// Over a repository's own files, on whatever file system the test runs:
+    /// another name is judged as the branch exactly where the host reads the
+    /// branch's file by it, and a packed branch as a loose one. What git's
+    /// `core.ignorecase` says changes nothing.
+    #[test]
+    fn a_repositorys_own_file_system_says_which_names_are_one() {
+        crate::in_kit(|kit, _| {
+            use crate::profiles::local_refs::LocalRefs;
+            let repo = crate::scratch_repo::ScratchRepo::new(kit.state(), "protect-files");
+            let policy = (
+                ".config/sluice.toml",
+                "[branches.main]\n[branches.\"caf\u{e9}\"]\n",
+            );
+            let tip = repo.commit(&[], &[policy]);
+            let head = repo.commit(&[&tip], &[policy, ("a", "1\n")]);
+            repo.set_ref("refs/heads/main", &tip);
+            repo.set_ref("refs/heads/caf\u{e9}", &tip);
+            let common = repo.git_dir();
+            let joined = |name: &str| common.join(name).exists();
+            let names = [
+                ("refs/heads/Main", "main"),
+                ("refs/Heads/main", "main"),
+                ("refs/heads/cafe\u{301}", "caf\u{e9}"),
+            ]
+            .map(|(name, branch)| (name, branch, joined(name)));
+            let f = sluice_fakes::Fakes::new();
+            let refused = |name: &str| {
+                let refs = LocalRefs::open(repo.path()).unwrap();
+                let seams = sluice_core::Seams {
+                    branch: &refs,
+                    ..f.seams()
+                };
+                let s = Sluice::new(seams, &sluice_core::SystemClock).guarding();
+                let at = common.to_string_lossy().into_owned();
+                let text = update(ZERO, head.as_str(), name);
+                let refused = judge(&s, &|| Ok(at.clone()), &text).unwrap();
+                refused.into_iter().map(|r| r.branch).collect::<Vec<_>>()
+            };
+            let judged = |what: &str| {
+                assert_eq!(refused("refs/heads/main"), ["main"], "{what}");
+                for (name, branch, joined) in &names {
+                    let expected: &[&str] = if *joined { &[branch] } else { &[] };
+                    assert_eq!(refused(name), expected, "{name}, {what}");
+                }
+            };
+            judged("loose");
+            for says in ["true", "false"] {
+                repo.config(&format!("[core]\n\tignorecase = {says}\n"));
+                judged(says);
+            }
+            std::fs::write(
+                common.join("packed-refs"),
+                format!("{tip} refs/heads/caf\u{e9}\n{tip} refs/heads/main\n"),
+            )
+            .unwrap();
+            for name in ["main", "caf\u{e9}"] {
+                std::fs::remove_file(common.join("refs/heads").join(name)).unwrap();
+            }
+            judged("packed");
         })
     }
 

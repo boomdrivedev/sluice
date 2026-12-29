@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sluice_core::{Sluice, SystemClock};
+use sluice_seams::Spelling;
 
 use super::doors::Own;
 use super::index::{identity, Identity};
@@ -32,13 +33,14 @@ pub fn named(folder: &Path, git_dir: Option<&Path>) -> PathBuf {
     }
 }
 
-/// Whether any line of the transaction `lines` updates a branch: one that
-/// updates none is let go with nothing bound.
+/// Whether any line of the transaction `lines` updates a branch, on whatever
+/// file system its repository is: one that updates none is let go with nothing
+/// bound.
 fn names_a_branch(lines: &str) -> bool {
     lines
         .lines()
         .filter_map(|l| l.split(' ').nth(2))
-        .any(|name| name.starts_with("refs/heads/"))
+        .any(|name| Spelling::Letters.branch(name).is_some())
 }
 
 /// The hook's transaction, each word of it the asker's own.
@@ -283,6 +285,7 @@ mod tests {
         assert!(!names_a_branch(&format!("{zero} a refs/tags/v1\n")));
         assert!(!names_a_branch(&format!("{zero} a HEAD\n")));
         assert!(names_a_branch(&format!("{zero} a refs/heads/main\n")));
+        assert!(names_a_branch(&format!("{zero} a refs/Heads/main\n")));
     }
 
     /// A judgment that panics is said to the hook, which lets its
