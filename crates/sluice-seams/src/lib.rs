@@ -1487,6 +1487,18 @@ impl TaskState {
     }
 }
 
+/// A combination's run that goes last on its host: it holds only takes that
+/// sluice made, on a branch where nobody waits
+/// (`a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@8aa62d48b80f`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoesLast {
+    /// The base whose landing it takes in.
+    pub base: String,
+    /// When the first landing of the base that the branch lacks was made,
+    /// RFC 3339: its hour counts from here.
+    pub since: String,
+}
+
 pub trait Tests {
     /// Start the required checks the candidate affects since `request.since`,
     /// in a place, as one process group under the time limit and the request's
@@ -1519,6 +1531,18 @@ pub trait Tests {
     /// for, which the room holds it for
     /// (`a-hosts-room-is-the-gates-allocation-less-the-costs-it-holds@ac139e14d944`).
     fn hold(&self, kind: RunKind, branch: &str, cost: &DeclaredCost) -> Result<Option<Part>>;
+
+    /// [`Tests::hold`], for a combination's run that goes last: held only
+    /// in room that no other run that waits on the host could start in, and,
+    /// once the hour that `goes_last` counts is over, in each second part
+    /// that frees. Its part is of the kind [`RunKind::Queue`]
+    /// (`a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@8aa62d48b80f`).
+    fn hold_take(
+        &self,
+        branch: &str,
+        goes_last: &GoesLast,
+        cost: &DeclaredCost,
+    ) -> Result<Option<Part>>;
 
     /// A started run's progress; once finished, every check's key,
     /// outcome, executor and whether it was replayed.
@@ -4571,6 +4595,9 @@ mod tests {
             unreachable!()
         }
         fn hold(&self, _: RunKind, _: &str, _: &DeclaredCost) -> Result<Option<Part>> {
+            unreachable!()
+        }
+        fn hold_take(&self, _: &str, _: &GoesLast, _: &DeclaredCost) -> Result<Option<Part>> {
             unreachable!()
         }
         fn progress(&self, _: &RunHandle) -> Result<Progress> {

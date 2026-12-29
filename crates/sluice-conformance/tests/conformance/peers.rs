@@ -1386,6 +1386,81 @@ fn a_run_waits_the_pools_usual_start_while_the_box_is_full() {
     );
 }
 
+/// [`with_pool`] with `bolt/x` made from `main`, a landing of its own on it,
+/// and one on `main` that it lacks, the box alive and full, and every run
+/// held: the round of `bolt/x` that takes that landing in is next. The gate
+/// of `bolt/x` asks for `systems`.
+fn take_with_a_full_box(systems: &str) -> Harness {
+    let p = pool_policy("\n[branches.main]\nrequire = [\"#gate\"]\n").replace(
+        "systems = [\"linux-x64\", \"macos-arm64\"]\n",
+        &format!("systems = [{systems}]\n"),
+    );
+    let h = Harness::new(&p);
+    h.w().signs_as("box");
+    h.w().hold_runs(true);
+    h.w().set_branch("main", &h.tip());
+    h.w().delete_branch(BRANCH);
+    let made = h.sluice().make_branch(BRANCH, "main").unwrap();
+    assert!(made.is_ok(), "{made:?}");
+    keeper(&h).step(BRANCH).unwrap();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    box_holding(&h, 12);
+    for (branch, path) in [(BRANCH, "b/lib"), ("main", "a/lib")] {
+        let to = h.w().hand_commit(branch, &[(path, Some("landed"))]);
+        if branch == BRANCH {
+            h.w().on_remote(BRANCH);
+        }
+        let state = h.sluice().seams().state;
+        let mut line = sluice_core::line::Line::load(branch, state.read(branch).unwrap()).unwrap();
+        line.doc.landed = Some(to);
+        h.w().rewrite(branch, line.version, line.changes());
+    }
+    h
+}
+
+/// satisfies: `a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@8aa62d48b80f`,
+/// pool-choice's take that nobody waits for: the box, which can run it, is
+/// full for two hours, past the take's hour, and no job of its run for
+/// `linux-x64` starts on the pool; the box then frees and claims it. The run
+/// for `macos-arm64`, which no live host can take, goes to the pool at once.
+#[test]
+fn no_pools_job_starts_for_a_take_nobody_waits_for() {
+    let h = take_with_a_full_box("\"linux-x64\", \"macos-arm64\"");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(pooled(&h), [Some("macos-arm64".to_string())]);
+
+    let h = take_with_a_full_box("\"linux-x64\"");
+    for quarter in 0..=8 {
+        keeper(&h).step(BRANCH).unwrap();
+        assert!(!h.doc().candidates.is_empty(), "the take is under no test");
+        let pooled = pooled_on(&h, "linux-x64");
+        assert_eq!(pooled, 0, "after {quarter} quarters of an hour");
+        h.w().advance(chrono::Duration::minutes(15));
+        box_holding(&h, 12);
+    }
+    box_holding(&h, 0);
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(pooled_on(&h, "linux-x64"), 0, "the box has room");
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    assert!(claims(&h).contains(&"box".to_string()));
+}
+
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`:
+/// the box is full and a take waits for it. Once work is submitted to its
+/// branch, somebody waits for the take, and its run goes to the pool as every
+/// other run does.
+#[test]
+fn a_take_somebody_waits_for_goes_to_the_pool() {
+    let h = take_with_a_full_box("\"linux-x64\"");
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(pooled_on(&h, "linux-x64"), 0, "nobody waits for it");
+    h.work("unit/a", "agent-a", &[("c/lib", Some("c2"))]);
+    h.submit("unit/a");
+    box_holding(&h, 12);
+    keeper(&h).step(BRANCH).unwrap();
+    assert!(pooled_on(&h, "linux-x64") > 0, "{:?}", pooled(&h));
+}
+
 /// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`:
 /// an asked run's wait for a pool is one wait however many rounds of the queue
 /// come between, so with the box full it goes to the pool past the pool's

@@ -27,11 +27,11 @@ use sluice_events::Event as NamedEvent;
 use sluice_seams::connected::{Connected, Here, Host, Presence, Signs};
 use sluice_seams::too_large::result_too_large;
 use sluice_seams::{
-    read_refused, ActCame, ActKind, AtBound, Contested, Delivery, Ending, FailedBy, Formed, Holder,
-    HostCopy, Job, Landed, LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Over, Own,
-    Part, Progress, Pushing, ReadRefused, Reading, Reads, Refusals, Rev, RunEnding, RunHandle,
-    RunKind, RunReport, RunRequest, SettingsRefusal, SignedRun, Source, StartFailed, Submitter,
-    Taken, TasksHeld, TasksOf, Tries, Unfit, Written,
+    read_refused, ActCame, ActKind, AtBound, Contested, DeclaredCost, Delivery, Ending, FailedBy,
+    Formed, Holder, HostCopy, Job, Landed, LandingCommit, Limits, Moved, NotRun, Notification,
+    Outcome, Over, Own, Part, Progress, Pushing, ReadRefused, Reading, Reads, Refusals, Rev,
+    RunEnding, RunHandle, RunKind, RunReport, RunRequest, SettingsRefusal, SignedRun, Source,
+    StartFailed, Submitter, Taken, TasksHeld, TasksOf, Tries, Unfit, Written,
 };
 use tracing::{info, info_span, warn};
 use weir_decide::{Act, Message};
@@ -2299,6 +2299,30 @@ impl Sluice<'_> {
         })
     }
 
+    /// Room of `kind` for a run of `submissions` on the branch of `line`,
+    /// whose checks declare `cost`: the one ask for a combination's run. One
+    /// that nobody waits for asks to go last ([`Sluice::goes_last`]), and
+    /// every other for its ordinary turn
+    /// (`a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@8aa62d48b80f`).
+    fn hold_for(
+        &self,
+        kind: RunKind,
+        line: &Line,
+        rules: &Rules,
+        submissions: &[u64],
+        cost: &DeclaredCost,
+    ) -> Result<Option<Part>> {
+        let tests = self.seams.tests;
+        let last = match kind {
+            RunKind::Queue => self.goes_last(line, rules, submissions)?,
+            RunKind::Session | RunKind::Asked => None,
+        };
+        match last {
+            Some(last) => tests.hold_take(&line.branch, &last, cost),
+            None => tests.hold(kind, &line.branch, cost),
+        }
+    }
+
     /// Make each claimed run's place and start its checks
     /// ([`Sluice::start_run`]) in the part `parts` holds for it, reading
     /// the host where `unmet`, the round's look, has not. Each is acted on
@@ -2385,7 +2409,7 @@ impl Sluice<'_> {
                     let cost = from
                         .rules
                         .cost_of(&given_checks(&c, &c.placed(i), &from.rules));
-                    match self.seams.tests.hold(kind, branch, &cost)? {
+                    match self.hold_for(kind, &line, &from.rules, &c.submissions, &cost)? {
                         Some(part) => held = Some(part),
                         None => {
                             full = true;
@@ -2419,9 +2443,11 @@ impl Sluice<'_> {
                 // A run a lead marked starting under the claim it gave this
                 // pool's job holds its room at the job's start, as
                 // `start_claimed` holds it.
-                None => match self.seams.tests.hold(
+                None => match self.hold_for(
                     kind,
-                    branch,
+                    &line,
+                    &from.rules,
+                    &c.submissions,
                     &from
                         .rules
                         .cost_of(&given_checks(&c, &c.placed(i), &from.rules)),
@@ -2602,7 +2628,8 @@ impl Sluice<'_> {
             true => RunKind::Asked,
             false => RunKind::Queue,
         };
-        let Some(part) = self.seams.tests.hold(kind, branch, &cost)? else {
+        let part = self.hold_for(kind, &line, &from.rules, &c.submissions, &cost)?;
+        let Some(part) = part else {
             let name = c.runs[i].place.clone().expect("a starting run has a place");
             self.reopen_made(branch, &from, &c.id, i, &name, &mut job)?;
             releases.append(&mut job.outcomes);
@@ -5295,7 +5322,7 @@ impl Sluice<'_> {
     /// `waiting_takes` names, a take that waits while the branch's own work
     /// is in its base's queue, whose combinations, dropped as the chain is
     /// next arranged, hold no other entry back
-    /// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+    /// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`).
     fn choose_beside(
         &self,
         line: &mut Line,
@@ -6119,8 +6146,6 @@ impl Sluice<'_> {
         barred: bool,
         now: &str,
     ) -> Result<Parts> {
-        // Each part is held for the line's branch.
-        let branch = &line.branch.clone();
         let mut parts = Parts::new();
         let mut full = barred;
         let reopened: Vec<(String, usize)> = chain
@@ -6144,11 +6169,9 @@ impl Sluice<'_> {
             }
             let c = line.candidate(&id).expect("a chain's candidate");
             let given = given_checks(c, &c.runs[i], rules);
-            let Some(part) =
-                self.seams
-                    .tests
-                    .hold(RunKind::Queue, branch, &rules.cost_of(&given))?
-            else {
+            let cost = rules.cost_of(&given);
+            let part = self.hold_for(RunKind::Queue, line, rules, &c.submissions, &cost)?;
+            let Some(part) = part else {
                 full = true;
                 break;
             };
@@ -6189,7 +6212,7 @@ impl Sluice<'_> {
             let part = match mine {
                 Some(i) if !full => {
                     let cost = rules.cost_of(&given_checks(&opening, &opening.runs[i], rules));
-                    self.seams.tests.hold(RunKind::Queue, branch, &cost)?
+                    self.hold_for(RunKind::Queue, line, rules, &opening.submissions, &cost)?
                 }
                 _ => None,
             };
@@ -6508,6 +6531,14 @@ impl Sluice<'_> {
             if let Some((room, held)) = taker {
                 room.holds = room.holds.plus(&held);
                 waits.insert(key, now.to_string());
+                continue;
+            }
+            // A take that nobody waits for goes to no pool while a live host
+            // can take it, however long it waits, past its hour too. It
+            // keeps since when it waits, for work that joins its branch
+            // (`a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@8aa62d48b80f`).
+            if could && crate::takes::nobody_waits_for(line, rules, &c.submissions).is_some() {
+                waits.entry(key).or_insert_with(|| now.to_string());
                 continue;
             }
             // The first pool that starts jobs with a runner of the run's
@@ -7532,10 +7563,14 @@ impl Sluice<'_> {
                 .next()
         };
         loop {
-            let Some((_, _, cost)) = next_of(&self.read_line(branch)?, &self.now()) else {
+            let line = self.read_line(branch)?;
+            let Some((id, _, cost)) = next_of(&line, &self.now()) else {
                 break;
             };
-            let Some(part) = self.seams.tests.hold(RunKind::Queue, branch, &cost)? else {
+            let holds = line.candidate(&id).map(|c| c.submissions.clone());
+            let holds = holds.unwrap_or_default();
+            let part = self.hold_for(RunKind::Queue, &line, &rules, &holds, &cost)?;
+            let Some(part) = part else {
                 break;
             };
             let mut part = Some(part);
@@ -12470,7 +12505,7 @@ mod tests {
             assert_eq!(s.remove_branch("bolt/x", "main").unwrap(), Ok(bolt));
         }
 
-        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`:
         /// submission 9, `bolt/x` by name, is under test on `main`, and no
         /// check of `bolt/x` reads what its take of `main` changes. The take
         /// waits all the same, and does not land beside the queue.
@@ -12527,7 +12562,7 @@ mod tests {
         /// is under test on `main` behind 8, and 8 lands and takes its
         /// landing into `bolt/x`: a take is open beside its branch's
         /// submission to its base only behind that submission
-        /// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+        /// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`).
         /// 9 lands before a round of `bolt/x` looked at the take. `main` holds `bolt/x`'s landing, and the
         /// next round of `bolt/x` withdraws the take still queued `by`
         /// `landing`.
@@ -12665,23 +12700,182 @@ mod tests {
             f.world.session(branch, "agent", &head);
         }
 
-        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`:
         /// while `bolt/x`'s take of `main` is queued, a submit of `bolt/x`
-        /// by name to `main` is refused, naming the take, and `main`'s
-        /// records are not written.
+        /// by name to `main` is taken, and the next round of `bolt/x` leaves
+        /// the take waiting, in no combination.
         #[test]
-        fn a_branch_is_refused_at_its_base_while_its_take_is_queued() {
+        fn a_branch_is_taken_at_its_base_while_its_take_is_queued() {
             let (_, s, take) = taken(BOLTS);
-            let version = s.read_line("main").unwrap().version;
-            assert_eq!(
-                by_name(&s, "bolt/x", "main"),
-                Err(take_open(take, State::Queued))
-            );
-            assert_eq!(s.read_line("main").unwrap().version, version);
-            assert!(!bolt_submitted(&s));
+            assert_eq!(state(&s, take), State::Queued);
+            by_name(&s, "bolt/x", "main").expect("refused for a take that is queued");
+            assert!(bolt_submitted(&s));
+            s.round("bolt/x").unwrap();
+            waits_unformed(&s, take);
         }
 
-        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// `bolt/x`'s take `take` waits, and no combination holds it.
+        fn waits_unformed(s: &Sluice<'_>, take: u64) {
+            assert_eq!(state(s, take), State::Waiting);
+            let line = s.read_line("bolt/x").unwrap();
+            let mut formed = line.doc.candidates.iter();
+            assert!(!formed.any(|c| c.submissions.contains(&take)));
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`:
+        /// the host has no room, so `bolt/x`'s take of `main` is formed and
+        /// no run of it started, on a branch with signers, whose records say
+        /// `testing` then, as on one without. A submit of `bolt/x` by name to
+        /// `main` is taken, and with room again the next round of `bolt/x`
+        /// drops the take's combination and starts no run of it.
+        #[test]
+        fn a_take_that_waits_for_room_refuses_no_submission() {
+            let signed = format!(
+                "{BOLTS}trust = [\"box\"]\nremote = \"origin\"\n\n\
+                 [signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n"
+            );
+            for policy in [BOLTS, signed.as_str()] {
+                let (f, main) = world(policy);
+                let f: &'static Fakes = Box::leak(Box::new(f));
+                let s = match policy == BOLTS {
+                    true => world_sluice(f),
+                    false => {
+                        f.world.signs_as("box");
+                        as_host(f, "lead")
+                    }
+                };
+                f.world.on_remote("main");
+                assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
+                f.world.on_remote("bolt/x");
+                let id = submit_on(f, &s, "bolt/x", "x");
+                land(&s, "bolt/x", id);
+                let id = submit_on(f, &s, "main", "b");
+                land(&s, "main", id);
+                f.world.hold_runs(true);
+                f.world.no_room();
+                s.step("bolt/x").unwrap();
+                let take = takes_on(&s, "bolt/x")[0].id;
+                let line = s.read_line("bolt/x").unwrap();
+                let formed = holding(&line, &[take]).expect("the take's combination");
+                assert!(!f.world.started().contains(&formed.revision));
+
+                by_name(&s, "bolt/x", "main").expect("refused for a take that waits for room");
+                f.world.has_room();
+                s.step("bolt/x").unwrap();
+                waits_unformed(&s, take);
+                assert!(
+                    !f.world.started().contains(&formed.revision),
+                    "a run of the take started"
+                );
+            }
+        }
+
+        // -- a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test --
+
+        /// Each ask for a run's room of `bolt/x` after the first `before` of
+        /// the world's: what it said of going last.
+        fn asks_of_bolt(f: &Fakes, before: usize) -> Vec<Option<sluice_seams::GoesLast>> {
+            let asks = f.world.combination_asks().into_iter().skip(before);
+            let of = asks.filter(|(branch, _)| branch == "bolt/x");
+            let of: Vec<_> = of.map(|(_, last)| last).collect();
+            assert!(!of.is_empty(), "bolt/x asked for no room");
+            of
+        }
+
+        /// What a take of `main` that nobody waits for asks with: since
+        /// `main`'s last landing.
+        fn since_mains_landing(s: &Sluice<'_>) -> Option<sluice_seams::GoesLast> {
+            let line = s.read_line("main").unwrap();
+            let landed = line.logged(true, |l| {
+                matches!(l.event, Event::Landed { .. }).then_some(l.at)
+            });
+            Some(sluice_seams::GoesLast {
+                base: "main".into(),
+                since: landed.unwrap().expect("a landing on main"),
+            })
+        }
+
+        /// `a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@8aa62d48b80f`:
+        /// the run of `bolt/x`'s take of `main`, with nothing else on
+        /// `bolt/x`, asks to go last since `main`'s landing, and every run
+        /// before it, of work somebody submitted, asked for its turn.
+        #[test]
+        fn a_take_nobody_waits_for_asks_to_go_last() {
+            let (f, s, _) = taken(BOLTS);
+            let asks = f.world.combination_asks();
+            assert!(!asks.is_empty());
+            assert!(asks.iter().all(|(_, last)| last.is_none()), "{asks:?}");
+            f.world.hold_runs(true);
+            s.round("bolt/x").unwrap();
+            let (last, since) = (asks_of_bolt(f, asks.len()), since_mains_landing(&s));
+            assert!(last.iter().all(|asked| *asked == since), "{last:?}");
+        }
+
+        /// `a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@8aa62d48b80f`:
+        /// `bolt/x`'s take asked to go last and found no room. Work is
+        /// submitted to `bolt/x`, and the take's next ask is for its ordinary
+        /// turn.
+        #[test]
+        fn a_take_asks_for_its_turn_once_work_joins_its_branch() {
+            let (f, s, take) = taken(BOLTS);
+            f.world.hold_runs(true);
+            f.world.no_room();
+            let before = f.world.combination_asks().len();
+            s.round("bolt/x").unwrap();
+            let (last, since) = (asks_of_bolt(f, before), since_mains_landing(&s));
+            assert!(last.iter().all(|asked| *asked == since), "{last:?}");
+            submit_on(f, &s, "bolt/x", "y");
+            f.world.has_room();
+            let before = f.world.combination_asks().len();
+            s.round("bolt/x").unwrap();
+            let asks = asks_of_bolt(f, before);
+            assert!(asks.iter().all(Option::is_none), "{asks:?}");
+            let line = s.read_line("bolt/x").unwrap();
+            let formed = holding(&line, &[take]).expect("the take's combination");
+            assert!(f.world.started().contains(&formed.revision));
+        }
+
+        /// `a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@8aa62d48b80f`:
+        /// `bolt/x` is kept by a lead with no room, and another host claims
+        /// the run of its take: it asks its own room to go last since the
+        /// same landing, and once work joined `bolt/x`, for its turn.
+        #[test]
+        fn a_host_that_does_not_lead_asks_the_same() {
+            let signed = format!(
+                "{BOLTS}trust = [\"box\"]\nremote = \"origin\"\n\n\
+                 [signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n"
+            );
+            for joined in [false, true] {
+                let (f, main) = world(&signed);
+                f.world.on_remote("main");
+                f.world.signs_as("box");
+                let lead = || as_host(&f, "lead");
+                let s = lead();
+                assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
+                f.world.on_remote("bolt/x");
+                let id = submit_on(&f, &s, "bolt/x", "x");
+                land(&s, "bolt/x", id);
+                let id = submit_on(&f, &s, "main", "b");
+                land(&s, "main", id);
+                f.world.hold_runs(true);
+                f.world.no_room();
+                if joined {
+                    submit_on(&f, &s, "bolt/x", "y");
+                }
+                s.step("bolt/x").unwrap();
+                let since = since_mains_landing(&s);
+                let before = f.world.combination_asks().len();
+                as_host(&f, "b").step("bolt/x").unwrap();
+                let asks = asks_of_bolt(&f, before);
+                let first = if joined { None } else { since };
+                assert_eq!(asks[0], first, "joined: {joined}");
+                let line = lead().read_line("bolt/x").unwrap();
+                let mut runs = line.doc.candidates.iter().flat_map(|c| &c.runs);
+                assert!(runs.any(|r| r.holder() == Some("b")), "b claimed no run");
+            }
+        }
+
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`:
         /// while `bolt/x`'s take of `main` is under test, a submit to
         /// `main` from a worktree on `bolt/x` is refused, naming the take as
         /// `testing`.
@@ -12711,7 +12905,7 @@ mod tests {
             assert!(!bolt_submitted(&s));
         }
 
-        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`:
         /// once `bolt/x`'s take of `main` lands, and in another world once
         /// it conflicts, a submit of `bolt/x` by name to `main` is taken.
         #[test]
@@ -12742,7 +12936,7 @@ mod tests {
             );
         }
 
-        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`:
         /// submission 9, `bolt/x` by name, is under test on `main` and
         /// `bolt/x`'s take of `main` waits behind it. Once `bolt/x` moves on
         /// by a landing of its own, a submit of `bolt/x` by name to `main`
@@ -12781,7 +12975,7 @@ mod tests {
             );
         }
 
-        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`:
         /// `bolt/x`, made from `main` under a policy whose bolts follow no
         /// base, holds a landing of its own and a queued submission by name
         /// of `main`, which is no take; a submit of `bolt/x` by name to
@@ -12807,14 +13001,16 @@ mod tests {
             );
         }
 
-        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`,
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`,
         /// `several-heads-submitted-as-one-act-are-taken-all-or-none`: with
-        /// `bolt/x`'s take of `main` open, one submit to `main` naming a
+        /// `bolt/x`'s take of `main` under test, one submit to `main` naming a
         /// worktree on `bolt/x` and one on `unit/a` is refused whole, naming
         /// the worktree on `bolt/x`.
         #[test]
         fn a_group_naming_a_branch_whose_take_is_open_is_refused_whole() {
             let (f, s, take) = taken(BOLTS);
+            f.world.hold_runs(true);
+            s.round("bolt/x").unwrap();
             worktree_on(f, "bolt/x", "w");
             let head = f.world.work(&f.world.tip("main"), &[("a", Some("unit/a"))]);
             f.world.session("unit/a", "agent-a", &head);
@@ -12834,18 +13030,18 @@ mod tests {
             };
             assert_eq!(
                 s.submit_group(&req).unwrap().map(|a| a.len()),
-                Err(vec![("bolt/x".into(), take_open(take, State::Queued))])
+                Err(vec![("bolt/x".into(), take_open(take, State::Testing))])
             );
             assert_eq!(s.read_line("main").unwrap().version, version);
         }
 
-        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+        /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`:
         /// a submission to `main` has passed and lands next, and `bolt/x`
         /// follows `main` with a landing of its own and no take. Beside a
         /// submit of `bolt/x` by name to `main`, between its numbering and
         /// its write, another process's round of `main` lands that
-        /// submission, and one of `bolt/x` takes it in: the submit is
-        /// refused at its write, naming the take, and `main`'s records hold
+        /// submission, and one of `bolt/x` starts the run of its take: the
+        /// submit is refused at its write, naming the take, and `main`'s records hold
         /// no submission of `bolt/x`.
         #[test]
         fn a_take_written_beside_a_submit_refuses_it_at_its_write() {
@@ -12871,7 +13067,7 @@ mod tests {
                 let beside = Fakes::of(world.clone());
                 let beside = world_sluice(&beside);
                 beside.step("main").unwrap();
-                beside.take_base("bolt/x").unwrap();
+                beside.step("bolt/x").unwrap();
             });
             let refused = by_name(&s, "bolt/x", "main");
             assert!(
@@ -12884,7 +13080,7 @@ mod tests {
             );
             let takes = takes_on(&s, "bolt/x");
             assert_eq!(takes.len(), 1, "{takes:?}");
-            assert_eq!(refused, Err(take_open(takes[0].id, State::Queued)));
+            assert_eq!(refused, Err(take_open(takes[0].id, State::Testing)));
             assert!(!bolt_submitted(&s));
         }
 

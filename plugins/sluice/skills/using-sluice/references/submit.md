@@ -91,15 +91,17 @@ runner can't be asked (its toolchain fails), the submission is taken with a
 `warning:` line, `warnings` under `--json --no-wait`, and the run reads the
 task missing as before.
 
-## Refused: a take of the base is open
+## Refused: a take of the base is under test
 
 ```
-refused: bolt/x takes main in as #5, queued: a submission of bolt/x to main is taken once #5 is decided
+refused: bolt/x takes main in as #5, testing: a submission of bolt/x to main is taken once #5 is decided
 ```
 
 The branch follows the branch you submitted it to, its base, and a take of
-the base into it is open: the submission sluice made to carry the base's
-last landing into the branch, which goes through the branch's own queue.
+the base into it is under test: the submission sluice made to carry the
+base's last landing into the branch, which goes through the branch's own
+queue. A take that only waits for room refuses nothing: your submission is
+taken, and the take waits behind it.
 The submission of the branch to its base, by name (`--head bolt/x`) or from
 a worktree on it, waits for that take to be decided, so the base never tests
 a head of the branch the take is about to move. Nothing was queued. The way

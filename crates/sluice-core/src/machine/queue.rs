@@ -70,7 +70,7 @@ pub struct Head {
     pub launch_event: Option<u64>,
     /// The trace context of the submission's own span.
     pub span: Option<String>,
-    /// The takes of this branch that its work holds open.
+    /// The takes of this branch that its work holds under test.
     pub takes: Vec<OpenTake>,
     /// It is a take of the base that this branch follows, and the branch is
     /// over for that base.
@@ -164,7 +164,7 @@ pub fn refused(line: &Line, submit: &Submit) -> Vec<(String, SubmitRefusal)> {
     }
     // A head whose work is a branch that follows this one, and holds a take
     // of it open, is refused, and the act with it
-    // (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+    // (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`).
     submit
         .heads
         .iter()

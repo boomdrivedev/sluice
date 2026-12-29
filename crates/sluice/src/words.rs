@@ -674,10 +674,9 @@ pub fn found_none(said: &str, copies: &[CopyAge], next: Vec<String>) -> (String,
     (text, refresh.chain(next).collect())
 }
 
-/// The takes of a base its branch holds open, each by its number and its
-/// state as `sluice status` says it: `#5, queued`, or
-/// `#5, testing, and #6, waiting`
-/// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+/// The takes of a base that its branch holds under test, each by its number
+/// and its state as `sluice status` says it: `#5, testing`
+/// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`).
 pub fn open_takes(takes: &[OpenTake]) -> String {
     let each: Vec<String> = takes
         .iter()
@@ -691,9 +690,9 @@ pub fn open_takes(takes: &[OpenTake]) -> String {
 }
 
 /// A submission of `branch`'s own work to `base` refused while `branch`
-/// holds takes of `base` open: each take, and when a submission of it is
+/// holds takes of `base` under test: each take, and when a submission of it is
 /// taken
-/// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+/// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`).
 pub fn take_open_refusal(branch: &str, base: &str, takes: &[OpenTake]) -> String {
     let once = match takes {
         [one] => format!("#{}", one.id),
