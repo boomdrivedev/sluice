@@ -128,9 +128,10 @@ pub(crate) async fn answer(
 /// common git directory is, `None` for one that it has no queue for, and is
 /// asked at a door alone. Where it cannot say, or no repository is found, the
 /// transaction at a door is refused, since it may be of one that this host
-/// serves. A panic of the judgment is said to the hook as a transaction it
-/// cannot read is: let go, but refused at a door
-/// (`the-protection-passes-what-it-cannot-read-said-once`). The line names the
+/// serves. So is one of a repository that it does not know, at a door that
+/// opened while it could not read which it serves. A panic of the judgment is
+/// said to the hook as a transaction it cannot read is: let go, but refused at
+/// a door (`the-protection-passes-what-it-cannot-read-said-once`). The line names the
 /// repository as the host found it, at a door by the path that the host knows
 /// it at, and holds none of `asked`'s words.
 async fn answered(
@@ -171,7 +172,15 @@ async fn answered(
                                 let of = named(&at);
                                 (at_its_path(id, at, common), of)
                             }
-                            Ok(None) => return (Output::default(), None),
+                            Ok(None) if own.all_known => return (Output::default(), None),
+                            Ok(None) => {
+                                let why = anyhow::anyhow!(
+                                    "its list of repositories did not read as this run began, \
+                                     and it does not know this one"
+                                );
+                                let of = "one of a repository that the host does not know";
+                                return (unjudged(&why, sandboxed), Some(of.to_string()));
+                            }
                             Err(e) => {
                                 let of = "one whose repository the host cannot look up";
                                 return (unjudged(&e, sandboxed), Some(of.to_string()));
@@ -224,7 +233,12 @@ fn judge(hosting: &Hosting, found: &Found, by: &str, lines: &str, asker: Asker) 
             &hosting.tokens,
             &hosting.stores,
             &hosting.programs,
-        ) {
+        )
+        // For want of a descriptor the repository bound can be one above.
+        .and_then(|bound| {
+            crate::descriptors::left()?;
+            Ok(bound)
+        }) {
             Ok(bound) => bound,
             Err(e) => {
                 let (said, code) = crate::protect::unjudged(&e, asker.sandboxed);
@@ -380,7 +394,7 @@ mod tests {
             let line = |name: &str| format!("{zero} {} {name}\n", "1".repeat(40));
             let (branch, tag) = (line("refs/heads/unit/s"), line("refs/tags/v1"));
             let tree = |name: &str| state.join(format!("{name}-w"));
-            let door = Some(Arc::new(Own::at(&own).unwrap()));
+            let door = Some(Arc::new(Own::at(&own, true).unwrap()));
             let queued = identity(&landed).unwrap();
             let gitdir = own.join("worktrees/w");
             for (folder, git_dir, lines, only, judged) in [
@@ -502,6 +516,40 @@ mod tests {
             )
             .await;
             refused(&output, "a record the judgment cannot read");
+            // The host did not know each that it serves as the door opened: one
+            // that it does not know now may be one that the run renamed.
+            let unlisted = Some(Arc::new(Own::at(&own, false).unwrap()));
+            for (folder, code) in [(&other, 1), (&own, 7)] {
+                let (output, _) = answered(
+                    kit.tasks(),
+                    asked(folder, None, &branch),
+                    unlisted.clone(),
+                    |_| Ok(None),
+                    |_, _, _| Output {
+                        code: 7,
+                        ..Output::default()
+                    },
+                )
+                .await;
+                match code {
+                    1 => refused(&output, "did not read as this run began"),
+                    _ => assert_eq!((output.code, output.stderr.len()), (code, 0)),
+                }
+            }
+            // A repository whose objects lie elsewhere is known by itself, in
+            // the run's own checkout too, and by a worktree of it.
+            std::fs::remove_dir_all(made.join("objects")).unwrap();
+            for folder in [&made, &state.join("own.git-w/target/made.git-w")] {
+                let (output, line) = answered(
+                    kit.tasks(),
+                    asked(folder, None, &branch),
+                    door.clone(),
+                    |_| Ok(None),
+                    |_, _, _| panic!("judged"),
+                )
+                .await;
+                assert_eq!((output, line), (Output::default(), None));
+            }
             // A repository whose configuration does not read is known all the
             // same: one that the host does not serve goes, and the run's own
             // reaches the judgment, which says what it cannot read.
@@ -541,7 +589,7 @@ mod tests {
                     "own.git" => known.clone(),
                     _ => repository(&state, "another.git"),
                 };
-                let door = Some(Arc::new(Own::at(&own).unwrap()));
+                let door = Some(Arc::new(Own::at(&own, true).unwrap()));
                 let link = state.join(format!("link-{name}"));
                 std::os::unix::fs::symlink(&known, &link).unwrap();
                 let mut paths = vec![(link, known.clone())];
@@ -597,7 +645,7 @@ mod tests {
             let state = std::fs::canonicalize(kit.state()).unwrap();
             let own = repository(&state, "own.git");
             let other = repository(&state, "other.git");
-            let door = Some(Arc::new(Own::at(&own).unwrap()));
+            let door = Some(Arc::new(Own::at(&own, true).unwrap()));
             let lines = format!("{} {} refs/heads/unit/s\n", "0".repeat(40), "1".repeat(40));
             let ask = |folder: &Path| {
                 answered(

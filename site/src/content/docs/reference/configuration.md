@@ -413,6 +413,11 @@ This does not cover:
   that the host's settings don't give; an open run reaches each. Name the
   folder of its socket in the host's [`[credentials] deny`](#credentials),
   where no test needs it.
+- **On Linux, a socket that is bound again during an open run**, where sluice
+  covers it by its own path. One is a socket that `deny` names itself: name its
+  folder instead. The other is the socket of sluice's host process, where one
+  host process ends and another starts while the run goes on. One that takes up
+  a new release in place keeps its socket.
 - **What an open run writes.** It can write whatever its user can, the
   files your own programs start from included.
 - **A credential in a folder that a tool's own variable moved**, such as
@@ -2073,8 +2078,10 @@ deny = ["~/.local/state/acme-keeper"]
 ```
 
 Name the folder, not the socket. On Linux, sluice covers what is there as a
-run starts, so the folder has to exist by then. No test can use a tool whose
-socket is there.
+run starts, so the folder has to exist by then. A socket named by its own path
+is covered there only until its server removes it and binds it again: a test
+under the open executor that is still running then reaches the new one. No
+test can use a tool whose socket is there.
 
 Each `[[credentials.give]]` gives one repository's tests a credential
 that was made for them:

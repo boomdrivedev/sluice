@@ -967,7 +967,8 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
 /// The outcome of an open check that looks for a socket which was removed and
 /// bound again after the check began, at a path that `[credentials] deny`
 /// keeps from it: its folder's where `whole`, else its own. It passes where it
-/// finds none, at its start and after.
+/// finds none at its start, and after finds none where `whole`, else the one
+/// that was bound again.
 #[cfg(all(feature = "tools", target_os = "linux"))]
 fn bound_again(kit: &weir_resident::kit::Kit, whole: bool) -> sluice_seams::Outcome {
     use sluice::instance::{Credentials, Instance};
@@ -997,7 +998,8 @@ fn bound_again(kit: &weir_resident::kit::Kit, whole: bool) -> sluice_seams::Outc
     let cmd = format!(
         "[ ! -S '{at}' ] || exit 1; : > '{began}'; n=0; \
          until [ -e '{again}' ]; do n=$((n+1)); [ $n -lt 300 ] || exit 1; sleep 0.1; done; \
-         [ ! -S '{at}' ]",
+         [ {after} -S '{at}' ]",
+        after = if whole { "!" } else { "" },
         at = at.display(),
         began = began.display(),
         again = again.display(),
@@ -1037,12 +1039,14 @@ fn an_open_run_is_kept_from_a_socket_bound_again_in_a_listed_folder() {
     });
 }
 
-/// So does a socket that `[credentials] deny` names by its own path, whose
-/// server removes it from under what covers it and binds it again
+/// NOT HELD ON LINUX: a socket that `[credentials] deny` names by its own path
+/// is hidden from an open check only until its server removes it and binds it
+/// again, since Linux then takes away what covers the path. The folder has to
+/// be named. This says what the check finds, and fails once Linux holds it
 /// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
 #[cfg(all(feature = "tools", target_os = "linux"))]
 #[test]
-fn an_open_run_is_kept_from_a_listed_socket_bound_again() {
+fn on_linux_an_open_run_finds_a_socket_listed_by_its_own_path_once_bound_again() {
     support::in_kit(|kit| {
         assert_eq!(bound_again(&kit, false), sluice_seams::Outcome::Pass);
     });

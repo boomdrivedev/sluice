@@ -37,14 +37,23 @@ pub struct Own {
     pub common: PathBuf,
     /// What that directory is, whatever a run calls it.
     pub id: Identity,
+    /// Whether the host process knew each repository that it serves as the
+    /// door opened. Where it did not, the run may have renamed one that the
+    /// host process then cannot know.
+    pub all_known: bool,
 }
 
 impl Own {
-    /// The repository whose common git directory is at `common` now.
-    pub fn at(common: &Path) -> std::io::Result<Own> {
+    /// The repository whose common git directory is at `common` now, each that
+    /// the host process serves known where `all_known`.
+    pub fn at(common: &Path, all_known: bool) -> std::io::Result<Own> {
         let common = std::fs::canonicalize(common)?;
         let id = identity(&common)?;
-        Ok(Own { common, id })
+        Ok(Own {
+            common,
+            id,
+            all_known,
+        })
     }
 }
 
@@ -74,8 +83,9 @@ pub struct Doors {
     hook: PathBuf,
     tasks: weir_resident::tasks::Tasks,
     serve: Arc<OnceLock<Serve>>,
-    /// Asked before each door opens, while no run is behind it.
-    before: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Asked before each door opens, while no run is behind it: whether the
+    /// host process knows each repository that it serves.
+    before: OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
     open: Arc<Mutex<Open>>,
     /// The doors of the runs that an earlier image of this process started,
     /// by the run's folder.
@@ -155,8 +165,9 @@ impl Doors {
     }
 
     /// Have `look` run before each door opens: what the host process is to
-    /// know of its repositories before a run can rename one.
-    pub fn after(&self, look: impl Fn() + Send + Sync + 'static) {
+    /// know of its repositories before a run can rename one, and whether it
+    /// knows each.
+    pub fn after(&self, look: impl Fn() -> bool + Send + Sync + 'static) {
         let _ = self.before.set(Box::new(look));
     }
 
@@ -183,12 +194,12 @@ impl Doors {
         );
         let repository = super::repository_of_run(dir)
             .with_context(|| format!("{} is no run's folder", dir.display()))?;
-        let own =
-            Own::at(&repository).with_context(|| format!("reading {}", repository.display()))?;
-        let own = Arc::new(own);
+        let mut own = Own::at(&repository, true)
+            .with_context(|| format!("reading {}", repository.display()))?;
         if let Some(look) = self.before.get() {
-            look();
+            own.all_known = look();
         }
+        let own = Arc::new(own);
         if let Some(folder) = at.parent() {
             make_own(folder)?;
         }
@@ -237,7 +248,7 @@ impl Doors {
                     Err(e) => {
                         super::log(&format!("sluice host: accepting at a run's door: {e}"));
                         // Out of descriptors, say: not asked again at once.
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        tokio::time::sleep(super::ACCEPTS_AGAIN).await;
                     }
                 }
             }
@@ -412,6 +423,7 @@ mod tests {
             let looked = looks.clone();
             doors.after(move || {
                 looked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                true
             });
             let _door = doors.open(&dir).unwrap().expect("a door");
             assert_eq!(looks.load(std::sync::atomic::Ordering::SeqCst), 1);

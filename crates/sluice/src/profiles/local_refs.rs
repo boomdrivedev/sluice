@@ -28,6 +28,7 @@ use sluice_seams::{
     Named, Over, Rev, Spelling, Taken,
 };
 
+use crate::descriptors::failed;
 use crate::identity::Author;
 
 pub struct LocalRefs {
@@ -108,8 +109,12 @@ fn folder_named(common: &Path) -> String {
 impl LocalRefs {
     /// The repository holding `path`, a worktree or a git directory.
     pub fn open(path: &Path) -> Result<Self> {
-        let repo = gix::open(path)
-            .map_err(|e| anyhow!("opening the repository at {}: {e}", path.display()))?;
+        let repo = gix::open(path).map_err(|e| {
+            failed(
+                format!("opening the repository at {}: {e}", path.display()),
+                e,
+            )
+        })?;
         let git_dir = repo.git_dir().to_path_buf();
         // Taken after the opening, so a configuration that moved between
         // the two is read again at the next asking.
@@ -163,7 +168,10 @@ impl LocalRefs {
         let now = stamp(&self.repo().common_dir().join("config"));
         if self.config.locked().0 != now {
             let repo = gix::open(&self.git_dir).map_err(|e| {
-                anyhow!("opening the repository at {}: {e}", self.git_dir.display())
+                failed(
+                    format!("opening the repository at {}: {e}", self.git_dir.display()),
+                    e,
+                )
             })?;
             *self.config.locked() = (now, repo);
         }
@@ -198,7 +206,7 @@ impl LocalRefs {
         let url = repo
             .try_find_remote_without_url_rewrite(remote)
             .transpose()
-            .map_err(|e| anyhow!("reading the remote {remote:?}: {e}"))?
+            .map_err(|e| failed(format!("reading the remote {remote:?}: {e}"), e))?
             .and_then(|r| r.url(gix::remote::Direction::Fetch).map(|u| u.to_bstring()));
         Ok(url.map(|u| u.to_string()))
     }
@@ -225,7 +233,7 @@ impl LocalRefs {
         let repo = self.repo();
         let head = repo
             .try_find_reference("main-worktree/HEAD")
-            .map_err(|e| anyhow!("reading the repository's HEAD: {e}"))?;
+            .map_err(|e| failed(format!("reading the repository's HEAD: {e}"), e))?;
         Ok(head.and_then(|h| match h.target() {
             gix::refs::TargetRef::Symbolic(name) => Some(name.shorten().to_string()),
             gix::refs::TargetRef::Object(_) => None,
@@ -366,9 +374,11 @@ impl LocalRefs {
         let repo = self.repo();
         let found = repo
             .try_find_reference(name)
-            .map_err(|e| anyhow!("reading {name}: {e}"))?;
+            .map_err(|e| failed(format!("reading {name}: {e}"), e))?;
         let Some(mut r) = found else { return Ok(None) };
-        let id = r.peel_to_id().map_err(|e| anyhow!("peeling {name}: {e}"))?;
+        let id = r
+            .peel_to_id()
+            .map_err(|e| failed(format!("peeling {name}: {e}"), e))?;
         Ok(Some(Rev::new(id.to_string())))
     }
 
@@ -379,18 +389,20 @@ impl LocalRefs {
         let repo = self.repo();
         let refs = repo
             .references()
-            .map_err(|e| anyhow!("reading {prefix}: {e}"))?;
+            .map_err(|e| failed(format!("reading {prefix}: {e}"), e))?;
         let mut out = Vec::new();
         for r in refs
             .prefixed(prefix)
-            .map_err(|e| anyhow!("reading {prefix}: {e}"))?
+            .map_err(|e| failed(format!("reading {prefix}: {e}"), e))?
         {
-            let mut r = r.map_err(|e| anyhow!("reading {prefix}: {e}"))?;
+            let mut r = r.map_err(|e| failed(format!("reading {prefix}: {e}"), e))?;
             let name = r.name().as_bstr().to_string();
             let Some(rest) = name.strip_prefix(prefix) else {
                 continue;
             };
-            let id = r.peel_to_id().map_err(|e| anyhow!("peeling {name}: {e}"))?;
+            let id = r
+                .peel_to_id()
+                .map_err(|e| failed(format!("peeling {name}: {e}"), e))?;
             out.push((rest.to_string(), Rev::new(id.to_string())));
         }
         Ok(out)
@@ -567,7 +579,7 @@ impl LocalRefs {
         let repo = self.repo();
         let head = repo
             .try_find_reference(name.as_str())
-            .map_err(|e| anyhow!("reading {name}: {e}"))?;
+            .map_err(|e| failed(format!("reading {name}: {e}"), e))?;
         let prefix = format!("refs/remotes/{remote}/");
         Ok(head.and_then(|h| match h.target() {
             gix::refs::TargetRef::Symbolic(to) => to
@@ -585,7 +597,7 @@ impl LocalRefs {
         Ok(self
             .repo()
             .try_find_reference(name)
-            .map_err(|e| anyhow!("reading {name}: {e}"))?
+            .map_err(|e| failed(format!("reading {name}: {e}"), e))?
             .is_some())
     }
 
@@ -674,10 +686,10 @@ impl LocalRefs {
 
     fn id(&self, rev: &Rev) -> Result<ObjectId> {
         let id = ObjectId::from_hex(rev.as_str().as_bytes())
-            .map_err(|e| anyhow!("{rev} is not an object id: {e}"))?;
+            .map_err(|e| failed(format!("{rev} is not an object id: {e}"), e))?;
         self.repo()
             .find_object(id)
-            .map_err(|e| anyhow!("no object {rev}: {e}"))?;
+            .map_err(|e| failed(format!("no object {rev}: {e}"), e))?;
         Ok(id)
     }
 
@@ -1119,18 +1131,18 @@ impl Branch for LocalRefs {
         let repo = self.repo();
         let tree = repo
             .find_object(id)
-            .map_err(|e| anyhow!("{e}"))?
+            .map_err(|e| failed(format!("{e}"), e))?
             .peel_to_tree()
-            .map_err(|e| anyhow!("{rev} has no tree: {e}"))?;
+            .map_err(|e| failed(format!("{rev} has no tree: {e}"), e))?;
         let Some(entry) = tree
             .lookup_entry_by_path(path)
-            .map_err(|e| anyhow!("looking up {path} in {rev}: {e}"))?
+            .map_err(|e| failed(format!("looking up {path} in {rev}: {e}"), e))?
         else {
             return Ok(None);
         };
         let object = entry
             .object()
-            .map_err(|e| anyhow!("reading {path} in {rev}: {e}"))?;
+            .map_err(|e| failed(format!("reading {path} in {rev}: {e}"), e))?;
         Ok(Some(object.data.clone()))
     }
 

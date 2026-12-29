@@ -356,6 +356,10 @@ fn routing(
         }
         read.push(rev.clone());
         let policy = policy_at(&name, &rev).map_err(|e| {
+            // The computer's shortage, and nothing to mend in the file.
+            if crate::descriptors::shortage(&e).is_some() {
+                return e;
+            }
             // No queue reads such a file, so its mend lands past the queue.
             let remote = name.strip_suffix(from).and_then(|r| r.strip_suffix('/'));
             let kept = remote.map_or(Kept::Unknown, Kept::On);

@@ -690,12 +690,14 @@ impl Hosting {
         index::Index::held(self.folder.clone(), self.registered.clone())
     }
 
-    /// Take in what each repository of its index is; an index that does not
-    /// read is said on the log.
-    fn look(&self) {
-        if let Err(e) = self.seen.look(&self.index()) {
+    /// Take in what each repository of its index is: whether each is known. An
+    /// index that does not read is said on the log.
+    fn look(&self) -> bool {
+        let looked = self.seen.look(&self.index());
+        if let Err(e) = &looked {
             log(&format!("sluice host: reading the index: {e:#}"));
         }
+        looked.is_ok()
     }
 }
 
@@ -1637,13 +1639,18 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         // A run may rename a repository that it can write, so what each is
         // was read before the run began.
         let looking = Arc::downgrade(&hosting);
-        hosting.doors.after(move || {
-            if let Some(hosting) = looking.upgrade() {
-                hosting.look();
-            }
-        });
+        hosting
+            .doors
+            .after(move || looking.upgrade().is_some_and(|hosting| hosting.look()));
         match live_runs() {
-            Ok(live) => hosting.doors.again(live),
+            Ok(live) => {
+                // No run is left that began before this image, so none that
+                // could have renamed what an earlier one served.
+                if live.is_empty() {
+                    hosting.seen.begins();
+                }
+                hosting.doors.again(live);
+            }
             Err(e) => log(&format!("sluice host: reading the runs that go on: {e:#}")),
         }
         // An ask is taken on a call of its own, as `sluice host` runs a
@@ -1796,6 +1803,10 @@ impl By {
         )
     }
 }
+
+/// How long the host process waits, where a socket gave it no connection,
+/// before it asks that socket again.
+const ACCEPTS_AGAIN: Duration = Duration::from_millis(100);
 
 /// Removes the host process's two sockets as it ends.
 fn unbind(paths: &Paths) {
@@ -2372,7 +2383,11 @@ async fn serve(
                 count(&EDGE.events);
                 match accepted {
                     Ok((stream, _)) => connect(hosting, stream, by, None),
-                    Err(e) => log(&format!("sluice host: accepting: {e}")),
+                    Err(e) => {
+                        log(&format!("sluice host: accepting: {e}"));
+                        // Out of descriptors, say: not asked again at once.
+                        tokio::time::sleep(ACCEPTS_AGAIN).await;
+                    }
                 }
             }
             () = &mut signalled => {
@@ -4408,7 +4423,8 @@ mod tests {
             asked(r#"{"ask":"reference-transaction","folder":"/w","by":"git commit","lines":""}"#);
         let door = By::Door(Arc::new(doors::Own {
             common: "/r/.git".into(),
-            id: (1, 2),
+            all_known: true,
+            id: index::Identity::default(),
         }));
         assert_eq!(By::Hook.refuses(&hook), None);
         assert_eq!(door.refuses(&hook), None);

@@ -236,6 +236,23 @@ here: the write passes, unjudged and unrecorded.
   says anything of it; the open run's is judged, refused and recorded
   (`a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own`)
 
+### Requirement: A repository is found as git finds it
+
+At a door the host process SHALL find the repository of a transaction as git
+finds it, one with no `objects` folder of its own among them, as git allows
+where `GIT_OBJECT_DIRECTORY` names its objects.
+
+#### Scenario: A repository whose objects lie elsewhere
+
+- **WHEN** a check commits in a repository that it made in its checkout, with
+  no `objects` folder and its objects named by `GIT_OBJECT_DIRECTORY`
+- **THEN** the commit passes, judged as neither the checkout's nor one that
+  cannot be found
+  (`a_runs_door_judges_its_own_repository_and_each_that_the_host_lands_on` in
+  `crates/sluice/src/host_process/transaction.rs`, and
+  `a_repository_with_its_objects_elsewhere_is_found` in
+  `crates/sluice/src/profiles/git_read.rs`)
+
 ### Requirement: A door has a bound on its connections
 
 A door SHALL have at most sixteen connections open at once. One past them
@@ -256,7 +273,9 @@ A write at a run's door that the host process cannot judge SHALL be refused,
 whatever the reason, and whoever ran it told what the host process found
 (`the-protection-passes-what-it-cannot-read-said-once`). A repository that it
 cannot find, or cannot look up in its own list, SHALL count as one that it
-serves. No record SHALL hold such a refusal.
+serves. So SHALL one that it does not know, at a door that opened while it
+could not read which repositories it serves. No record SHALL hold such a
+refusal.
 
 #### Scenario: Settings, a policy or a repository that does not read
 
@@ -279,12 +298,12 @@ serves. No record SHALL hold such a refusal.
 
 ### Requirement: A write that the host has no descriptor to judge is refused
 
-Where the host process may open no more files and so cannot read which
-repository a transaction is of, its own list, or the repository, the write
-SHALL be refused, on each socket, and whoever ran it told why. It is no
-transaction that the protection cannot read for a reason of its own, which
-passes (`the-protection-passes-what-it-cannot-read-said-once`): the host
-process gave no answer (`the-git-hook-asks-sluice-host@33bf194a52c8`).
+Where the host process may open no more files, a write that it so cannot
+judge SHALL be refused on each socket: in its own words where it can still
+answer, and by the hook, after ten seconds, where it cannot take the
+connection (`the-git-hook-asks-sluice-host@33bf194a52c8`). Such a write is
+none of those that pass unread
+(`the-protection-passes-what-it-cannot-read-said-once`).
 
 #### Scenario: No descriptor left
 
@@ -296,10 +315,25 @@ process gave no answer (`the-git-hook-asks-sluice-host@33bf194a52c8`).
   `a_transaction_with_no_descriptor_to_read_it_is_refused` in
   `crates/sluice/src/protect.rs`)
 
+### Requirement: A shortage of descriptors is known where it arises
+
+A read that failed for want of a descriptor SHALL count as such though files
+open again by the time it is answered. A socket that gives the host process
+no connection SHALL be asked again only after a tenth of a second.
+
+#### Scenario: A shortage that is over
+
+- **WHEN** a read of the repository fails for want of a descriptor, and one is
+  free again before the host process answers
+- **THEN** the failure is known for a shortage still
+  (`a_failure_keeps_the_shortage_that_it_came_of` in
+  `crates/sluice/src/descriptors.rs`)
+
 ### Requirement: The host knows a repository by what it is, never by its path
 
 At a door the host process SHALL compare the device and the inode of the
-repository's common git directory with those of the run's own, read as the
+repository's common git directory, and on Linux, which may give an inode
+again, the time at which it was made, with those of the run's own, read as the
 door opened, and with those of each repository that it serves: one that a
 command which changes it noted on this host, or that the host's drives
 register. It SHALL read no record and no policy to find out.
@@ -316,10 +350,20 @@ register. It SHALL read no record and no policy to find out.
 ### Requirement: The host knows a repository that a run renamed
 
 The host process SHALL read what each repository that it serves is before a run
-starts, and SHALL keep it while the host process lives, so one that a run renames is
-known still. The sandbox SHALL keep a run from writing outside its place,
-whatever a door decides
+starts, and SHALL keep it while the host process lives and in `host/served`,
+which the next host process reads where a run goes on past the last, so one
+that a run renames is known still. The sandbox SHALL keep a run from writing
+outside its place, whatever a door decides
 (`a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
+
+#### Scenario: A host process that starts after the rename
+
+- **WHEN** a run renamed a repository that the host serves, and another host
+  process starts while a run goes on
+- **THEN** it knows the repository; and while `host/served` does not read, a
+  door opens as one that opened while the host could not read what it serves
+  (`a_renamed_repository_is_known_to_the_next_image` in
+  `crates/sluice/src/host_process/index.rs`)
 
 #### Scenario: Another path to a repository
 
@@ -398,7 +442,8 @@ name resolver's, the system log's and the Nix daemon's.
 An open run SHALL be kept only from the sockets of the list and of
 `[credentials] deny`, since it is confined in nothing else. Sluice names no
 tool but an agent that holds keys. A socket of either that is removed and
-bound again while the run goes on SHALL be kept from it still.
+bound again while the run goes on SHALL be kept from it still on macOS, and on
+Linux where it lies in a folder that the list or `deny` names.
 
 #### Scenario: A server's socket and an open run
 
@@ -409,12 +454,29 @@ bound again while the run goes on SHALL be kept from it still.
 
 #### Scenario: A listed socket bound again during an open run
 
-- **WHEN** a socket in a folder of `deny`, and one that `deny` names itself, is
-  removed and bound again while a check under the open executor runs on Linux
+- **WHEN** a socket in a folder of `deny` is removed and bound again while a
+  check under the open executor runs on Linux
 - **THEN** the check finds no socket there
-  (`an_open_run_is_kept_from_a_socket_bound_again_in_a_listed_folder` and
-  `an_open_run_is_kept_from_a_listed_socket_bound_again` in
+  (`an_open_run_is_kept_from_a_socket_bound_again_in_a_listed_folder` in
   `crates/sluice/tests/end_to_end/processes.rs`)
+
+### Requirement: Linux does not keep a socket listed by its own path once it is bound again
+
+On Linux an open run SHALL be kept from a socket that is listed by its own
+path until that socket is removed: the system then takes away what covered
+the path, and the run reaches the one bound there next. Sluice's host
+process's is such a socket, since its folder holds the scratch of every run.
+It SHALL stay bound while the host process starts afresh in place. A run that
+goes on past the end of its host process reaches the next one's.
+
+#### Scenario: A socket that is listed by its own path, on Linux
+
+- **WHEN** a socket that `deny` names itself is removed and bound again while
+  a check under the open executor runs on Linux
+- **THEN** the check found none there at its start and finds the new one,
+  which is what Linux does not hold
+  (`on_linux_an_open_run_finds_a_socket_listed_by_its_own_path_once_bound_again`
+  in `crates/sluice/tests/end_to_end/processes.rs`)
 
 ### Requirement: A place is kept wherever its folder is
 
