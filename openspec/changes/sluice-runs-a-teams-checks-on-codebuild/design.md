@@ -74,6 +74,9 @@ setup = "proto"
   `("kms", Setting::Tables)` with `arn` and `public`, so whoever holds a
   signer holds both.
 - `kms` is the ARN of a key, in any partition. An alias is refused.
+- A policy that was read holds the ARN of its signer's key in the pool's kind
+  too, as `key`. The ARN names the account, so the kind alone gives each name
+  of D2. A policy's text has no such key.
 - The core checks the forms: the ARN by its parts, `pool` and each runner by
   letters, digits and dashes. The curve point of `public` is checked in the
   `sluice` crate, which has the cryptography, where the policy is read
