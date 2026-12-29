@@ -315,6 +315,9 @@ in
 
   env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers-chromium}";
 
+  # ghcr.io/moonrepo serves moon's plugins no more; moon's maker is now titon.
+  env.MOON_BUILTIN_REGISTRY_NAMESPACE = "titon";
+
   # Naming a server replaces devenv's default list, so devenv's own is named.
   claude.code = {
     enable = true;
