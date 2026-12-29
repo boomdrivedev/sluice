@@ -330,7 +330,9 @@ This does not cover:
   manager runs outside sluice. On Linux, a process that the command itself
   leaves running ends with it.
 - **A server of yours that runs commands for whoever asks**, such as a
-  terminal multiplexer's or a compile server's.
+  terminal multiplexer's or a compile server's. Name the folder of its
+  socket in the host's [`[credentials] deny`](#credentials), where no test
+  needs it.
 - **What an open run writes.** It can write whatever its user can, the
   files your own programs start from included.
 - **A credential in a folder that a tool's own variable moved**, such as
@@ -1979,6 +1981,20 @@ No test on the host reaches the places of
 | key | values | meaning |
 |---|---|---|
 | `deny` | a list of paths | Files and folders that no test reaches either, each an absolute path or one under `~/`. Unset, none. |
+
+A folder in `deny` closes the unix sockets in it too, under any executor.
+So a tool of yours that takes orders on a socket in its state folder is
+kept from the tests of every repository on the host by one line in the
+host's own file, with no change in any repository:
+
+```toml
+[credentials]
+deny = ["~/.local/state/acme-keeper"]
+```
+
+Name the folder, not the socket. On Linux, sluice covers what is there as a
+run starts, so the folder has to exist by then. No test can use a tool whose
+socket is there.
 
 Each `[[credentials.give]]` gives one repository's tests a credential
 that was made for them:
