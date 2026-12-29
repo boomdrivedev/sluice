@@ -96,7 +96,8 @@ pub const HOST: &str = "host";
 
 /// sluice's store as the cloud speaks it, against which weir checks each
 /// event before it commits it: the names of the events it offers, the
-/// check weir writes for them, and no event that names its maker
+/// builder weir writes of the checker of each, which the open store holds
+/// once built, and no event that names its maker
 /// (`a-tool-opens-its-store-for-a-drive-through-weir-resident`). The
 /// versions are those of the published set that `devenv.yaml` pins, as the
 /// Rust weir writes from it lists them
@@ -105,7 +106,7 @@ pub const HOST: &str = "host";
 /// since the set's `marks.json` marks it stable.
 pub const SPOKEN: Spoken = Spoken {
     names: sluice_events::NAMES,
-    check: sluice_events::check,
+    checker: sluice_events::checker,
     makers: &[],
 };
 

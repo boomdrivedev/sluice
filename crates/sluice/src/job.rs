@@ -38,6 +38,7 @@ use crate::pool_hand_over::{
 };
 use crate::profiles::checks::{Asked, Gone, Handed};
 use crate::run_push::{self, Pushed};
+use crate::signing::address::Address;
 use crate::signing::runs::bundled_run;
 use crate::signing::statement::{Claims, Held, Run, RunResult};
 use crate::{JobCommand, Pause, FAILED, INTERNAL, STOPPED};
@@ -331,6 +332,14 @@ fn github(name: &str) -> Result<String> {
         .with_context(|| format!("{name} is not set, so this is no job of a workflow run"))
 }
 
+/// The address of the repository that this job's workflow runs in, as GitHub
+/// names it to the job, and never as the run's inputs do. The host that leads
+/// the branch reads the same from its remote.
+fn repository() -> Result<Option<Address>> {
+    let (server, name) = (github("GITHUB_SERVER_URL")?, github("GITHUB_REPOSITORY")?);
+    Ok(Address::of_remote(&format!("{server}/{name}")))
+}
+
 /// What a run job runs.
 enum Work {
     /// The claimed run its inputs state, whose hand-over is left in `dir`.
@@ -611,9 +620,15 @@ struct Ran<'a> {
     executor: &'a Enforced,
 }
 
-/// `ran`'s run on `platform` as a pool's sign job signs it, with its
-/// `results`.
-fn run_of(ran: Ran<'_>, platform: String, results: Vec<RunResult>, clock: &dyn Clock) -> Run {
+/// `ran`'s run on `platform`, in the repository at `repository`, as a pool's
+/// sign job signs it, with its `results`.
+fn run_of(
+    ran: Ran<'_>,
+    repository: Option<Address>,
+    platform: String,
+    results: Vec<RunResult>,
+    clock: &dyn Clock,
+) -> Run {
     let e = ran.executor;
     let held = Held {
         memory: e.memory,
@@ -622,6 +637,7 @@ fn run_of(ran: Ran<'_>, platform: String, results: Vec<RunResult>, clock: &dyn C
         grant: e.grant.clone(),
     };
     Run {
+        repository,
         results,
         claims: Claims {
             executor: e.kind.clone(),
@@ -659,6 +675,7 @@ fn sign(
     out: &mut dyn Write,
 ) -> Result<i32> {
     own.takes(&given.start)?;
+    let repository = repository()?;
     std::fs::create_dir_all(dir)
         .with_context(|| format!("making the job's directory {}", dir.display()))?;
     let unpacked = tempfile::tempdir_in(dir).context("making a folder for the run's artifact")?;
@@ -679,7 +696,7 @@ fn sign(
                 docker: false,
                 grant: None,
             };
-            let run = run_of(given.ran(&none), platform, Vec::new(), clock);
+            let run = run_of(given.ran(&none), repository, platform, Vec::new(), clock);
             SignedRun::unstarted(run, &given.start.run, why)
         }
         RunEnd::Reported(report) => {
@@ -729,7 +746,13 @@ fn sign(
                 std::fs::rename(&files, &handed)
                     .with_context(|| format!("leaving the files in {}", handed.display()))?;
             }
-            let run = run_of(given.ran(&report.executor), platform, results, clock);
+            let run = run_of(
+                given.ran(&report.executor),
+                repository,
+                platform,
+                results,
+                clock,
+            );
             SignedRun::reported(run, &given.start.run, left, &report)
         }
     };
@@ -756,7 +779,7 @@ fn hand_over(
     files: Option<&Path>,
     out: &mut dyn Write,
 ) -> Result<i32> {
-    let signed = check_bundle(given, bundle)?;
+    let signed = check_bundle(given, repository()?.as_ref(), bundle)?;
     let named = crate::signing::runs::files_of(&signed)?.len();
     if named > 0 {
         push_files(s, host, given, &Own::here(s)?, &signed, files, out)?;
@@ -830,14 +853,21 @@ fn push_files(
 
 /// The bundle in the file `bundle`, which sluice's action made, as the host
 /// that leads the branch can record it. Refused where it is of another run
-/// than the one this job was given, and where its proof is larger than a
+/// than the one this job was given, or of another repository than the one at
+/// `repository`, and where its proof is larger than a
 /// record holds, with its size.
-fn check_bundle(given: &Given, bundle: &Path) -> Result<sluice_seams::SignedRun> {
+fn check_bundle(
+    given: &Given,
+    repository: Option<&Address>,
+    bundle: &Path,
+) -> Result<sluice_seams::SignedRun> {
     let mut bytes = Vec::new();
     std::fs::File::open(bundle)
         .and_then(|f| f.take(BUNDLE_MOST).read_to_end(&mut bytes))
         .with_context(|| format!("reading {}", bundle.display()))?;
-    SignedRun::of_statement(&documents::statement_in(&bytes)?)?.is_of(&given.of())?;
+    let signed = SignedRun::of_statement(&documents::statement_in(&bytes)?)?;
+    signed.run.is_of_repository(repository)?;
+    signed.is_of(&given.of())?;
     bundled_run(&given.pool.signer, &bytes)
 }
 
@@ -1673,7 +1703,8 @@ mod tests {
         let own = given.start.claim.as_str();
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("bundle.json");
-        let checked = |claim: &str, proof: usize| {
+        let shop = crate::signing::statement::tests::shop();
+        let checked_in = |here: &Address, claim: &str, proof: usize| {
             let why = Unstarted::Failed(FailedStart {
                 step: StartFailed::ROOM.into(),
                 words: NO_ROOM.into(),
@@ -1683,7 +1714,13 @@ mod tests {
                 ..given.ran(&none)
             };
             let linux = "x86_64-linux".to_string();
-            let run = run_of(ran, linux, Vec::new(), &sluice_core::SystemClock);
+            let run = run_of(
+                ran,
+                Some(shop.clone()),
+                linux,
+                Vec::new(),
+                &sluice_core::SystemClock,
+            );
             let signed = SignedRun::unstarted(run, &given.start.run, why);
             let payload =
                 base64::engine::general_purpose::STANDARD.encode(signed.to_sign().unwrap());
@@ -1697,13 +1734,17 @@ mod tests {
                 "verificationMaterial": "x".repeat(proof),
             });
             std::fs::write(&bundle, held.to_string()).unwrap();
-            check_bundle(&given, &bundle)
+            check_bundle(&given, Some(here), &bundle)
                 .map(|_| ())
                 .map_err(|e| format!("{e:#}"))
         };
+        let checked = |claim: &str, proof: usize| checked_in(&shop, claim, proof);
         assert_eq!(checked(own, 9_000), Ok(()));
         let why = checked("pool/forge/9-bbbbbbbbbbbb", 9_000).unwrap_err();
         assert!(why.contains("pool/forge/9"), "{why}");
+        let site = Address::parse("https://github.com/acme/site").unwrap();
+        let why = checked_in(&site, own, 9_000).unwrap_err();
+        assert!(why.contains("https://github.com/acme/shop"), "{why}");
         let why = checked(own, 60_000).unwrap_err();
         assert!(why.contains("characters, more than 64,000"), "{why}");
     }

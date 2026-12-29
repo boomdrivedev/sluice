@@ -419,7 +419,7 @@ fn what_one_host_needs_never_reaches_the_drives_store() {
             };
             let found = match &why {
                 Unfit::Path { field } => (field.as_str(), "a path"),
-                Unfit::Secret { field } => (field.as_str(), "a secret"),
+                Unfit::Secret { field, .. } => (field.as_str(), "a secret"),
                 why => panic!("{why:?}"),
             };
             assert_eq!(found, (at, holds));

@@ -7,6 +7,7 @@
 //! signs one. Which identities a branch's policy names, and a forge's
 //! keyless signatures, are the records seam's and the forge profile's.
 
+pub mod address;
 pub mod dsse;
 pub mod runs;
 pub mod ssh;

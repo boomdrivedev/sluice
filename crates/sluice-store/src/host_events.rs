@@ -218,9 +218,9 @@ pub fn spoken() -> Spoken {
         LazyLock::new(|| [drive::SPOKEN.names, host::NAMES].concat());
     Spoken {
         names: &NAMES,
-        check: |name, args| match host::NAMES.contains(&name) {
-            true => host::check(name, args),
-            false => (drive::SPOKEN.check)(name, args),
+        checker: |name| match host::NAMES.contains(&name) {
+            true => host::checker(name),
+            false => (drive::SPOKEN.checker)(name),
         },
         makers: drive::SPOKEN.makers,
     }
