@@ -1007,6 +1007,15 @@ mod entering {
             self.inner.hold(kind, branch, cost)
         }
 
+        fn hold_take(
+            &self,
+            branch: &str,
+            goes_last: &sluice_seams::GoesLast,
+            cost: &DeclaredCost,
+        ) -> Result<Option<Part>> {
+            self.inner.hold_take(branch, goes_last, cost)
+        }
+
         fn progress(&self, run: &RunHandle) -> Result<Progress> {
             self.inner.progress(run)
         }
@@ -1842,6 +1851,14 @@ mod tests {
             &self,
             _: sluice_seams::RunKind,
             _: &str,
+            _: &sluice_seams::DeclaredCost,
+        ) -> Result<Option<sluice_seams::Part>> {
+            unreachable!()
+        }
+        fn hold_take(
+            &self,
+            _: &str,
+            _: &sluice_seams::GoesLast,
             _: &sluice_seams::DeclaredCost,
         ) -> Result<Option<sluice_seams::Part>> {
             unreachable!()

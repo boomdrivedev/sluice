@@ -582,6 +582,19 @@ impl RoomHandle {
             RoomHandle::Here(shared) => shared.hold(kind, repository, branch, declared),
         }
     }
+
+    /// [`RoomHandle::hold`], for a combination's run that goes last.
+    fn hold_take(
+        &self,
+        repository: &Path,
+        branch: &str,
+        goes_last: &sluice_seams::GoesLast,
+        declared: &sluice_seams::DeclaredCost,
+    ) -> Result<Option<Part>> {
+        match self {
+            RoomHandle::Here(shared) => shared.hold_take(repository, branch, goes_last, declared),
+        }
+    }
 }
 
 /// A part a start takes, as the room it was held of carries it.
@@ -3064,6 +3077,16 @@ impl Tests for Checks {
         cost: &sluice_seams::DeclaredCost,
     ) -> Result<Option<Part>> {
         self.room()?.hold(kind, &self.common, branch, cost)
+    }
+
+    fn hold_take(
+        &self,
+        branch: &str,
+        goes_last: &sluice_seams::GoesLast,
+        cost: &sluice_seams::DeclaredCost,
+    ) -> Result<Option<Part>> {
+        self.room()?
+            .hold_take(&self.common, branch, goes_last, cost)
     }
 
     fn bound(&self) -> Result<usize> {

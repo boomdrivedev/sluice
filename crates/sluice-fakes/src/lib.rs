@@ -36,15 +36,15 @@ use sluice_seams::NumberedEvent;
 use sluice_seams::{
     ActCame, Adopted, Alive, Approval, Approvals, AtBound, BaseCheck, BesideWhy, Branch, Changes,
     CheckFigures, CheckedOut, Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery,
-    Driver, Ending, Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, Hand, Holder,
-    HostCopy, HostRun, KeptHere, KeptOutTask, Landed, LandingCommit, LastResult, Listed, Listing,
-    Looked, Merges, Moved, Network, NextNumber, NotRun, Notification, OpenAct, Outcome, Over, Own,
-    Part, Place, PreviewEnd, PreviewPlace, Progress, Proof, Pushing, ReadRefused, Reading, Reads,
-    ReleaseFailure, ReleasePolicy, Released, RemoteSaid, RemoteWaits, ResultAsk, Rev, RunHandle,
-    RunKind, RunLogs, RunReport, RunRequest, Running, Session, SessionPlace, Setting, Settings,
-    SettingsRefusal, Signed, SignedRun, Snapshot, Source, StartFailed, State, Stopped, StoreCommit,
-    StoreEvent, Submitter, Taken, TaskLog, TaskProgress, TaskResult, TaskState, Tests,
-    Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written,
+    Driver, Ending, Enforced, Equip, EquipStep, Equipped, Formed, GoesLast, GoneRelease, Guard,
+    Hand, Holder, HostCopy, HostRun, KeptHere, KeptOutTask, Landed, LandingCommit, LastResult,
+    Listed, Listing, Looked, Merges, Moved, Network, NextNumber, NotRun, Notification, OpenAct,
+    Outcome, Over, Own, Part, Place, PreviewEnd, PreviewPlace, Progress, Proof, Pushing,
+    ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy, Released, RemoteSaid, RemoteWaits,
+    ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Session,
+    SessionPlace, Setting, Settings, SettingsRefusal, Signed, SignedRun, Snapshot, Source,
+    StartFailed, State, Stopped, StoreCommit, StoreEvent, Submitter, Taken, TaskLog, TaskProgress,
+    TaskResult, TaskState, Tests, Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written,
 };
 
 thread_local! {
@@ -534,6 +534,9 @@ struct Inner {
     holds: Vec<RunKind>,
     /// The cost each part held, in the same order.
     hold_costs: Vec<Cost>,
+    /// Each ask for a combination's room, held or refused, in order: its
+    /// branch, and what it said of going last.
+    combination_asks: Vec<(String, Option<GoesLast>)>,
     /// Whether each release of a place and each outcome pushed asks, as an
     /// agent's `sluice exec` asks meanwhile, for a session's room.
     probe_holds: bool,
@@ -2135,6 +2138,13 @@ impl World {
     /// Every part of the host's bound held so far, by kind, in order.
     pub fn holds(&self) -> Vec<RunKind> {
         self.0.locked().holds.clone()
+    }
+
+    /// Each ask for a combination's room so far, held or refused, in order:
+    /// its branch, and what it said of going last, `None` where it asked for
+    /// its ordinary turn.
+    pub fn combination_asks(&self) -> Vec<(String, Option<GoesLast>)> {
+        self.0.locked().combination_asks.clone()
     }
 
     /// The parts of this world's host's bound held and not yet started.
@@ -5387,6 +5397,52 @@ impl FakeTests {
     }
 }
 
+impl FakeTests {
+    /// A part at `cost` on the host's allocation while what the parts held
+    /// and the runs going on the host hold, other repositories' and
+    /// sessions' among them, with it, fit the allocation.
+    fn hold_part(&self, kind: RunKind, cost: &DeclaredCost) -> Result<Option<Part>> {
+        let mut inner = self.0 .0.locked();
+        if std::mem::take(&mut inner.refuse_hold) || inner.drained.contains(&inner.host) {
+            return Ok(None);
+        }
+        let (allocation, share) = FakeTests::allocation(&inner);
+        let cost = sluice_core::costs::resolve(cost, &allocation, share);
+        let host = inner.host.clone();
+        // A combination's run refused is owed the next room, which an asked
+        // run never takes.
+        if kind == RunKind::Asked && inner.queue_waits.contains(&host) {
+            return Ok(None);
+        }
+        let fits = FakeTests::holds(&inner).plus(&cost).fits(&allocation);
+        if kind == RunKind::Queue {
+            match fits {
+                true => inner.queue_waits.remove(&host),
+                false => inner.queue_waits.insert(host.clone()),
+            };
+        }
+        if !fits {
+            return Ok(None);
+        }
+        *inner.parts.entry((host.clone(), kind)).or_default() += 1;
+        let held = inner.part_costs.entry(host.clone()).or_default();
+        *held = held.plus(&cost);
+        inner.holds.push(kind);
+        inner.hold_costs.push(cost);
+        Ok(Some(Part::new(
+            kind,
+            cost,
+            FakePart {
+                world: Arc::downgrade(&self.0 .0),
+                host,
+                kind,
+                cost,
+                spent: false,
+            },
+        )))
+    }
+}
+
 impl Tests for FakeTests {
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
         // The part's room moves to the run, or back to the host where the
@@ -5617,48 +5673,24 @@ impl Tests for FakeTests {
         Ok(inner.host_limit.unwrap_or(usize::MAX))
     }
 
-    /// A part at `cost` on the host's allocation while what the parts held
-    /// and the runs going on the host hold, other repositories' and
-    /// sessions' among them, with it, fit the allocation.
-    fn hold(&self, kind: RunKind, _branch: &str, cost: &DeclaredCost) -> Result<Option<Part>> {
-        let mut inner = self.0 .0.locked();
-        if std::mem::take(&mut inner.refuse_hold) || inner.drained.contains(&inner.host) {
-            return Ok(None);
-        }
-        let (allocation, share) = FakeTests::allocation(&inner);
-        let cost = sluice_core::costs::resolve(cost, &allocation, share);
-        let host = inner.host.clone();
-        // A combination's run refused is owed the next room, which an asked
-        // run never takes.
-        if kind == RunKind::Asked && inner.queue_waits.contains(&host) {
-            return Ok(None);
-        }
-        let fits = FakeTests::holds(&inner).plus(&cost).fits(&allocation);
+    fn hold(&self, kind: RunKind, branch: &str, cost: &DeclaredCost) -> Result<Option<Part>> {
         if kind == RunKind::Queue {
-            match fits {
-                true => inner.queue_waits.remove(&host),
-                false => inner.queue_waits.insert(host.clone()),
-            };
+            let mut inner = self.0 .0.locked();
+            inner.combination_asks.push((branch.into(), None));
         }
-        if !fits {
-            return Ok(None);
-        }
-        *inner.parts.entry((host.clone(), kind)).or_default() += 1;
-        let held = inner.part_costs.entry(host.clone()).or_default();
-        *held = held.plus(&cost);
-        inner.holds.push(kind);
-        inner.hold_costs.push(cost);
-        Ok(Some(Part::new(
-            kind,
-            cost,
-            FakePart {
-                world: Arc::downgrade(&self.0 .0),
-                host,
-                kind,
-                cost,
-                spent: false,
-            },
-        )))
+        self.hold_part(kind, cost)
+    }
+
+    /// As any combination's part: the fakes' host has no order of who waits.
+    fn hold_take(
+        &self,
+        branch: &str,
+        goes_last: &GoesLast,
+        cost: &DeclaredCost,
+    ) -> Result<Option<Part>> {
+        let ask = (branch.into(), Some(goes_last.clone()));
+        self.0 .0.locked().combination_asks.push(ask);
+        self.hold_part(RunKind::Queue, cost)
     }
 
     fn launch(&self, launch: &sluice_seams::Launch) -> Result<()> {

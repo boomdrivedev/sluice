@@ -4828,6 +4828,84 @@ fn the_status_lists_the_line_in_its_order() {
     assert!(listed().is_empty(), "none waits");
 }
 
+/// `sluice status` lists the combinations that wait for room in the order in
+/// which they start, before the runs of sessions, and its `--json` and
+/// `sluice overview --json` give the same: a take that nobody waits for,
+/// asked for first, stands behind another repository's submission, and says
+/// that it goes last
+/// (`a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@8aa62d48b80f`).
+#[test]
+fn the_status_lists_the_combinations_that_wait_in_their_order() {
+    let f = setup();
+    f.world.host_limit(1);
+    f.world.hold_runs(true);
+    work(&f, "/w/a", "agent-a", &[("plugin/lib/plan.py", Some("a"))]);
+    let room = support::fake_room(1, 0);
+    let even = sluice_seams::DeclaredCost::EVEN_SHARE;
+    // The host's one part, which another repository's run holds.
+    let full = room.hold(
+        sluice_seams::RunKind::Queue,
+        "/r/busy.git".as_ref(),
+        "main",
+        &even,
+    );
+    let full = full.unwrap().expect("the host's one part");
+    let said =
+        |at: chrono::DateTime<chrono::Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let since = chrono::Utc::now() - chrono::TimeDelta::minutes(20);
+    let last = sluice_seams::GoesLast {
+        base: "main".into(),
+        since: said(since),
+    };
+    let ends = said(since + chrono::TimeDelta::hours(1));
+    let take = room.hold_take("/r/bolts.git".as_ref(), "bolt/x", &last, &even);
+    assert!(take.unwrap().is_none());
+    let submission = room.hold(
+        sluice_seams::RunKind::Queue,
+        "/r/shop.git".as_ref(),
+        "main",
+        &even,
+    );
+    assert!(submission.unwrap().is_none());
+    let exec = Beside::exec(&f, "/w/a");
+
+    for args in [&["status", "--json"][..], &["overview", "--json"][..]] {
+        let (code, out) = sluice(&f, args);
+        assert_eq!(code, 0, "{out}");
+        let doc = json(&out);
+        let waiting = &doc["room"]["combinations"];
+        assert_eq!(waiting.as_array().map(Vec::len), Some(2), "{waiting}");
+        let (first, second) = (&waiting[0], &waiting[1]);
+        assert_eq!(first["repository"], "/r/shop.git", "{waiting}");
+        assert_eq!(first["why"], "turn", "{waiting}");
+        assert_eq!(second["repository"], "/r/bolts.git", "{waiting}");
+        assert_eq!(second["why"], "goes_last", "{waiting}");
+        assert_eq!(second["takes"], "main", "{waiting}");
+        assert_eq!(second["hour_ends_at"], ends.as_str(), "{waiting}");
+    }
+    let (code, out) = sluice(&f, &["status"]);
+    assert_eq!(code, 0, "{out}");
+    let lines = out.lines().skip_while(|l| !l.starts_with("host: "));
+    let lines: Vec<&str> = lines.skip(1).collect();
+    assert_eq!(lines.len(), 3, "{out}");
+    assert!(lines[0].starts_with("combination 1: main of /r/shop.git · since "));
+    assert!(lines[0].ends_with(" · 0 runs of its repository under test"));
+    assert!(lines[1].starts_with("combination 2: bolt/x of /r/bolts.git · since "));
+    assert!(lines[1].ends_with(&format!(
+        " · takes main in and nobody waits for it: it goes last until {ends}"
+    )));
+    assert_eq!(lines[2], format!("waiting 1: /w/a → {BRANCH}"));
+
+    // The submission and the take leave, and the check gets the room.
+    for repository in ["/r/shop.git", "/r/bolts.git"] {
+        drop(room.passing(repository.as_ref()));
+    }
+    drop(full);
+    f.world.hold_runs(false);
+    let (code, out) = exec.ends();
+    assert_eq!(code, LANDED, "{out}");
+}
+
 /// Two runs asked from two folders of one worktree are that worktree's in
 /// the host's line: another worktree's run starts between them.
 #[test]
@@ -5099,7 +5177,7 @@ fn overview_shows_an_agents_check_and_the_hosts_room() {
         serde_json::json!({
             "bound": 3, "queue": 0, "sessions": 1, "reserve": 1,
             "waiting": {"queue": 0, "sessions": 0}, "turn": "queue",
-            "repositories": {}, "in_line": [],
+            "repositories": {}, "in_line": [], "combinations": [],
         })
     );
     assert_eq!(
@@ -14918,9 +14996,9 @@ fn a_take_that_conflicts_is_its_branchs_own_work() {
     assert_eq!(json(&out)["outcomes"], serde_json::json!([]), "{out}");
 }
 
-/// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+/// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`:
 /// `bolt/x`, made from `main`, lands work of its own, and a landing on
-/// `main` is taken into it, queued. `sluice submit main --head bolt/x`
+/// `main` is taken into it, under test. `sluice submit main --head bolt/x`
 /// exits 2 naming the take and when a submission of `bolt/x` is taken;
 /// with `--json`, the error document gives a wait on the take and the
 /// branch's status as the way on. Nothing is queued on `main`.
@@ -14934,12 +15012,13 @@ fn a_submit_while_its_take_is_open_names_the_take() {
     f.world.session("unit/a", "agent-a", &head);
     let (code, out) = sluice(&f, &["submit", "bolt/x", "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
-    let head = f.world.work(&main, &[("src/lib.rs", Some("main"))]);
+    let head = f.world.work(&main, &[("src/main.rs", Some("main"))]);
     f.world.session("unit/b", "agent-b", &head);
     let (code, out) = sluice(&f, &["submit", "main", "--worktree", "unit/b"]);
     assert_eq!(code, LANDED, "{out}");
-    // The round of `bolt/x` queues the take before it forms anything.
-    f.sluice().take_base("bolt/x").unwrap();
+    // A round of `bolt/x` starts the take's run, which goes on.
+    f.world.hold_runs(true);
+    f.sluice().step("bolt/x").unwrap();
     let (code, out) = sluice(&f, &["status", "bolt/x", "--json"]);
     assert_eq!(code, 0, "{out}");
     let doc = json(&out);
@@ -14948,10 +15027,10 @@ fn a_submit_while_its_take_is_open_names_the_take() {
         .and_then(|subs| subs.iter().find(|s| s["from"]["head"] == "main"))
         .unwrap_or_else(|| panic!("the take of main among bolt/x's submissions: {doc}"))
         .clone();
-    assert_eq!(take["state"], "queued", "{take}");
+    assert_eq!(take["state"], "testing", "{take}");
     let id = take["id"].as_u64().unwrap();
     let line = format!(
-        "bolt/x takes main in as #{id}, queued: a submission of bolt/x to main is taken once \
+        "bolt/x takes main in as #{id}, testing: a submission of bolt/x to main is taken once \
          #{id} is decided"
     );
 

@@ -12,7 +12,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::pass::Report;
-use super::room::{InLine, Share, Turn, Waiting};
+use super::room::{InLine, Share, Turn, Waiting, WaitingCombination};
 use super::version::naming;
 use crate::version::Version;
 
@@ -1003,6 +1003,10 @@ pub struct RoomView {
     /// first; empty from a host process that gives none.
     #[serde(default)]
     pub in_line: Vec<InLine>,
+    /// The combinations that wait, in the order in which they start, each
+    /// with why; empty from a host process that gives none.
+    #[serde(default)]
+    pub combinations: Vec<WaitingCombination>,
 }
 
 /// A read's answer: what the command prints on standard output, the lines

@@ -1292,8 +1292,7 @@ struct Waiting {
 impl Waiting {
     fn let_go(&mut self) {
         if let Some(waiter) = self.waiter.take() {
-            self.room.lock().let_go(waiter);
-            self.room.changed();
+            self.room.let_go(waiter);
         }
     }
 }
@@ -1323,7 +1322,7 @@ impl Holding for Waiting {
                 self.execs.started(&self.stage, &self.room);
                 self.said = None;
                 // Another wait is first in the line now.
-                self.room.changed();
+                self.room.a_sessions_wait_ended();
                 return Ok(Some(Holds::Held(self.room.part(RunKind::Session, id))));
             }
             Ok(Asked::Refused(why)) => {

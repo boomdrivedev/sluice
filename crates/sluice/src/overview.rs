@@ -16,7 +16,7 @@ use sluice_core::records::{CandidateState, RefusedWrite, State};
 use sluice_core::{Clock, Sluice};
 
 use crate::exec::Host;
-use crate::host_process::room::InLine;
+use crate::host_process::room::{InLine, WaitingCombination, WaitsFor, PASS_KEEPS};
 use crate::preview::preview_json;
 use crate::{
     hashes, held_line, progress, sessions_json, telemetry, waits_line, Across, Names, PullRequests,
@@ -152,6 +152,7 @@ pub(crate) fn room_and_process(
             room["turn"] = "queue".into();
             room["repositories"] = serde_json::json!({});
             room["in_line"] = serde_json::json!([]);
+            room["combinations"] = serde_json::json!([]);
             (room, serde_json::Value::Null)
         }
     })
@@ -159,7 +160,8 @@ pub(crate) fn room_and_process(
 
 /// What the host process's room says beside the counts: the runs waiting,
 /// whose turn the next contested run is, each repository's runs, the line of
-/// sessions' and previews' runs in its order, and when the host was drained, left out while it is not.
+/// sessions' and previews' runs in its order, the combinations that wait in
+/// theirs, and when the host was drained, left out while it is not.
 fn held_by_the_process(
     room: &mut serde_json::Value,
     view: &crate::host_process::protocol::RoomView,
@@ -168,6 +170,7 @@ fn held_by_the_process(
     room["turn"] = serde_json::to_value(view.turn)?;
     room["repositories"] = serde_json::to_value(&view.repositories)?;
     room["in_line"] = serde_json::to_value(&view.in_line)?;
+    room["combinations"] = serde_json::to_value(&view.combinations)?;
     if let Some(since) = &view.drained {
         room["drained"] = since.as_str().into();
     }
@@ -237,6 +240,42 @@ pub(crate) fn room_line(room: &serde_json::Value) -> Option<String> {
         line.push_str(" · drained");
     }
     Some(line)
+}
+
+/// The combinations that wait for room, a line of text for each, the first to
+/// start first, from the room as the overview gives it: its branch and
+/// repository, since when it waits, and why
+/// (`a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@8aa62d48b80f`).
+pub(crate) fn lines_of_combinations(room: &serde_json::Value) -> Vec<String> {
+    let waiting = serde_json::from_value::<Vec<WaitingCombination>>(room["combinations"].clone());
+    let waiting = waiting.unwrap_or_default();
+    let line = |(at, c): (usize, &WaitingCombination)| {
+        let of = c.branch.as_ref().map(|b| format!("{b} of "));
+        let base = c.takes.as_deref().unwrap_or("its base");
+        let why = match c.why {
+            WaitsFor::Turn => {
+                let runs = if c.under_test == 1 { "run" } else { "runs" };
+                format!("{} {runs} of its repository under test", c.under_test)
+            }
+            WaitsFor::GoesLast => format!(
+                "takes {base} in and nobody waits for it: it goes last until {}",
+                c.hour_ends_at.as_deref().unwrap_or("its hour is over")
+            ),
+            WaitsFor::SecondPart => format!("takes {base} in: each second part goes to it"),
+            WaitsFor::LongPass => format!(
+                "its repository's pass has run for {} minutes: no room is kept for it",
+                PASS_KEEPS.as_secs() / 60
+            ),
+        };
+        format!(
+            "combination {}: {}{} · since {} · {why}",
+            at + 1,
+            of.unwrap_or_default(),
+            c.repository.display(),
+            c.asked_at
+        )
+    };
+    waiting.iter().enumerate().map(line).collect()
 }
 
 /// The runs in the host's line, a line of text for each, the first to start
@@ -904,7 +943,7 @@ fn recent_line(r: &serde_json::Value, names: &Names) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_line, held_by_the_process, line_of_runs, room_line};
+    use super::{copy_line, held_by_the_process, line_of_runs, lines_of_combinations, room_line};
 
     /// Each remote's copy on a line of its own: when its last answered
     /// fetch began, or that none was, and the first line of a refusal that
@@ -973,6 +1012,7 @@ mod tests {
             drained: drained.map(str::to_string),
             repositories: Default::default(),
             in_line: Vec::new(),
+            combinations: Vec::new(),
         };
         held_by_the_process(&mut room, &view).unwrap();
         room
@@ -1050,6 +1090,165 @@ mod tests {
         assert_eq!(room["waiting"]["queue"], 1);
         assert_eq!(room["in_line"], serde_json::json!([]));
         assert!(line_of_runs(&room).is_empty());
+    }
+
+    /// A room of `bound` runs of the even share, each of `going`, a
+    /// repository's runs, holding a part until the parts are dropped.
+    fn full(
+        bound: usize,
+        going: &[(&str, usize)],
+    ) -> (
+        crate::host_process::room::Shared,
+        Vec<Option<sluice_seams::Part>>,
+    ) {
+        use crate::host_process::room::{Room, Shared};
+        let allocation = sluice_seams::Cost {
+            cores: 4 * bound,
+            memory: 0,
+        };
+        let shared = Shared::new(Room::new(allocation, bound, 0));
+        let mut held = Vec::new();
+        for (repository, runs) in going {
+            for _ in 0..*runs {
+                let part = combination(&shared, repository, "main");
+                assert!(part.is_some(), "{repository}'s run found no room");
+                held.push(part);
+            }
+        }
+        (shared, held)
+    }
+
+    /// An ask for the room of `repository`'s combination of `branch`.
+    fn combination(
+        shared: &crate::host_process::room::Shared,
+        repository: &str,
+        branch: &str,
+    ) -> Option<sluice_seams::Part> {
+        let even = sluice_seams::DeclaredCost::EVEN_SHARE;
+        let kind = sluice_seams::RunKind::Queue;
+        let asked = shared.hold(kind, repository.as_ref(), branch, &even);
+        asked.unwrap()
+    }
+
+    /// A take of `main` into `bolt/x` of `/r/b.git` that nobody waits for,
+    /// refused, whose landing was `minutes` ago: when its hour ends.
+    fn take_waits(shared: &crate::host_process::room::Shared, minutes: i64) -> String {
+        let said = |at: chrono::DateTime<chrono::Utc>| {
+            at.to_rfc3339_opts(super::SecondsFormat::Secs, true)
+        };
+        let since = chrono::Utc::now() - chrono::TimeDelta::minutes(minutes);
+        let last = sluice_seams::GoesLast {
+            base: "main".into(),
+            since: said(since),
+        };
+        let even = sluice_seams::DeclaredCost::EVEN_SHARE;
+        let part = shared.hold_take("/r/b.git".as_ref(), "bolt/x", &last, &even);
+        assert!(part.unwrap().is_none(), "the take found room");
+        said(since + chrono::TimeDelta::hours(1))
+    }
+
+    /// The repository with the fewest runs under test is first, and each line
+    /// says how many it has.
+    #[test]
+    fn the_status_says_why_each_combination_waits() {
+        let (shared, _held) = full(3, &[("/r/a.git", 2), ("/r/b.git", 1)]);
+        assert!(combination(&shared, "/r/a.git", "main").is_none());
+        assert!(combination(&shared, "/r/b.git", "main").is_none());
+        let room = given(&shared);
+        let at = |n: usize| room["combinations"][n]["asked_at"].as_str().unwrap();
+        assert_eq!(
+            lines_of_combinations(&room),
+            [
+                format!(
+                    "combination 1: main of /r/b.git · since {} · 1 run of its repository \
+                     under test",
+                    at(0)
+                ),
+                format!(
+                    "combination 2: main of /r/a.git · since {} · 2 runs of its repository \
+                     under test",
+                    at(1)
+                ),
+            ]
+        );
+        assert_eq!(room["combinations"][0]["why"], "turn");
+        assert!(room["combinations"][0].get("takes").is_none());
+    }
+
+    /// A take that nobody waits for says until when it goes last, and once
+    /// that is past, that each second part goes to it.
+    #[test]
+    fn the_status_says_until_when_a_take_goes_last() {
+        for (minutes, why) in [(20, "goes_last"), (61, "second_part")] {
+            let (shared, _held) = full(1, &[("/r/a.git", 1)]);
+            let ends = take_waits(&shared, minutes);
+            let room = given(&shared);
+            let entry = &room["combinations"][0];
+            assert_eq!(entry["why"], why);
+            assert_eq!(entry["takes"], "main");
+            assert_eq!(entry["hour_ends_at"], ends.as_str());
+            let says = match why {
+                "goes_last" => {
+                    format!("takes main in and nobody waits for it: it goes last until {ends}")
+                }
+                _ => "takes main in: each second part goes to it".to_string(),
+            };
+            let line = &lines_of_combinations(&room)[0];
+            assert!(line.starts_with("combination 1: bolt/x of /r/b.git · since "));
+            assert!(line.ends_with(&format!(" · {says}")), "{line}");
+        }
+    }
+
+    /// Once a pass of its repository has run for five minutes, a combination
+    /// that waits says that no room is kept for it.
+    #[tokio::test(start_paused = true)]
+    async fn the_status_says_that_a_long_pass_keeps_no_room() {
+        let (shared, _held) = full(1, &[("/r/a.git", 1)]);
+        let _pass = shared.passing("/r/b.git".as_ref());
+        assert!(combination(&shared, "/r/b.git", "main").is_none());
+        assert_eq!(given(&shared)["combinations"][0]["why"], "turn");
+        tokio::time::advance(crate::host_process::room::PASS_KEEPS).await;
+        let room = given(&shared);
+        assert_eq!(room["combinations"][0]["why"], "long_pass");
+        let line = &lines_of_combinations(&room)[0];
+        let says = "its repository's pass has run for 5 minutes: no room is kept for it";
+        assert!(line.ends_with(&format!(" · {says}")), "{line}");
+    }
+
+    /// Two reads with no change of the room between give the same list, however
+    /// much later the second is, and a change of the room gives another.
+    #[tokio::test(start_paused = true)]
+    async fn the_waiting_combinations_read_the_same_until_the_room_changes() {
+        let (shared, held) = full(1, &[("/r/a.git", 1)]);
+        take_waits(&shared, 20);
+        assert!(combination(&shared, "/r/a.git", "main").is_none());
+        let first = given(&shared)["combinations"].clone();
+        assert_eq!(first.as_array().map(Vec::len), Some(2));
+        tokio::time::advance(std::time::Duration::from_secs(90)).await;
+        assert_eq!(given(&shared)["combinations"], first);
+        drop(held);
+        let _part = combination(&shared, "/r/a.git", "main").expect("the part that freed");
+        let left = given(&shared)["combinations"].clone();
+        assert_eq!(left.as_array().map(Vec::len), Some(1));
+        assert_eq!(left[0]["branch"], "bolt/x");
+    }
+
+    /// A host process that gives no combinations is read as one with none.
+    #[test]
+    fn a_room_of_an_older_host_process_lists_no_combination() {
+        let shared = room_of_one();
+        let view = crate::host_process::view_of(&shared).unwrap();
+        let mut older = serde_json::to_value(view).unwrap();
+        assert!(older
+            .as_object_mut()
+            .unwrap()
+            .remove("combinations")
+            .is_some());
+        let view = serde_json::from_value(older).expect("an older room reads");
+        let mut room = serde_json::json!({});
+        held_by_the_process(&mut room, &view).unwrap();
+        assert_eq!(room["combinations"], serde_json::json!([]));
+        assert!(lines_of_combinations(&room).is_empty());
     }
 
     /// `room.drained` is when the host was drained, and is left out while
