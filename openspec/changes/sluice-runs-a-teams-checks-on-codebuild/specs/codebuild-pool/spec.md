@@ -26,6 +26,13 @@ and the key.
 - **THEN** the policy reads, and a run for `linux-x64` goes to the run
   machine `acme-pool-run-linux-x64`
 
+#### Scenario: Two architectures
+
+- **WHEN** `runners = { linux-x64 = "linux-x64", linux-arm64 =
+  "linux-arm64" }`
+- **THEN** a run for `linux-arm64` goes to `acme-pool-run-linux-arm64`, and
+  its results name `linux-arm64`
+
 #### Scenario: A region of another key
 
 - **WHEN** the same pool has `region = "eu-west-1"`

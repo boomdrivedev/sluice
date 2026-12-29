@@ -115,7 +115,15 @@ remote of one repository gives one name.
 | run | `<start>` | `SLUICE_CLAIM`, `SLUICE_RUN`, `SLUICE_SOURCE` |
 | sign | `<start>-sign-1`, then `-2`, `-3` | `SLUICE_REPOSITORY`, `SLUICE_CLAIM`, `SLUICE_RUN`, `SLUICE_RUN_BUILD` |
 
-`SLUICE_RUN` is the `run` of `docs/pool-hand-over.md` as one text.
+`SLUICE_RUN` is the `run` of `docs/pool-hand-over.md` as one text. A run of
+200 checks makes it longer than 25,000 characters, and AWS states no limit for
+a variable, so the drive's design may move it into a file beside
+`source.pack`. One type, `start::RunText`, therefore writes it for a start and
+reads it in both builds, and no other code knows where it lies.
+
+A run machine is for x64 or for arm64. Which one it is comes from the run's
+system in the policy and from the machine that a build finds itself on, and no
+code takes one for granted.
 `SLUICE_SOURCE` is a signed address of `in/<start>/source.pack`. The build's
 ARN is in the output of the execution, at `Build.Arn`, as Step Functions gives
 what `StartBuild` answered.
@@ -372,7 +380,7 @@ In `reference/configuration.md`, under `[pools."<name>"]`:
 > [pools.aws]
 > codebuild = { region = "us-west-2", pool = "acme-pool" }
 > signer = "aws"
-> runners = { linux-x64 = "linux-x64" }
+> runners = { linux-x64 = "linux-x64", linux-arm64 = "linux-arm64" }
 > setup = "proto"
 >
 > [branches.main]
