@@ -1160,7 +1160,8 @@ fn a_failed_step_voids_the_run() {
 fn a_sign_job_pushes_by_the_commit_its_workflow_runs_from() {
     support::in_kit(|kit| {
         let push = |by: &str| {
-            let to = "{folder}/../../..";
+            // The folder that `sluice job sign` left, which the push is made in.
+            let to = "{folder}/../..";
             format!(
                 "{POLICY}\n[cache]\npush = \"cp revision {to}/{by}; ls {{folder}} > {to}/{by}.held\"\n"
             )
@@ -1197,7 +1198,7 @@ fn a_sign_job_pushes_by_the_commit_its_workflow_runs_from() {
 #[test]
 fn a_sign_job_pushes_only_the_files_it_signed() {
     support::in_kit(|kit| {
-        let push = format!("{POLICY}\n[cache]\npush = \"touch {{folder}}/../../../ran\"\n");
+        let push = format!("{POLICY}\n[cache]\npush = \"touch {{folder}}/../../ran\"\n");
         let p = Pooled::under(&kit, "push-of-another-file", &push);
         assert_eq!(p.job_run(true).0, 0);
         p.leaves_a_file();
