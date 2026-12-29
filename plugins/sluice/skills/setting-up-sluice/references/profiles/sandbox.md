@@ -27,6 +27,10 @@ trust = ["confined", "sandbox"]   # which results satisfy the branch
 - `docker = true` means a container may mount any path, so such a run never
   counts as confined. A branch that trusts only `"confined"` then starts
   nothing and says why: trust `"sandbox"` too.
+- A submission is tested under the policy that its branch holds already, so
+  the one that adds `docker = true` runs without the engine. Land the line
+  before the first test that needs it, and before you update a sluice that
+  let the sandbox reach the engine without it.
 - `docker = true` also asks the host for a container engine that answers, as
   the user sluice runs as, where the tests would reach it: at `DOCKER_HOST`,
   a unix socket (`unix://…`) or a TCP address (`tcp://host:port`), and at
