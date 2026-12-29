@@ -1,7 +1,7 @@
 # Verify
 
 The change `a-branch-names-the-checks-that-run-after-each-merge`, on
-`change/a-branch-names-the-checks-that-run-after-each-merge` at `a7786663d`,
+`change/a-branch-names-the-checks-that-run-after-each-merge` at `cada7a342`,
 cut from `bolt/sluice-29-december` at `b2c09403e`. Verified 2026-12-29 by
 reading the code, the tests and the documents.
 
@@ -11,68 +11,73 @@ Every other requirement and scenario is met as far as reading shows.
 ## The checks
 
 The gate has no verdict here. `sluice exec bolt/sluice-29-december` was started
-once and ended part way (exit 143) by this stage, on boomdrive-ops' word that
-no tests run on this computer. Before it ended, `plugin-board:test`,
-`plugin-board:typecheck`, `plugin-board:validate` and `plugin-sluice:validate`
-passed from the cache, and `nix:typecheck` passed. `seams:test` and `core:test`
-had started. No Rust test had run.
+once and ended by this stage (exit 143) while it waited for room, on
+boomdrive-ops' word that no tests run on this computer. It had started no check.
 
 Owed on the Mac Studio, on the bolt's newest head:
 
 - the whole gate, `#check-static` and `#check-fast`. The Rust code and its tests
   were not seen to compile, lint or pass here;
 - in it, each test that `tasks.md` names, in `sluice-core`,
-  `sluice-conformance` and `sluice`'s `in_process`, and `plugin-herdr:test-sh`;
+  `sluice-conformance` and `sluice`'s `in_process`, and `plugin-board:test` and
+  `plugin-herdr:test-sh`. Each Rust test named there is in the tree;
 - the `vale` runs that `tasks.md` names for the site's pages.
+
+The branch merges with the bolt at `2c46fce29` with no conflict, by
+`git merge-tree`.
 
 ## OpenSpec
 
 With the 1.14.3 that the repository pins:
 
-- `openspec instructions apply --json` reads 34 of 34 tasks done, `all_done`.
+- `openspec instructions apply --json` reads 35 of 35 tasks done, `all_done`.
 - `openspec validate --strict` says the change is valid.
-- `sh check-changes.sh` passes: each open change is valid and archives into
-  valid specs, this one among them.
+- `sh check-changes.sh` passes: each of the 14 open changes is valid and
+  archives into valid specs, this one among them.
 
 ## The faults of the last report
 
-- A retry that waits for a machine holds the list at its commit
-  (`AskedChecks::list_goes`), and one that no machine may take does not. Mended.
-- The board's README has the RELEASE FAILED line under its own heading. Mended.
-- A pass that cleared a failure is kept where the runs of the failure's ask did
-  not pass. Mended for that case, and not for the second one below.
+Both are mended, by reading:
+
+- An ask of the list with an answer on some systems alone takes the place of no
+  older one (`AskedChecks::has_answer`, `failed_somewhere`), so a failure on one
+  system is kept while the check waits there. Held by
+  `a_failure_on_one_system_stands_until_it_passes_there`.
+- Each ask with an answer since is kept, whatever its runs' ends say
+  (`BranchDoc::list_found`), so a flaky failure that was cleared does not come
+  back. Held by `a_flaky_failure_that_was_cleared_does_not_come_back`.
 
 ## What falls short
 
-### Pruning and the status read a different "newest answer" of the list
+### A failure goes with no pass after 200 more asks of the list
 
 after-merge-checks, "A failure after a merge stands on the branch": the status
-shows a failure "until the check passes at a commit that holds that one".
+"SHALL show it until the check passes at a commit that holds that one, whoever
+asked, or the list no longer names it".
 
-`failed_after_merge` (`crates/sluice-core/src/after_merge.rs`) takes the newest
-ask of the list whose answer ended, over every system of the check and by the
-results. `BranchDoc::list_found` (`crates/sluice-core/src/records.rs`), which
-says what `prune_asked` keeps, takes the newest ask with any one chain of runs
-that is over (`judged_check`), and reads a pass from the runs' ends alone
-(`holds_or_passed_check`). Where the two differ, pruning lets go of what the
-status needs.
+`list_asked` (`crates/sluice-core/src/machine/record.rs`) keeps the list's last
+200 asks (`KEPT_LIST_ASKS`) and lets go of older ones, whatever failed at them.
+`failed_after_merge` (`crates/sluice-core/src/after_merge.rs`) and `list_found`
+(`crates/sluice-core/src/records.rs`) look for a failure among those asks alone.
 
-1. **A failure goes with no pass.** `#e2e` runs on `linux-x64` and
-   `macos-arm64`. At A it fails on `macos-arm64`, and the one such machine then
-   goes away. B lands, `#e2e` passes there on `linux-x64` and waits on
-   `macos-arm64`. The answer at B has not ended, so the status rightly shows the
-   failure at A. But `judged_check` is true at B by its `linux-x64` run, so
-   `list_found` keeps B and not A. Once twenty later asks ended, as twenty more
-   merges make, A is pruned and the failure is gone, though `#e2e` passed on
-   `macos-arm64` nowhere since.
-2. **A failure comes back after its pass.** With `flaky = "fail"`, the list's run
-   passes at A under a key that failed elsewhere, so the status reads A as failed.
-   A `sluice check` at a newer C, under another key, passes and clears it.
-   `holds_or_passed_check` is true at A by its run's end, so `list_found` does not
-   keep C. Once C is pruned, the failure at A shows again.
+The case: the list is `#e2e` and `app:gpu`. `app:gpu` fails at A, and the one
+machine that may run it goes away. A waiting check holds nothing up, so each
+later merge asks for the list again, and `app:gpu` moves on each time with no
+answer. At the 201st such ask, A is let go of, and the status, the overview, the
+pane and the popup show no failure, though `app:gpu` passed nowhere and the list
+still names it.
 
-No test has a check of the list on two systems, or a flaky key, and then prunes.
-Both cases were read from the code and not run.
+design.md, D6, says that a failure goes "once the failure's ask is no more among
+the list's last 200". The requirement does not say so, and nor does the state
+page, whose "The checks asked for" says that a failure "stays with its log until
+the check passes". The spec, the page and the code have to agree: either the
+requirement and the page give the limit, as "A commit between two runs of the
+list reads passed over" gives its own, or the ask that a standing failure is read
+from is kept beyond the 200. The first is what the design decides already.
+
+This was read from the code and not run. No test holds it:
+`pruning_keeps_what_the_list_last_found` makes 205 asks with no failure among
+them.
 
 ## Requirements
 
@@ -102,8 +107,10 @@ Met, by the code and by the tests that hold them, which are owed a run:
   `a_commit_between_two_runs_of_the_list_reads_passed_over` and
   `check_status_shows_a_commit_passed_over`.
 - "A failure after a merge stands on the branch": its five scenarios by
-  `a_failure_after_a_merge_stands_until_it_passes` and
-  `pruning_keeps_what_the_list_last_found`. Not met in the two cases above.
+  `a_failure_after_a_merge_stands_until_it_passes`,
+  `pruning_keeps_what_the_list_last_found` and
+  `pruning_keeps_the_answer_that_the_status_reads`. Its text is not met in the
+  case above.
 - "The status shows where the list stands" and "A name of the list that no task
   has stops no other": `a_status_says_where_the_list_stands`,
   `status_shows_the_checks_after_a_merge` and
@@ -116,6 +123,6 @@ Met, by the code and by the tests that hold them, which are owed a run:
 - overview, "A branch gives what failed after a merge":
   `overview_shows_what_failed_after_a_merge`.
 - plugin-board, "The pane shows what failed after a merge": the new tests of
-  `board.test.ts` and `register.test.tsx`, which passed here.
+  `board.test.ts` and `register.test.tsx`.
 - herdr-status, "The popup shows what failed after a merge": the three new cases
   of `tests/run.sh`.
