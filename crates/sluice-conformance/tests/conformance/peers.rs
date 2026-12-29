@@ -1399,17 +1399,19 @@ fn take_with_a_full_box(systems: &str) -> Harness {
     h.w().signs_as("box");
     h.w().hold_runs(true);
     h.w().set_branch("main", &h.tip());
+    h.w().on_remote("main");
     h.w().delete_branch(BRANCH);
-    let made = h.sluice().make_branch(BRANCH, "main").unwrap();
+    // The host that makes a branch leads it.
+    let made = keeper(&h).make_branch(BRANCH, "main").unwrap();
     assert!(made.is_ok(), "{made:?}");
+    // The record that it was made from `main` is the drive's, so the lead
+    // reads which base it follows.
+    h.w().on_remote(BRANCH);
     keeper(&h).step(BRANCH).unwrap();
     signer(&h, "box", "box").step(BRANCH).unwrap();
     box_holding(&h, 12);
     for (branch, path) in [(BRANCH, "b/lib"), ("main", "a/lib")] {
         let to = h.w().hand_commit(branch, &[(path, Some("landed"))]);
-        // Its records are the drive's, so the lead reads the landing that
-        // this host writes.
-        h.w().on_remote(branch);
         let state = h.sluice().seams().state;
         let mut line = sluice_core::line::Line::load(branch, state.read(branch).unwrap()).unwrap();
         line.doc.landed = Some(to);
