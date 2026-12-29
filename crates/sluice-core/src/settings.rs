@@ -630,9 +630,9 @@ fn unparsed(bytes: &[u8], e: &anyhow::Error) -> SettingsRefusal {
     let why = format!("{e:#}");
     let line = e
         .chain()
-        .find_map(|c| c.downcast_ref::<toml::de::Error>())
-        .and_then(|e| e.span())
-        .map(|s| crate::policy::line_at(text, s.start));
+        .find_map(|c| c.downcast_ref::<crate::unread::Unread>())
+        .and_then(|e| e.at)
+        .map(|(line, _)| line);
     // The table the line is in, or the one sluice's own words begin with.
     let gate = match line {
         Some(n) => text

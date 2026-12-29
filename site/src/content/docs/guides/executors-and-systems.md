@@ -202,6 +202,41 @@ runs. `sluice status <branch>` shows the same queue on every host of the
 drive. Where the cloud is out of reach, it says what waits for it.
 `sluice branch lead <branch>` says which host leads.
 
+## When a result isn't counted
+
+A signed result counts only in the repository it names, by the address of the
+branch's remote. A check whose result isn't counted runs again.
+
+- **The repository has no address.** Where the remote is a path, or the branch
+  is on no remote, a result counts only on the computer whose own key signed it.
+- **The repository has a new address.** A result signed under an earlier address
+  of the same repository counts no more, and each check runs once more.
+- **Git goes to another repository.** Where `insteadOf`, `pushInsteadOf` or
+  `pushurl` in git's settings sends a fetch or a push to another repository than
+  the remote's address, the computer signs nothing for the branch and counts
+  nothing, and sluice says both addresses and the setting. SSH in place of HTTPS
+  is no difference.
+- **sluice has just started.** After each start, sluice first fetches the remote
+  whole, once for all its branches, and then signs and counts results. Until
+  that fetch succeeds it does neither. What you only look at reads the copy.
+- **SSH can't say the host.** An alias such as `git@github-work:` is read through
+  SSH's own settings, with `ssh -G`, and is no difference where it's the same
+  host. A computer with no `ssh` needs none where git, or your GitHub App, goes
+  to the same host over HTTPS. Only where nothing gives the host does the
+  computer sign nothing and count nothing. Then write the host itself, and give the repository its key with
+  `git config core.sshCommand "ssh -i <key> -o IdentitiesOnly=yes"`.
+- **SSH's settings give an IP address or `localhost`.** Where `HostName` is one of
+  these, the computer signs nothing and counts nothing, since the address names no
+  forge. Give the forge its name there: `HostName git.example.com`.
+- **SSH has a port of its own.** Another port than 22 is another server, and is
+  part of the address: `https://git.example.com:7999/acme/shop`. So a forge with
+  SSH on a port of its own is another repository there than at its HTTPS address:
+  name the same one of the two on every computer.
+
+`git remote get-url origin` and `git remote get-url --push --all origin` show
+where git goes, and `ssh -G <host>` shows the host and port of an alias. With a
+GitHub App, sluice goes to the repository's HTTPS address, whatever the remote's.
+
 ## Moving a branch that has a queue
 
 Adding `[signers]` leaves the queue where it is. A result that nobody

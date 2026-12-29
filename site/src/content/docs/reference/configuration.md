@@ -562,10 +562,12 @@ ssh = ".config/sluice.sessions"
 |---|---|
 | `ssh` | An SSH public key in `allowed_signers` form, or the path in the repository of a file of them, one per host. A host signs with the private half its own [`[signing]`](#signing) names. |
 | `github` | A workflow's own identity on GitHub Actions: `{ workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }`, the workflow and the branch it runs from, in the repository the branch's remote is. A result counts only when that workflow on that branch signed it, checked against the roots sluice carries ([Running checks on a pool](/guides/pools/#github-actions)). |
+| `kms` | The ARN of a key that stays in AWS, which signs for a [CodeBuild pool](#codebuild-a-pool-in-your-aws-account), with its [`public`](#kms-a-key-that-stays-in-aws) half beside it. |
+| `public` | The public half of a `kms` key, in base64. No other signer has one. |
 | `confined` | Whether results it signs may count as confined: no agent could reach the checkout or what the test wrote. Say it only of a host that runs no agents; sluice never works it out. The default is `false`. |
 | `systems` | The systems its results may say they ran on. The default is every system. An empty list, `systems = []`, claims no run and counts for no result, whatever the run's system. It is for hosts that only run a branch's queue. A branch trusts such a signer so that its hosts may run the queue and none of its checks, as where a pool takes every run. A host where agents run their checks signs as a signer that names its system, or `sluice exec` refuses its checks ([Running checks on a pool](/guides/pools/#when-a-pool-takes-a-run)). |
 
-A signer has exactly one `ssh` or one `github`.
+A signer has exactly one `ssh`, one `github` or one `kms`.
 
 ### `ssh`: one key, or a file of them
 
@@ -596,9 +598,19 @@ remove a key's line to stop trusting it. Any key on the list signs as
 the signer. A host prints its own line with
 `echo "$(hostname -s) $(cat ~/.config/sluice/signing.pub)"`.
 
+### `kms`: a key that stays in AWS
+
+| key | meaning |
+|---|---|
+| `kms` | The ARN of the pool's key for checks. An alias is refused, since it can be pointed at another key. |
+| `public` | The key's public half, in base64. sluice checks each signature against it, and asks AWS nothing. |
+
+The outputs of the pool's template give the ARN, and the command that prints
+the public half.
+
 ## `[pools."<name>"]`: machines for a run no host takes
 
-A pool on GitHub starts a machine for a run no host could
+A pool on GitHub or in AWS starts a machine for a run no host could
 take now, none of its system having room or being there at all. A
 [pool of hosts](#hosts-a-pool-of-your-own-hosts) starts nothing: it names
 some of your own hosts, so a check can be kept to them. Either way, a
@@ -613,16 +625,17 @@ github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 github = { workflow = ".github/workflows/sluice.yml" }
 signer = "github"
 runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
-setup = "proto"
+setup = ["proto"]
 ```
 
 | key | meaning |
 |---|---|
 | `github` | A pool on GitHub Actions: the workflow sluice starts for each run, which `sluice init actions` writes. Its signer is a `github` signer. While sluice's release is stuck, `action` names the commit of sluice's action that installs its fix build, by its full hash, and `sluice init actions` writes both workflows at it. |
+| `codebuild` | A pool on [AWS CodeBuild](#codebuild-a-pool-in-your-aws-account), by its region and its name there. Its signer is a `kms` signer. |
 | `hosts` | A [pool of hosts](#hosts-a-pool-of-your-own-hosts), always written `hosts = {}`. Its signer is an `ssh` signer. |
 | `signer` | The signer its results are signed as, one `[signers]` names, of the pool's kind. |
 | `runners` | For a pool that starts machines, and for each system it takes runs of, by `[systems]`'s names, the runner it asks for. A run of a system it names no runner for waits for a host. |
-| `setup` | For a pool on GitHub, the [setup](#setup-the-tools-on-a-pools-machine) of its machines: `proto`, `nix` or `devenv`, or a list of them. With none, its checks run in the job's own environment. |
+| `setup` | For a pool that starts machines, the [setup](#setup-the-tools-on-a-pools-machine) of its machines: `proto`, `nix` or `devenv`, or a list of them. With none, its checks run in the job's own environment. |
 
 [Running checks on a pool](/guides/pools/) sets one up.
 
@@ -658,6 +671,36 @@ Give a pool a signer of its own. Every host that signs as the pool's
 signer is one of its machines, so a pool that signs as `sessions`, the
 signer of the hosts agents work on, holds those hosts too. A branch counts the
 pool's results only where its `trust` names the signer.
+
+### `codebuild`: a pool in your AWS account
+
+A pool on AWS CodeBuild runs your checks in your own AWS account. sluice
+starts one build for each run that no host has room for, and a second one
+that signs the result.
+
+```toml
+[signers.aws]
+kms = "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+public = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE..."
+
+[pools.aws]
+codebuild = { region = "us-west-2", pool = "acme-pool" }
+signer = "aws"
+runners = { linux-x64 = "linux-x64", linux-arm64 = "linux-arm64" }
+setup = ["proto"]
+
+[branches.main]
+trust = ["sessions", "aws"]
+```
+
+| key | meaning |
+|---|---|
+| `codebuild.region` | The AWS region that the pool stands in. |
+| `codebuild.pool` | The name that you gave the pool when you set it up in AWS: up to 30 lower-case letters, digits and dashes, a letter first. |
+| `signer` | A signer with a `kms` key. No other type of signer can sign for this pool. |
+| `runners` | For each system, the last part of a run machine's name. `linux-x64 = "linux-x64"` runs on `acme-pool-run-linux-x64`. For checks that need an image of your own, name its machine, such as `linux-x64 = "linux-x64-java"`. |
+| `setup` | The [setups](#setup-the-tools-on-a-pools-machine) of its machines, in the order they are installed. With none, the checks use the tools of the machine's image. |
+
 
 ### `setup`: the tools on a pool's machine
 
@@ -695,7 +738,7 @@ current revision. So one submission can bring a setup together with the
 work that needs it, and no submission changes the checks that judge it.
 
 Where a tree names a setup sluice does not know, or no pool of that name,
-sluice starts no job on GitHub for its combination, which fails the
+sluice starts no job for its combination, which fails the
 settings check: the submission that made it so is blamed, and the refusal
 names the setup, why and the version of the sluice that judged it. A
 submit refuses such a setup in the worktree. Correct the setup, or run a
@@ -720,7 +763,7 @@ Name `nix` or `devenv` only for a pool whose checks build Nix packages.
 A pool whose checks build none names neither, so its machine installs no
 Nix.
 
-Only a pool on GitHub names a setup. sluice refuses a setup it does not know, a name given twice, and a value of
+Only a pool that starts machines names a setup. sluice refuses a setup it does not know, a name given twice, and a value of
 another form, and names the setups it knows. A sluice older than the
 release that reads `setup` refuses a pool that names it, as it refuses
 every key it does not know. Name it once each host runs a newer sluice.
@@ -866,6 +909,53 @@ reads the policy back.
 that the table spells its required checks `required`. Rename the key to
 clear the warning. A table that writes both is refused, naming the table
 and both keys.
+
+### `after_merge`
+
+The checks that run after each merge into this branch, at the merged commit: a
+list of tasks and tags, named as [`require`](#require) names them. The default
+is none.
+
+```toml
+[branches.main]
+require = ["#lint", "#unit"]              # before the merge
+after_merge = ["#integration", "#e2e"]    # at the merged commit
+```
+
+Use it for a check that is too slow to hold a merge and still belongs to every
+merge, such as an end-to-end suite. No merge waits for these checks. A failed
+one undoes no merge and blames no submission.
+
+The checks run where [`[runs_on]`](#runs_on-where-a-check-may-run) lets them, on
+the systems that [`systems_for`](#branchespatternsystems_for) names, and only
+once the queue's own runs have their room. Each result is signed and kept under
+the merged commit, as one of
+[`sluice check`](/reference/commands/#sluice-check) is.
+
+When merges come faster than the checks run, a check that runs goes on to its
+end. The list then runs at the newest merged commit, and the commits between
+read as `passed over`. A check that no machine can run holds nothing up: it
+moves on to the newest commit with the rest.
+
+`sluice status <branch>` shows where the list stands. It also shows each failed
+check until that check passes at a newer commit, or until you take it off the
+list. sluice starts no fix.
+
+A name that no task has stops no merge and no other check. The status shows it
+as not asked.
+
+#### Coming from an older sluice
+
+A sluice older than the release that reads `after_merge` refuses the whole
+policy. Take it in this order:
+
+1. Install the new sluice on every computer that submits to the branch, merges
+   into it or runs its checks, and in your pool's jobs where they install a
+   version of their own.
+2. Start `sluice host` again on each, and check `sluice --version` there.
+3. Land the change that adds `after_merge`.
+
+To go back to an older sluice, land the removal of the key first.
 
 ### `policy`
 
@@ -1377,7 +1467,11 @@ folder holds:
 - each file that a passed check of the run made, named by the check's key.
   With moon, that is the archive of a task that declares `outputs`, without
   the log that moon keeps in it. What the check printed stays on the machine
-  that ran it, so a check restored from the cache shows no log.
+  that ran it, so a check restored from the cache shows no log. Where moon
+  keeps outputs by digest (`experiments.casOutputsCache`) and writes no
+  archive, sluice packs one from the files moon keeps. A check with a file that
+  is missing from moon's store, or isn't the one moon recorded, has no result,
+  and sluice names the file.
 - `signed-result.json`, the run's signed result, which names each file with
   its SHA-256.
 
@@ -1496,6 +1590,9 @@ deny = ["~/.config/acme/deploy-key"]     # no test reaches it, beside sluice's o
 repository = "~/code/acme"
 file = "~/.config/acme/registry-reads"
 variable = "ACME_REGISTRY_FILE"
+
+[aws]
+profile = "acme-builds"  # the profile that starts a CodeBuild pool's builds
 ```
 
 | table | what it sets | a host needs it when |
@@ -1512,6 +1609,7 @@ variable = "ACME_REGISTRY_FILE"
 | [`[clones]`](#clones) | The folder of the host's clone of each repository, and whether sluice fetches each clone there once an interval. | Its people read the copies with no network, or want them fresh while no command fetches them. |
 | [`[conflicts]`](#conflicts) | Whether sluice checks each worktree with work against its branch once an interval, and tells it when it no longer merges. | It turns the check off, or checks at another interval. |
 | [`[credentials]`](#credentials) | More of the host's files that no test reaches, and the credentials made for one repository's tests. | It keeps a credential where sluice's list doesn't look, or a repository's tests need one that reads. |
+| [`[aws]`](#aws) | How the host reaches AWS, to start builds. | It leads a branch whose policy names a CodeBuild pool. |
 
 ### Who writes it
 
@@ -1977,6 +2075,15 @@ wherever the repository moves moon's home and whatever `dir` says, and
 sluice reads there the manifest by which a host proves a task's key.
 The cache's `dir` need not name it.
 
+What a signed run hands over was made in its own checkout. On a branch whose
+results are signed, a run with a check that declares `outputs` has moon's
+shared worktree setting off, `cache.unstable_sharedWorktreeCache` in
+`.moon/workspace.yml` and `MOON_CACHE_SHARED_WORKTREE_CACHE` alike, whatever
+the toolchain and `[[caches]]` say. moon keeps the run's archives, manifests
+and blobs in that checkout's `.moon/cache`, where a folder takes the place of
+each link to a shared one. Every check of such a run, and every task they
+depend on, runs in it.
+
 `MOON_CACHE_DIR` moves nothing of moon's. moon 2.6.1 reads no such
 variable: it sets it for the tasks it runs, naming the workspace's own
 cache.
@@ -2143,6 +2250,24 @@ sluice refuses a `deny` that holds the whole home. It refuses a `file`
 that lies in its own list or in `deny`, or that holds a place of them, so
 nothing here opens one. It refuses a `variable` that sluice or a
 [`[[caches]]`](#caches) sets.
+
+### `[aws]`
+
+How this host reaches AWS, to start the builds of a
+[CodeBuild pool](#codebuild-a-pool-in-your-aws-account). A host without this
+table starts none, and leaves those runs to other pools and hosts.
+
+```toml
+[aws]
+profile = "acme-builds"
+```
+
+| key | meaning |
+|---|---|
+| `profile` | A profile of `~/.aws/config`. Where unset, sluice uses the machine's own identity, as an EC2 instance has one. It never reads `AWS_PROFILE`. |
+
+The profile needs one right: to take the pool's role `acme-pool-starter`.
+Don't name an administrator's profile here. It could change the pool itself.
 
 ## Environment
 

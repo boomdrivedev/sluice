@@ -59,6 +59,49 @@ sha2 = "0.10"
 base64 = "0.22"
 ssh-key = { version = "0.6", features = ["ed25519", "std", "rand_core"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
+# A CodeBuild pool's signature, by a P-256 key of AWS's key service, which
+# every host verifies with the public half that the policy names. ssh-key
+# takes the same version.
+p256 = { version = "0.13", default-features = false, features = [
+  "ecdsa",
+  "pkcs8",
+  "std",
+] }
+# A CodeBuild pool's calls to AWS: its doors, builds, bucket, key, secret and
+# role, over rustls on ring. Each crate is taken with no default feature, and
+# only sluice's `profiles/codebuild/sdk.rs` names one. From 1.148 on,
+# aws-sdk-codebuild takes minicbor, whose license is off deny.toml's list.
+aws-config = { version = "1.13", default-features = false, features = [
+  "rt-tokio",
+  "sso",
+  "credentials-process",
+] }
+aws-sdk-codebuild = { version = ">=1.143, <1.148", default-features = false, features = [
+  "rt-tokio",
+] }
+aws-sdk-kms = { version = "1.126", default-features = false, features = [
+  "rt-tokio",
+] }
+aws-sdk-s3 = { version = "1.155", default-features = false, features = [
+  "rt-tokio",
+] }
+aws-sdk-secretsmanager = { version = "1.123", default-features = false, features = [
+  "rt-tokio",
+] }
+aws-sdk-sfn = { version = "1.123", default-features = false, features = [
+  "rt-tokio",
+] }
+aws-sdk-sts = { version = "1.122", default-features = false, features = [
+  "rt-tokio",
+] }
+aws-runtime = { version = "1.10", default-features = false }
+aws-smithy-async = { version = "1.3", default-features = false, features = [
+  "rt-tokio",
+] }
+aws-smithy-types = { version = "1.9", default-features = false }
+aws-smithy-http-client = { version = "1.5", default-features = false, features = [
+  "rustls-ring",
+] }
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = [
   "clock",
@@ -288,7 +331,8 @@ futures-util = { version = "0.3", default-features = false, features = [
   "alloc",
   "sink",
 ] }
-notify-debouncer-full = "=0.6.0"
+# Its notify 9 stops an FSEvents stream with no purge of the file service.
+notify-debouncer-full = "=0.8.0"
 
 # Reads a git remote as the repository's address, by Timber's rule and with
 # the crate that Timber reads it with.
@@ -303,6 +347,9 @@ zip = { version = "=9.2.1", default-features = false, features = [
 flate2 = { version = "=1.1.11", default-features = false, features = [
   "zlib-rs",
 ] }
+# The archive of a task whose files moon keeps by digest alone, packed with
+# the crate that Timber packs it with, so both give the same bytes.
+tar = { version = "0.4.46", default-features = false }
 
 # Every sluice process raises its soft limit on open files to its hard
 # limit as it starts, as far as the system lets one process open (macOS's

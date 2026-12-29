@@ -656,6 +656,58 @@ fn the_sandbox_against_real_processes() {
     });
 }
 
+/// A run whose toolchain gives each shell another secret prints its own, and
+/// what is read of its output holds none of it: its own shell wrote what it
+/// was given, in the sandbox, which lets it write nothing in its run's
+/// folder, and out of it. Its command is not given the file.
+#[cfg(feature = "tools")]
+#[test]
+fn a_secret_made_anew_by_each_shell_is_taken_out_in_the_sandbox_or_out_of_it() {
+    support::in_kit(|kit| {
+        use crate::support::{moon_checks, run_to_its_end, Repo};
+        use sluice_seams::{Limits, Tests as _};
+        let repo = Repo::new(&kit, "e2e-shell-secret");
+        let checks = moon_checks(&kit, &repo.dir().join(".git"));
+        let toolchain = support::folder(&kit, "e2e-shell-secret-toolchain").join("toolchain");
+        std::fs::write(
+            &toolchain,
+            "#!/bin/sh\necho 'export SHELL_TOKEN=\"made-up-$$-$RANDOM$RANDOM$RANDOM\"'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &toolchain,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let kinds: &[&str] = match cfg!(target_os = "macos") {
+            true => &["open", "sandbox"],
+            false => &["open"],
+        };
+        for kind in kinds {
+            let command = "echo \"refused $SHELL_TOKEN\"; \
+                           if (: >&19) 2>/dev/null; then echo held; fi; exit 1";
+            let mut request = run_request(&repo, kind, command_tests(command, Some(&toolchain)));
+            request.limits = Limits {
+                executor: Some(kind.to_string()),
+                ..Limits::default()
+            };
+            let (run, _) = run_to_its_end(&checks, &request);
+            let dir = checks.runs().dir(&run.0);
+            let raw = std::fs::read_to_string(dir.join("out.log")).unwrap();
+            assert!(raw.starts_with("refused made-up-"), "{kind}: {raw}");
+            let kept = checks.logs(&run, &[]).unwrap().run.unwrap();
+            assert_eq!(kept, "refused [redacted: SHELL_TOKEN]\n", "{kind}");
+            let mode = std::fs::metadata(dir.join("run.env"))
+                .unwrap()
+                .permissions();
+            assert_eq!(
+                std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+                0o600
+            );
+        }
+    });
+}
+
 /// A check, in the sandbox and under the open executor alike, reads no file
 /// of any place in the list of credentials and gets no key out of a key
 /// store, while it reads any other file of the home, and git, cargo and moon
@@ -1779,6 +1831,7 @@ fn instance() -> sluice::instance::Instance {
         managed: false,
         clones: Default::default(),
         early_check: None,
+        aws: None,
         credentials: Default::default(),
         machine: sluice::instance::Machine::Shared,
     }

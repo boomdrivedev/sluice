@@ -1044,8 +1044,7 @@ impl Says<'_> {
                 again,
                 checks,
             } => {
-                let at = &self.decision.turn.at;
-                for c in checks.iter().filter(|c| c.wanted && c.at == *at) {
+                for c in checks {
                     say!(
                         self,
                         CheckRequested {
@@ -1057,7 +1056,9 @@ impl Says<'_> {
                                 let each = c.tasks.iter();
                                 each.map(|t| crate::told::name(t)).collect()
                             },
-                            source_branch: None,
+                            // The branch for an ask of its own list, whose
+                            // next one takes the place of what still waits.
+                            source_branch: c.listed.then(|| self.line.branch.clone()),
                             launch_id: None,
                             run_again: Some(*again),
                             requested_by: c.by.clone(),

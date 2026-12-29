@@ -1379,7 +1379,9 @@ impl Runs {
             );
         }
         if !status.success() {
-            let tail = log_end(&log);
+            let file = crate::scrub::RELEASE_ENTERED;
+            let gave = crate::scrub::toolchain_gave(dir, file, &request.env);
+            let tail = log_end(&log, &request.env, gave);
             let held = request.release.as_deref();
             let how = held
                 .and_then(crate::credentials::of_a_release)
@@ -1920,11 +1922,24 @@ fn start_watch(
     }
 }
 
-/// The last lines of a log, for an error.
-fn log_end(path: &Path) -> String {
+/// The last lines of a log, for an error: cleaned, before they are cut, of
+/// the secrets of `env`, which its command was given, of what its toolchain
+/// `gave` it beside that and of this process's environment; where what the
+/// toolchain gave is not known, where the log is kept (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+fn log_end(
+    path: &Path,
+    env: &BTreeMap<String, String>,
+    gave: Option<crate::scrub::Variables>,
+) -> String {
+    let Some(gave) = gave else {
+        let unknown = crate::scrub::TOOLCHAIN_UNKNOWN;
+        return format!("{unknown} It is kept at {}", path.display());
+    };
     let text = std::fs::read(path).unwrap_or_default();
-    let text = String::from_utf8_lossy(&text[text.len().saturating_sub(2000)..]).into_owned();
-    text.trim().to_string()
+    let given = env.iter().map(|(k, v)| (k.clone(), v.clone()));
+    let scrub = crate::scrub::Scrub::giving(given).and_toolchain(gave);
+    let text = scrub.scrub(&String::from_utf8_lossy(&text));
+    crate::scrub::end(text.trim(), 2000).to_string()
 }
 
 /// Which release command a session's place is released with.
@@ -2768,6 +2783,19 @@ pub(crate) mod fake {
                     .collect();
                 panic!("a unit ran `{}` with no answer given", argv.join(" "));
             };
+            // A bash that enters a toolchain for a step writes the environment
+            // that its command starts in beside the script: here the one it was
+            // given, where `answer` writes none of its own.
+            let args: Vec<_> = command.get_args().collect();
+            if let [c, shell, script, _, ..] = args[..] {
+                if c == "-c" && shell.to_string_lossy().contains("$0.env") {
+                    let given = command.get_envs().filter_map(|(k, v)| Some((k, v?)));
+                    let wrote: String = given
+                        .map(|(k, v)| format!("{}={}\0", k.to_string_lossy(), v.to_string_lossy()))
+                        .collect();
+                    std::fs::write(format!("{}.env", script.to_string_lossy()), wrote)?;
+                }
+            }
             let out = answer(command, call.input())?;
             Ok(weir_bounded::Ended {
                 status: Some(out.status),
@@ -2786,13 +2814,35 @@ mod tests {
     use super::fake::{append, unroomed, Host, Script, Supervises, Supervisor, BOOT, START};
     use super::groups::Process;
     use super::{
-        dir_name, flat_name, hold, read_ended, write_atomic, Ended, ReleaseWith, Request, RunState,
-        Runs,
+        dir_name, flat_name, hold, log_end, read_ended, write_atomic, Ended, ReleaseWith, Request,
+        RunState, Runs,
     };
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
+
+    /// What a release command that failed said holds no secret that it was
+    /// given, one that the cut falls inside among them.
+    #[test]
+    fn a_failed_releases_words_hold_no_secret() {
+        crate::in_kit(|kit, _| {
+            let log = kit.state().join("release.log");
+            let made = "made-up-by-this-test";
+            let env = BTreeMap::from([("CACHE_PASSWORD".to_string(), made.to_string())]);
+            std::fs::write(&log, format!("refused {made}\n")).unwrap();
+            let none = || Some(Vec::new());
+            assert_eq!(log_end(&log, &env, none()), "refused [redacted]");
+            let gave = Some(vec![("SHELL_PASSWORD".to_string(), made.to_string())]);
+            let (nothing, by_toolchain) = (BTreeMap::new(), log_end(&log, &BTreeMap::new(), gave));
+            assert_eq!(by_toolchain, "refused [redacted]");
+            let unknown = log_end(&log, &nothing, None);
+            assert!(unknown.ends_with("release.log") && !unknown.contains(made));
+            std::fs::write(&log, format!("{made}{}", "x".repeat(1995))).unwrap();
+            let said = log_end(&log, &env, none());
+            assert!(said.len() == 2000 && !said.contains("test"), "{said}");
+        })
+    }
 
     /// A request to run `script` in `place` under `sh`, with `limit`.
     fn request(place: &Path, script: &str, limit: Option<u64>) -> Request {

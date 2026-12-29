@@ -268,6 +268,12 @@ struct Inner {
     host_tags: BTreeMap<String, Rev>,
     /// How many times the runner was asked which tasks a check has.
     tasks_asked: usize,
+    /// Whether no read of the clock moves it on.
+    clock_stopped: bool,
+    /// How many times a history was asked whether it holds a commit.
+    history_reads: usize,
+    /// Each check whose tasks the runner cannot name, with why.
+    tasks_unread: BTreeMap<String, String>,
     /// The hosts where a combination's run was last refused room.
     queue_waits: BTreeSet<String>,
     /// Why no revision that checks are asked for at can be published.
@@ -598,6 +604,8 @@ struct Inner {
     jobs_refused: Option<String>,
     /// Why this host can ask no pool, where it cannot.
     pools_unasked: Option<String>,
+    /// Why this host can ask one pool nothing, by the pool's name.
+    pool_unasked: BTreeMap<String, String>,
     /// Each pool job's state as a test moved it, by its claim.
     jobs: BTreeMap<String, sluice_seams::Job>,
     /// Every branch a pool was woken for, in order.
@@ -1564,6 +1572,21 @@ impl World {
     /// How many times the runner was asked which tasks a check has.
     pub fn tasks_asked(&self) -> usize {
         self.0.locked().tasks_asked
+    }
+
+    /// How many times a history was asked whether it holds a commit.
+    pub fn history_reads(&self) -> usize {
+        self.0.locked().history_reads
+    }
+
+    /// From now, the runner cannot say which tasks the check `name` has, in
+    /// the words `why`; with `None` it can again.
+    pub fn tasks_unread(&self, name: &str, why: Option<&str>) {
+        let mut inner = self.0.locked();
+        match why {
+            Some(why) => inner.tasks_unread.insert(name.into(), why.into()),
+            None => inner.tasks_unread.remove(name),
+        };
     }
 
     /// A check reading the paths under `prefix`, tagged `tag` alone, so
@@ -2782,6 +2805,12 @@ impl World {
         self.refuse_jobs(words);
     }
 
+    /// This host can ask the pool `pool` nothing, for `words`, from now.
+    pub fn cannot_ask_pool(&self, pool: &str, words: &str) {
+        let mut inner = self.0.locked();
+        inner.pool_unasked.insert(pool.into(), words.into());
+    }
+
     /// Every read of a pool's job fails with `words` from now, or, with
     /// `None`, is answered again.
     pub fn refuse_jobs(&self, words: Option<&str>) {
@@ -3856,6 +3885,12 @@ impl World {
         self.0.locked().results_when_ran.get(name).copied()
     }
 
+    /// From now, reading the clock moves it on no more, as each read does
+    /// until then: it goes by [`World::advance`] alone.
+    pub fn stop_clock(&self) {
+        self.0.locked().clock_stopped = true;
+    }
+
     /// The clock moves on by `by`.
     pub fn advance(&self, by: Span) {
         self.0.locked().now += by;
@@ -4915,7 +4950,9 @@ impl Branch for FakeBranch {
     /// As a clone answers it: a `tip` that this host lacks cannot be read,
     /// and a `rev` that it lacks is in nothing read here.
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool> {
-        let inner = self.0 .0.locked();
+        let mut inner = self.0 .0.locked();
+        inner.history_reads += 1;
+        let inner = inner;
         let host = &inner.host;
         if !World::held_by(&inner, host, tip) {
             bail!("reading the history of {tip}: it is not on {host}");
@@ -5686,7 +5723,11 @@ impl Tests for FakeTests {
         }
     }
 
-    fn workflow_branch(&self, signer: &(String, sluice_seams::Setting)) -> Option<String> {
+    fn workflow_branch(
+        &self,
+        signer: &(String, sluice_seams::Setting),
+        _remote: Option<&str>,
+    ) -> Option<String> {
         let sluice_seams::Setting::Tables(of) = &signer.1 else {
             return None;
         };
@@ -5696,8 +5737,10 @@ impl Tests for FakeTests {
         }
     }
 
-    fn cannot_ask(&self, _kind: &str) -> Option<String> {
-        self.0 .0.locked().pools_unasked.clone()
+    fn cannot_ask(&self, _kind: &str, pool: &str, _remote: Option<&str>) -> Option<String> {
+        let inner = self.0 .0.locked();
+        let of_one = inner.pool_unasked.get(pool);
+        of_one.or(inner.pools_unasked.as_ref()).cloned()
     }
 
     /// The job's state as a test moved it; one launched and not moved is
@@ -6081,6 +6124,10 @@ impl Tests for FakeTests {
     ) -> Result<BTreeMap<String, sluice_seams::TasksHeld>> {
         let mut inner = self.0 .0.locked();
         inner.tasks_asked += 1;
+        let unread = of.required.iter().find_map(|c| inner.tasks_unread.get(c));
+        if let Some(said) = unread {
+            bail!("{said}");
+        }
         let tree = inner.commits.get(&of.at).map(|c| &c.tree);
         Ok(of
             .required
@@ -7805,7 +7852,9 @@ impl State for FakeState {
 impl Clock for FakeClock {
     fn now(&self) -> DateTime<Utc> {
         let mut inner = self.0 .0.locked();
-        inner.now += Span::seconds(1);
+        if !inner.clock_stopped {
+            inner.now += Span::seconds(1);
+        }
         inner.now
     }
 }
@@ -8336,7 +8385,7 @@ mod tests {
                 replay: false,
                 listing: None,
                 system: None,
-                pushes: false,
+                signed: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             match f.tests.progress(&h).unwrap() {
@@ -8453,7 +8502,7 @@ mod tests {
                 replay: true,
                 listing: None,
                 system: None,
-                pushes: false,
+                signed: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             match f.tests.progress(&h).unwrap() {
@@ -8530,7 +8579,7 @@ mod tests {
             replay: true,
             listing: None,
             system: None,
-            pushes: false,
+            signed: false,
         };
         let h = f.tests.start(&request, queue_part(&f)).unwrap();
         let Progress::Finished(r) = f.tests.progress(&h).unwrap() else {
@@ -8575,7 +8624,7 @@ mod tests {
                 replay: false,
                 listing: None,
                 system: None,
-                pushes: false,
+                signed: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             match f.tests.progress(&h).unwrap() {
@@ -8639,7 +8688,7 @@ mod tests {
             replay: false,
             listing: None,
             system: None,
-            pushes: false,
+            signed: false,
         };
         let h = f.tests.start(&request, queue_part(&f)).unwrap();
         let Progress::Finished(r) = f.tests.progress(&h).unwrap() else {
@@ -8688,7 +8737,7 @@ mod tests {
                 replay: false,
                 listing: None,
                 system: None,
-                pushes: false,
+                signed: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             let Progress::Finished(r) = f.tests.progress(&h).unwrap() else {
@@ -8796,7 +8845,7 @@ mod tests {
             replay: true,
             listing: None,
             system: None,
-            pushes: false,
+            signed: false,
         }
     }
 
@@ -8959,7 +9008,7 @@ mod tests {
             replay: true,
             listing: None,
             system: None,
-            pushes: false,
+            signed: false,
         };
         f.tests
             .start(&request("sluice/try/main/1"), queue_part(&f))

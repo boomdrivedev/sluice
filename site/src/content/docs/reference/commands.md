@@ -41,7 +41,7 @@ sidebar:
 | `sluice forge check [<branch>]` | Whether sluice's own identity on GitHub is set up so only sluice may move the branch there, and, for a pool on GitHub Actions, whether it is set up as `sluice init actions` sets it up. `--json` for scripts. |
 | `sluice init actions` | Set up a pool on GitHub Actions in this working copy: write its two workflows and append its signer and pool to the policy where it names none ([below](#sluice-init-actions)). `--force` writes a workflow that differs. |
 | `sluice job setup`, `run`, `release`, `sign`, `push` | A pool's job, run by sluice's action in the workflows that `sluice init actions` writes; you don't run them yourself ([below](#sluice-job)). |
-| `sluice pool check <branch>` | Whether the branch's policy gives its queue what runs it: a trusted signer that a host signs as, and a trusted pool for each check kept to pools of hosts. It names each pool ([below](#sluice-pool-check)). |
+| `sluice pool check <branch>` | Whether the branch's policy gives its queue what runs it: a trusted signer that a host signs as, and a trusted pool for each check kept to pools of hosts. It names each pool, and what differs of one on AWS CodeBuild ([below](#sluice-pool-check)). |
 
 ## Forecasting a conflict
 
@@ -1106,6 +1106,14 @@ A checkout another host made is held on that host, and its commands are
 given to run there. One whose branch has no state comes after the
 branches, under `<branch> · no records`.
 
+After them comes each check that failed [after a merge](#the-checks-after-each-merge)
+and hasn't passed since, with the commit it failed at and what failed:
+
+```console
+  #check-e2e failed after the merge at 4f1c9ae: cli:e2e failed
+    sluice status main has its log
+```
+
 After them come the writes sluice's protection refused on the branch in
 the last day, the three refused last, each with how many times, the
 host, the last time and the command. Where more were refused, a last
@@ -1153,6 +1161,7 @@ line or a script. Fields are only ever added to it.
 | `branches[].waits` | while a decision of the branch waits for the cloud to order it: `since`, when it began to wait, and `what`, such as `#12's landing`. It isn't in the other fields yet. Left out otherwise |
 | `branches[].gone` | `true` where the branch is gone from this host: its record stays, and the host holds no revision of it, as after [`sluice branch delete`](#sluice-branch). `sluice status <branch>` answers it all the same. Left out otherwise |
 | `branches[].held_by_checks` | while agents' checks hold the branch's queue back, the number of them its counts line names: the host has no room for a run of the even share, an agent's check holds some, and the branch has a submission queued with fewer combinations under test than its window. Left out otherwise, so a reader says a queue is held back exactly when the counts line does |
+| `branches[].after_merge` | on a branch whose table has an [`after_merge`](/reference/configuration/#after_merge) list, where the list stands and what of it failed, as `sluice status <branch> --json` [gives it](#the-checks-after-each-merge). Left out for a branch with no list |
 | `branches[].held` | while the branch is held ([`sluice branch`](#sluice-branch)): `read`, the revision it is read at, `lacks`, the landing that revision lacks, and `since`; left out otherwise |
 | `branches[].held_checkouts[]` | the branch's checkouts whose release failed, as `sluice status <branch> --json` lists them: `place`, `failed`, `tries`, `at`, `stopped` (tried no more: held) and, on a branch on a remote, the `host` that made it. Every host of the drive lists them. It's `[]` when there are none |
 | `branches[].refused_writes[]` | the writes sluice's protection refused on the branch in the last day, one for each `command` and host, the last refused first, as `sluice status <branch> --json` lists them. Each has `host`, `ref`, `command`, `times`, `first` and `last`, and the last refused write's `from` and `to` (`null` for a deletion). `command` is what wrote and the kind of the rule that refused it, in the host process's words, such as `git, under a [branches] table that names the branch`, and holds no word of the command that ran; `to` is zeros where the write named no commit that the host holds. `times` is how many of its writes were refused. Every host of the drive lists them. It's `[]` when there are none. A tool that watches the host reads them here, or from `sluice status <branch> --json` |
@@ -1316,8 +1325,10 @@ run and on the systems
 [`systems_for`](/reference/configuration/#branchespatternsystems_for)
 names for it. Each result is signed and recorded under the revision.
 
-Nothing but an ask starts these checks: no landing, no tag and no clock.
-No merge waits for them. A combination's run takes room before them, and
+Only an ask starts these checks. You make one with `sluice check`, and a
+landing asks for the checks that the branch's
+[`after_merge`](/reference/configuration/#after_merge) names. No tag and no
+clock asks for any. No merge waits for them. A combination's run takes room before them, and
 a failure blames no submission. Nothing takes an ask back: once asked,
 the checks run to their end, whether or not anyone waits.
 
@@ -1382,6 +1393,21 @@ A task with a trusted pass or fail at the revision reads as `passed` or
 `failed`, even though nobody asked for it. A check with neither a result
 nor an ask that stands reads as `not asked`.
 
+On a branch with an [`after_merge`](/reference/configuration/#after_merge)
+list, a merged commit between two runs of the list reads as `passed over`,
+with the commit that runs in its place:
+
+```console
+$ sluice check 4f1c9ae --check '#check-e2e' --status
+4f1c9ae, landed on main
+  #check-e2e  linux-x64  passed over
+    b7d2e94 runs in its place
+```
+
+A commit also reads so where the check waited and moved on to a newer one. sluice
+knows this of the list's last 200 asks. To run the check there after all, ask
+for it without `--status`.
+
 Only the task runner knows which tasks a tag has, so sluice knows them
 once the tag was asked for at the revision. A tag never asked for there
 reads as `not asked`, with no tasks, even where each of its tasks passed.
@@ -1421,7 +1447,8 @@ Each entry of `checks`:
 |---|---|
 | `check` | The task or tag, as asked. |
 | `tasks` | The tasks it has at the revision, sorted. The signed records name these and never a tag. Empty for a tag that is `not_asked` because nobody asked for it there. |
-| `state` | `passed`, `failed`, `running`, `waiting` or, with `--status` alone, `not_asked`: `failed` where any of its runs failed, else `running` where one runs, else `waiting` where one waits, else `not_asked` where one is, else `passed`. |
+| `state` | `passed`, `failed`, `running`, `waiting` or, with `--status` alone, `not_asked` or `passed_over`: `failed` where any of its runs failed, else `running` where one runs, else `waiting` where one waits, else `not_asked` or `passed_over` where one is, else `passed`. |
+| `ran_at` | With `passed_over` alone: the commit, whole, that runs in this one's place. |
 | `why` | Why it waits or failed, in words: that of the first of its runs. |
 | `cause` | How it failed, as a word, from that same run. |
 | `runs` | One entry for each system the policy asks the check on, or one where it names none. |
@@ -1431,7 +1458,7 @@ Each entry of `runs`:
 | Key | What it holds | When it is there |
 |---|---|---|
 | `system` | The system, by the policy's name. | The policy names one. |
-| `state` | Where this run stands, by the same words. `not_asked`: no result of the check counts at the revision, and no ask for it stands. | Always |
+| `state` | Where this run stands, by the same words. `not_asked`: no result of the check counts at the revision, and no ask for it stands. `passed_over`: the same, at a merged commit that the branch's `after_merge` went past. | Always |
 | `why` | Why it waits or failed, in words. | `waiting`, `failed` |
 | `cause` | `failed`: a task failed, as a signed record says. `time_limit`: the branch's `timeout` ended the run. `no_result`: the run gave no result as often as sluice tries one again. | `failed` |
 | `asked_at` | When it was asked for. | `waiting`, `running` |
@@ -1446,7 +1473,8 @@ Each entry of `runs`:
 | `replayed` | `true`: every result is the runner's replay of a trusted pass, signed as a replay. | It is. |
 
 A run that ended by `time_limit` or `no_result` can leave no signed
-record. sluice keeps how it ended for the last 20 asks that ended.
+record. sluice keeps how it ended for the last 20 asks that ended, and for
+the last result of each check of an `after_merge` list.
 
 A tool that reads the document takes no notice of a key it doesn't know,
 and reads a state it doesn't know as not passed. `passed` is by the
@@ -1585,6 +1613,124 @@ Not asked for, which only `--status` answers:
     }
   ],
   "revision": "4f1c9ae2b7d05c3e8a61f94d20b8e7c3a5d6f018"
+}
+```
+
+Passed over, which only `--status` answers:
+
+```json
+{
+  "branch": "main",
+  "checks": [
+    {
+      "check": "#check-e2e",
+      "ran_at": "b7d2e94c1f8a3650be47d92c08f1a5e63d7b4c20",
+      "runs": [
+        {
+          "state": "passed_over",
+          "system": "linux-x64"
+        }
+      ],
+      "state": "passed_over",
+      "tasks": []
+    }
+  ],
+  "revision": "4f1c9ae2b7d05c3e8a61f94d20b8e7c3a5d6f018"
+}
+```
+
+## The checks after each merge
+
+On a branch whose table has an
+[`after_merge`](/reference/configuration/#after_merge) list,
+`sluice status <branch>` shows where the list stands, after the queue:
+
+```console
+$ sluice status main
+main at 91ac3f0 · 0 in the queue · testing 0 at once (up to 2)
+nothing in the queue
+after each merge, at b7d2e94:
+  #check-integration  linux-x64  host build-1  passed   4m02s
+  #check-e2e          linux-x64  pool forge    running
+  next at 91ac3f0, once these end
+failed after a merge, and not passed since:
+  #check-e2e  at 4f1c9ae  cli:e2e failed
+    | https://github.com/acme/widget/actions/runs/18234567890
+```
+
+The first part gives each check of the list at the newest commit that sluice
+asked for it at, as [`sluice check`](#where-a-check-stands) shows it. A name
+that no task has reads as `not asked`, with why. `next at` names the newest
+merged commit, where the list has yet to be asked for there.
+
+The second part gives each check whose last result after a merge is a failure:
+the commit, what failed, and where its output is kept. A failure stands until
+the check passes at a commit that holds the failed one, whoever asked, or until
+you take the check off the list. Where you ask for the check once more at that
+commit, the failure stands until the new run ends. A run with `--again` changes
+nothing here.
+
+With `--json`, the branch's document gives both under `after_merge`, which is
+`null` for a branch with no list:
+
+| Key | What it holds |
+|---|---|
+| `revision` | The newest commit that the list was asked for at. `null` before the first merge with a list. |
+| `checks` | Each check of the list at `revision`, in the form that [`sluice check --json`](#sluice-check) gives each of its `checks`. |
+| `next` | The newest merged commit, where the list has yet to be asked for there. `null` otherwise. |
+| `failed` | Each failure that stands, in that same form, with the commit it failed at as `revision`. |
+
+```json
+{
+  "after_merge": {
+    "checks": [
+      {
+        "check": "#check-e2e",
+        "runs": [
+          {
+            "asked_at": "2026-12-22T21:30:20Z",
+            "pool": "forge",
+            "started_at": "2026-12-22T21:31:04Z",
+            "state": "running",
+            "system": "linux-x64"
+          }
+        ],
+        "state": "running",
+        "tasks": ["cli:e2e", "site:e2e"]
+      }
+    ],
+    "failed": [
+      {
+        "cause": "failed",
+        "check": "#check-e2e",
+        "revision": "4f1c9ae2b7d05c3e8a61f94d20b8e7c3a5d6f018",
+        "runs": [
+          {
+            "cause": "failed",
+            "ended_at": "2026-12-22T21:15:51Z",
+            "failed": [
+              {
+                "log": "https://github.com/acme/widget/actions/runs/18234567890",
+                "task": "cli:e2e"
+              }
+            ],
+            "log": "https://github.com/acme/widget/actions/runs/18234567890",
+            "pool": "forge",
+            "signer": "forge",
+            "state": "failed",
+            "system": "linux-x64",
+            "took_ms": 700000,
+            "why": "cli:e2e failed"
+          }
+        ],
+        "state": "failed",
+        "tasks": ["cli:e2e", "site:e2e"],
+        "why": "cli:e2e failed"
+      }
+    ],
+    "next": "91ac3f05d8e27b6c4a1f03e9d75b82c6f4e0a913",
+    "revision": "b7d2e94c1f8a3650be47d92c08f1a5e63d7b4c20"
+  }
 }
 ```
 
@@ -2308,7 +2454,8 @@ through it.
 
 ## `sluice pool check`
 
-Reads the policy at the branch's revision, and asks no service. It fails
+Reads the policy at the branch's revision. It asks no service but AWS, and that
+only for a pool there. It fails
 where the branch's `trust` names no signer a host signs as, since no host
 can then lead the branch, and where the policy names no pool. For a
 [pool of hosts](/reference/configuration/#hosts-a-pool-of-your-own-hosts)
@@ -2318,6 +2465,22 @@ only in pools of hosts the branch does not trust, since no result of the
 test would count. It names the test, the pool and its signer. A pool on
 GitHub Actions is [`sluice forge check`](#sluice-forge-check)'s. It says
 each thing it read and exits `1` when any fails, naming which.
+
+For a pool on [AWS CodeBuild](/guides/pools/#aws-codebuild) it reads the pool's
+projects, as this host's [`[aws]`](/reference/configuration/#aws) reaches them,
+and starts nothing. It fails where a run machine that `runners` names isn't
+there, where the sign machine has another key than the signer's `kms`, and where
+`[cache]` names another push than the pool's own. It also fails where the key
+isn't enabled, and where the signer's `public` isn't the key's public half. On a
+host with no `[aws]` it says so,
+and fails for the pool:
+
+```console
+$ sluice pool check main
+ok      main's queue is run by a host signing as box
+failed  [pools.aws]: CodeBuild has no project acme-pool-run-linux-arm64, which runners names
+failed  [pools.aws]: [cache] pushes by "weir push {folder}", and acme-pool-sign by "timber push {folder}"
+```
 
 For a pool of hosts the branch trusts, one it doesn't, and a test kept to
 the second:
@@ -2337,7 +2500,9 @@ these; you don't run them yourself. `<event>` is the file at
 `GITHUB_EVENT_PATH`, the event that started the workflow run. It holds the
 whole run: its claim, its branch and the revision it is judged at, the
 combination, the checks and the system. No job reads or writes a record of
-the branch.
+the branch. The two builds of a pool on
+[AWS CodeBuild](/guides/pools/#aws-codebuild) run `sluice job run --codebuild`
+and `sluice job sign --codebuild`.
 
 - `sluice job setup --event <event>`, before the checks, prints each
   [setup](/reference/configuration/#setup-the-tools-on-a-pools-machine)
@@ -2442,6 +2607,17 @@ the fetch fails the command, with exit `3`.
   `RUNNER_ENVIRONMENT` is `github-hosted`, and on no other. A self-hosted
   runner can run job after job, so its run keeps the executor the policy
   names.
+- `sluice job run --codebuild`, in a build of a pool on AWS CodeBuild, runs the
+  checks of the run that the build was started with, and takes no other option.
+  It reads the run and its source at the addresses in its variables, and refuses
+  a run with another SHA-256 than the start names. Then it removes each variable
+  of AWS, of the pool and of the start from its environment, makes a repository
+  of the two commits, and installs the setups that the tree under test names for
+  the pool. It runs the checks on its own machine, as `--own-machine` says. Once
+  each process of the checks ended, it writes `sluice-run.zip` to the pool's
+  bucket, under the build's own ARN. It exits `0` for a check that failed and
+  for a setup that it couldn't install, since the build that signs signs that
+  too. It fails where the run was lost, and where that file is there already.
 - `sluice job release --checkout <file>`, after the job's own steps,
   whatever they came to, releases the checkout `<file>` names, by the
   release the policy names, its ports and scratch freed, and removes
@@ -2460,6 +2636,16 @@ the fetch fails the command, with exit `3`.
   `GITHUB_SHA`, has to bear out the key of each file too. A run
   that could not start is signed too, with why. A hand-over it can't read, or
   a revision that isn't on the branch, fails the job, and nothing is signed.
+- `sluice job sign --codebuild`, in the build of that pool that signs, takes no
+  other option and runs no file of the repository. It checks with AWS that the
+  build that ran the checks ran as its project says, and at GitHub that the
+  commit under test is the run's. The policy at the default branch's newest
+  commit must name the pool, its key, the runner and the push. It keeps the
+  results that the tree bears out, signs them with the pool's key, and verifies
+  the signature with the policy's `public`. Then it pushes the files that they
+  name with the pool's own push command, with no shell, and leaves
+  `signed-result.json` in the bucket last. Each refusal names the step and what
+  differed, and leaves nothing.
 - `sluice job bundle --event <event> --bundle <file> --files <folder>`, in the
   sign job, reads the bundle that sluice's action made. Then it pushes the
   run's files and its signed result, where `[cache]` names a push at the commit that the

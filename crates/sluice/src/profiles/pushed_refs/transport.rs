@@ -14,12 +14,13 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use gix::bstr::ByteSlice as _;
 
 use super::{command, FETCH_HELD_VAR};
 use crate::identity::{Credentials, ASKED_VAR, PASSWORD_VAR, USERNAME_VAR};
 use crate::profiles::lead_ref;
+use crate::profiles::repository_address::{Does, Settings, SshHost, Way};
 
 /// One call to a remote, as git makes it after its own flags.
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +55,14 @@ pub enum Call<'a> {
 }
 
 impl Call<'_> {
+    /// What the call does at the remote: a listing goes where a fetch does.
+    pub fn does(&self) -> Does {
+        match self {
+            Call::Push { .. } | Call::Together { .. } => Does::Push,
+            Call::Fetch { .. } | Call::List { .. } | Call::Head => Does::Fetch,
+        }
+    }
+
     /// The call's command line, after `git`, reaching `remote`.
     pub fn line(&self, remote: &str) -> Vec<String> {
         let mut line: Vec<String> = Vec::new();
@@ -97,8 +106,11 @@ pub struct Reach<'a> {
     /// The repository's git directory, and its common one.
     pub git_dir: &'a Path,
     pub common_dir: &'a Path,
-    /// The remote's name, or the address sluice's identity reaches it by.
+    /// The remote's name, or the address sluice's identity reaches it by, as
+    /// the call's words name it.
     pub remote: &'a str,
+    /// Where the call goes, worked out before it from git's settings.
+    pub way: &'a Way,
     /// sluice's identity, where the try reaches the remote as one: the
     /// helper git asks for its credentials, the address, and the
     /// credentials the helper gives. `None` for the host's own.
@@ -144,6 +156,39 @@ pub trait Transport: Send + Sync {
     /// remote, read with nothing sent to it: `url` itself where nothing
     /// rewrites it or the reading fails.
     fn reached(&self, git_dir: &Path, url: &str) -> Reached;
+
+    /// git's settings for the repository at `git_dir` as they are now, those
+    /// of the user, of the computer, of git's own installation and of its
+    /// environment among them.
+    fn settings(&self, git_dir: &Path) -> Result<Settings>;
+
+    /// What `ssh -G` prints for `host`, by the ssh that git runs under
+    /// `settings`: the settings it would connect by. It connects to nothing.
+    fn ssh(&self, settings: &Settings, host: &SshHost) -> Result<String>;
+}
+
+/// The most that git takes to print its settings, and ssh a host's.
+const SETTINGS_WITHIN: Duration = Duration::from_secs(10);
+
+/// A name for one call that no setting can hold, so no rule of git's settings
+/// is for it but the ones that the call gives.
+fn name_for_one_call() -> String {
+    use std::hash::{BuildHasher as _, RandomState};
+    let drawn = || RandomState::new().hash_one(std::time::Instant::now());
+    format!("sluice-{:016x}{:016x}", drawn(), drawn())
+}
+
+/// `settings` given to the git that `cmd` starts through its environment,
+/// after those that the environment already gives it.
+fn give(cmd: &mut std::process::Command, settings: &[(String, String)]) {
+    const COUNT: &str = "GIT_CONFIG_COUNT";
+    let held = std::env::var(COUNT).ok().and_then(|n| n.parse().ok());
+    let held: usize = held.unwrap_or(0);
+    for (nth, (key, value)) in settings.iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{}", held + nth), key)
+            .env(format!("GIT_CONFIG_VALUE_{}", held + nth), value);
+    }
+    cmd.env(COUNT, (held + settings.len()).to_string());
 }
 
 /// The real way to a remote: git, carrying the host's credential helpers
@@ -169,8 +214,13 @@ impl Transport for Git {
     /// whether git asked the speaker's helper for the credentials: one that
     /// did not sent the remote whatever git found itself, the helper
     /// marking a file the call made for it ([`ASKED_VAR`]).
+    ///
+    /// git goes to the reach's way and nowhere else: it is given a remote of
+    /// a name made for this call, whose address is that way's, so it reads
+    /// none of its other settings for where to go.
     fn call(&self, reach: &Reach<'_>, call: &Call<'_>) -> Result<Tried> {
-        let line = call.line(reach.remote);
+        let name = name_for_one_call();
+        let line = call.line(&name);
         let args: Vec<&str> = line.iter().map(String::as_str).collect();
         let (helper, headers);
         let mut asked = None;
@@ -190,6 +240,11 @@ impl Transport for Git {
             }
             None => command(&self.0, reach.git_dir, &args),
         };
+        give(&mut cmd, &reach.way.pinned(&name));
+        if std::env::var_os("GIT_REFLOG_ACTION").is_none() {
+            let verb = line.first().map_or("fetch", String::as_str);
+            cmd.env("GIT_REFLOG_ACTION", format!("{verb} {}", reach.remote));
+        }
         if let Some(lock) = reach.held {
             cmd.env(FETCH_HELD_VAR, lock);
         }
@@ -198,10 +253,10 @@ impl Transport for Git {
         let ended = self
             .0
             .ended(weir_resident::children::Call::new("git", cmd, reach.limit))
-            .with_context(|| format!("running git {}", args.join(" ")))?;
+            .with_context(|| format!("running git {}", call.line(reach.remote).join(" ")))?;
         let status = ended
             .status
-            .with_context(|| format!("git {} ran no process", args.join(" ")))?;
+            .with_context(|| format!("git {} ran no process", call.line(reach.remote).join(" ")))?;
         Ok(Tried {
             out: Output {
                 status,
@@ -240,6 +295,51 @@ impl Transport for Git {
             url: reached,
             header,
         }
+    }
+
+    /// `git config --list`, one process for the whole of it, so what git
+    /// reads and gix does not, such as the file of git's own installation, is
+    /// among them.
+    fn settings(&self, git_dir: &Path) -> Result<Settings> {
+        let args = ["config", "--list", "--null", "--show-origin"];
+        let out = self
+            .0
+            .output_within("git", command(&self.0, git_dir, &args), SETTINGS_WITHIN)
+            .context("reading git's settings")?;
+        if !out.status.success() {
+            bail!(
+                "reading git's settings failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(Settings::read(&out.stdout))
+    }
+
+    /// The command that git itself runs for a connection, read as git reads
+    /// it: `GIT_SSH_COMMAND` or `core.sshCommand`, through the shell, then
+    /// `GIT_SSH`, then `ssh`.
+    fn ssh(&self, settings: &Settings, host: &SshHost) -> Result<String> {
+        let own = std::env::var("GIT_SSH_COMMAND").ok();
+        let own = own.or_else(|| settings.value("core", "sshcommand").map(String::from));
+        let mut cmd = match own {
+            Some(line) => {
+                let mut cmd = std::process::Command::new("sh");
+                cmd.arg("-c").arg(format!("{line} \"$@\"")).arg(line);
+                cmd
+            }
+            None => {
+                let ssh = std::env::var_os("GIT_SSH").unwrap_or_else(|| "ssh".into());
+                std::process::Command::new(ssh)
+            }
+        };
+        cmd.args(host.arguments())
+            .stdin(std::process::Stdio::null());
+        let out = self.0.output_within("ssh", cmd, SETTINGS_WITHIN)?;
+        if !out.status.success() {
+            let said = String::from_utf8_lossy(&out.stderr);
+            bail!("`ssh -G` failed, {}: {}", out.status, said.trim());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 }
 

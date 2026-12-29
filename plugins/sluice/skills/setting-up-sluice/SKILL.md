@@ -365,9 +365,9 @@ ruleset with the button left on.
 | running copies of landed revisions (`[preview]`) | a command per repository | [previews](references/profiles/previews.md) |
 | more than one host, or more than one system (`[signers]`, `[systems]`) | peers on one drive that syncs, standing hosts signing with SSH keys | [peers](references/profiles/peers.md) |
 | where each check may run (`[runs_on]`) | the branch's hosts, a pool, some of the hosts as a pool, or several of them; anywhere where it names none | [where a check may run](#where-a-check-may-run) |
-| runs no standing host takes, a burst or a system none runs (`[pools]`) | a pool on GitHub Actions, set up by `sluice init actions` | [running checks on a pool](https://agentplot.github.io/sluice/guides/pools/) |
+| runs no standing host takes, a burst or a system none runs (`[pools]`) | a pool on GitHub Actions, set up by `sluice init actions`; or a pool on AWS CodeBuild, for checks that must run in the team's own AWS account, proved by `sluice pool check` | [running checks on a pool](https://agentplot.github.io/sluice/guides/pools/), [AWS CodeBuild](https://agentplot.github.io/sluice/guides/pools/#aws-codebuild) |
 
-The rules per branch (`require`, `parallel`, `batch`, `hold`, `flaky`,
+The rules per branch (`require`, `after_merge`, `parallel`, `batch`, `hold`, `flaky`,
 `timeout`, `release_retries`, `follow_base`, `trust`) and `[landing]
 subject` are in the
 [configuration reference](https://agentplot.github.io/sluice/reference/configuration/#branchespattern-rules-per-target-branch).
@@ -513,6 +513,33 @@ though no gate names them:
 The pool needs a runner for each of those systems; without one, the check
 waits and `sluice check` says so. The branch's `timeout` bounds the run,
 and `trust` must hold the pool's signer.
+
+Where such a check belongs to every merge, as a workflow that runs on each push
+to `main` does, offer `after_merge` beside `require`:
+
+```toml
+[branches.main]
+require = ["#check-fast"]      # before the merge
+after_merge = ["#check-e2e"]   # at the merged commit
+```
+
+sluice then asks for the check at each merged commit itself. No merge waits for
+it, and a failure undoes no merge and blames nobody: `sluice status main` shows
+it until the check passes at a newer commit. When merges come faster than the
+check runs, it runs next at the newest. Leave the key out where the user wants
+the check only when they ask.
+
+A sluice older than the release that reads `after_merge` refuses the whole
+policy. Before you write the key in a repository that uses sluice already, take
+the user through this order:
+
+1. Install the new sluice on every computer that submits to the branch, merges
+   into it or runs its checks, and in the pool's jobs where they install a
+   version of their own.
+2. Start `sluice host` again on each, and check `sluice --version` there.
+3. Land the change that adds `after_merge`.
+
+To go back to an older sluice, land the removal of the key first.
 
 After a failure sluice tests fewer at once, halving the number for each
 blamed submission and adding one back per pass; `sluice status <branch>`
@@ -709,6 +736,34 @@ built to a shared cache, run in the checkout the checks ran in,
 `sluice init actions --force` keeps them. [Your own
 steps after the checks](https://agentplot.github.io/sluice/guides/pools/#your-own-steps-after-the-checks)
 says how.
+
+Where the checks must run in the team's own AWS account, offer a pool on
+AWS CodeBuild. It serves repositories on github.com alone, and each run
+costs two builds there. The user makes the pool's own GitHub App and sets
+the pool up in AWS from Boomdrive's template: you start nothing there.
+Then write this policy, with the ARN and the public half that the
+template's outputs give:
+
+```toml
+[signers.aws]
+kms = "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+public = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE..."
+
+[pools.aws]
+codebuild = { region = "us-west-2", pool = "acme-pool" }
+signer = "aws"
+runners = { linux-x64 = "linux-x64" }
+setup = ["proto"]                # where the repository's root holds .prototools
+```
+
+Add `aws` to each branch's `trust`, and land it on the default branch too,
+since the build that signs reads the policy there. Every host that reads
+the policy first needs a sluice that knows `codebuild` and `kms`, since an
+older one refuses the whole policy. On each host that leads a branch, name
+the profile that may take the pool's starter role as `[aws] profile`, and
+never an administrator's. The proof is `sluice pool check <branch>`, which
+reads the pool's projects in AWS, starts nothing, and names each thing that
+differs from the policy.
 
 To push what passed checks built with GitHub's registry, name the command
 in `[cache] push` instead: the job that signs runs it, and no code of the

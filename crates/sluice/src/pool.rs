@@ -4,13 +4,20 @@
 //! 1 naming what fails: a branch whose trust names no signer that a host
 //! signs as, and each required check that may run only in pools of hosts
 //! the branch does not trust. A pool on GitHub is `sluice forge check`'s.
+//! Of a pool on CodeBuild it reads the projects and the key in AWS, starts nothing, and
+//! names each thing that is not as the policy says.
 
 use std::io::Write;
 
 use anyhow::{anyhow, Result};
-use sluice_core::policy::{CheckPlace, Policy, Pool, Rules, HOSTS};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use sluice_core::policy::{CheckPlace, KmsKey, Policy, Pool, Rules, CODEBUILD, HOSTS};
 use sluice_core::Sluice;
 
+use crate::profiles::codebuild::aws::Reach;
+use crate::profiles::codebuild::names::Names;
+use crate::profiles::codebuild::start::{POOL_KEY, POOL_PUSH};
 use crate::FAILED;
 
 /// One thing read of the policy, and how it stands.
@@ -23,8 +30,14 @@ enum Line {
 
 /// `sluice pool check <branch>`: each pool of the policy at `branch`'s
 /// revision, and who may run its queue; 0 where each holds, 1 naming each
-/// that does not.
-pub fn check(s: &Sluice<'_>, branch: &str, out: &mut dyn Write) -> Result<i32> {
+/// that does not. AWS is reached through `aws`; a host whose settings name
+/// none cannot read a pool there.
+pub fn check(
+    s: &Sluice<'_>,
+    aws: Option<&dyn Reach>,
+    branch: &str,
+    out: &mut dyn Write,
+) -> Result<i32> {
     let tip = s
         .seams()
         .branch
@@ -74,6 +87,7 @@ pub fn check(s: &Sluice<'_>, branch: &str, out: &mut dyn Write) -> Result<i32> {
     for pool in &policy.pools {
         match pool.kind.0.as_str() {
             HOSTS => lines.push(of_hosts(branch, &rules, pool)),
+            CODEBUILD => lines.extend(in_aws(&policy, pool, aws)),
             kind => lines.push(Line::Note(format!(
                 "[pools.{}] is a {kind} pool: `sluice forge check {branch}` reads it",
                 pool.name
@@ -108,6 +122,95 @@ fn of_hosts(branch: &str, rules: &Rules, pool: &Pool) -> Line {
             "{is}; {branch}'s trust does not list {signer}, so they claim no run of it"
         )),
     }
+}
+
+/// The lines of one pool on CodeBuild: each thing of its projects in AWS that
+/// is not as `policy` says, or that it stands as the policy says.
+fn in_aws(policy: &Policy, pool: &Pool, aws: Option<&dyn Reach>) -> Vec<Line> {
+    let at = format!("[pools.{}]", pool.name);
+    let Some(aws) = aws else {
+        return vec![Line::Failed(format!(
+            "this host names no [aws], so it cannot read {at}"
+        ))];
+    };
+    match differs(policy, pool, aws) {
+        Err(e) => vec![Line::Failed(format!("{at} could not be read: {e:#}"))],
+        Ok((names, differs)) if differs.is_empty() => {
+            let (pool, region) = (names.pool, names.region);
+            vec![Line::Ok(format!(
+                "{at} is the pool {pool} in {region}, as the policy says"
+            ))]
+        }
+        Ok((_, differs)) => {
+            let line = |what| Line::Failed(format!("{at}: {what}"));
+            differs.into_iter().map(line).collect()
+        }
+    }
+}
+
+/// The names of `pool` in AWS, and what is not there as `policy` says. The
+/// key itself is read only where it is the pool's, since the role that a host
+/// takes may read no other.
+fn differs(policy: &Policy, pool: &Pool, aws: &dyn Reach) -> Result<(Names, Vec<String>)> {
+    let names = Names::of(&pool.kind)?;
+    let signer = policy.signers.get(&pool.signer);
+    let signer = signer.ok_or_else(|| anyhow!("the policy has no signer {}", pool.signer))?;
+    let KmsKey {
+        text: key, public, ..
+    } = KmsKey::of(&signer.identity)?;
+    let sign = names.sign_machine();
+    let mut machines: Vec<String> = pool
+        .runners
+        .values()
+        .map(|r| names.run_machine(r))
+        .collect();
+    machines.sort();
+    machines.dedup();
+    let mut asked = machines.clone();
+    asked.push(sign.clone());
+    let session = aws.session(&names.region, &names.starter())?;
+    let projects = session.aws.batch_get_projects(&asked)?;
+    let project = |name: &str| projects.iter().find(|p| p.name == name);
+
+    let missing = machines.iter().filter(|name| project(name).is_none());
+    let mut differs: Vec<String> = missing
+        .map(|name| format!("CodeBuild has no project {name}, which runners names"))
+        .collect();
+    let Some(signs) = project(&sign) else {
+        differs.push(format!("CodeBuild has no project {sign}, which signs"));
+        return Ok((names, differs));
+    };
+    let given = |name: &str| {
+        let given = signs.settings.variables.get(name);
+        given.map_or("", |v| v.value.as_str())
+    };
+    if given(POOL_KEY) != key {
+        differs.push(format!(
+            "[signers.{}] names the key {key}, and {sign} signs with {:?}",
+            pool.signer,
+            given(POOL_KEY)
+        ));
+    } else {
+        let state = session.aws.key_state(&key)?;
+        if state != "Enabled" {
+            differs.push(format!("the key {key} is {state}, so it signs nothing"));
+        } else if session.aws.public_half(&key)? != STANDARD.decode(public.trim())? {
+            differs.push(format!(
+                "[signers.{}] public is not the public half of the key {key}",
+                pool.signer
+            ));
+        }
+    }
+    if let Some(cache) = &policy.cache {
+        if given(POOL_PUSH) != cache.push {
+            differs.push(format!(
+                "[cache] pushes by {:?}, and {sign} by {:?}",
+                cache.push,
+                given(POOL_PUSH)
+            ));
+        }
+    }
+    Ok((names, differs))
 }
 
 /// Each check `branch` requires that may run only in pools of hosts whose

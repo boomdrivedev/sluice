@@ -163,7 +163,14 @@ fn the_site_gives_each_key_of_a_checks_answer() {
         .collect();
     let mut keys = std::collections::BTreeSet::new();
     let dir = root().join("crates/sluice/tests/docs/check");
-    for state in ["passed", "failed", "running", "waiting", "not_asked"] {
+    for state in [
+        "passed",
+        "failed",
+        "running",
+        "waiting",
+        "not_asked",
+        "passed_over",
+    ] {
         let text = std::fs::read_to_string(dir.join(format!("{state}.json"))).unwrap();
         let example: serde_json::Value = serde_json::from_str(&text).unwrap();
         keys_in(&example, &mut keys);
@@ -222,7 +229,64 @@ fn both_skills_give_sluice_check() {
     let setting = skill("setting-up-sluice");
     let (_, own) = setting.split_once("### Where a check may run").expect("it");
     let own = own.split_once("\n## ").map_or(own, |(own, _)| own);
-    for told in ["sluice check", "[runs_on]", "systems_for]", "`require`"] {
+    for told in [
+        "sluice check",
+        "[runs_on]",
+        "systems_for]",
+        "`require`",
+        "after_merge",
+    ] {
         assert!(own.contains(told), "setting-up-sluice tells of {told}");
     }
+    // The new sluice comes everywhere before the key, and the key goes first.
+    let words = own.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut from = 0;
+    for step in [
+        "Install the new sluice on every computer",
+        "Start `sluice host` again",
+        "Land the change that adds `after_merge`",
+        "land the removal of the key first",
+    ] {
+        let at = words[from..].find(step);
+        from += at.unwrap_or_else(|| panic!("in its order: {step}"));
+    }
+}
+
+/// satisfies: after-merge-checks, "The status shows where the list stands":
+/// the site gives every key of `after_merge` in its tables, and its example as
+/// it is.
+#[test]
+fn the_site_gives_each_key_of_the_checks_after_a_merge() {
+    let page = root().join("site/src/content/docs/reference/commands.md");
+    let page = std::fs::read_to_string(page).unwrap();
+    let own = section(&page, "The checks after each merge");
+    let shown: Vec<serde_json::Value> = own
+        .split("```json\n")
+        .skip(1)
+        .map(|b| serde_json::from_str(b.split("```").next().unwrap()).expect("JSON"))
+        .collect();
+    let example = root().join("crates/sluice/tests/docs/status/after_merge.json");
+    let example = std::fs::read_to_string(example).unwrap();
+    let example: serde_json::Value = serde_json::from_str(&example).unwrap();
+    assert_eq!(shown, [serde_json::json!({ "after_merge": example })]);
+
+    let rows: Vec<&str> = own.lines().filter(|l| l.starts_with("| `")).collect();
+    let keys = example.as_object().unwrap().keys();
+    for key in keys {
+        let row = format!("| `{key}` |");
+        assert!(rows.iter().any(|r| r.starts_with(&row)), "no row for {key}");
+    }
+    // Its checks have the keys that `sluice check` gives, and a failure one more.
+    let asked = section(&page, "`sluice check`");
+    let mut of_checks = std::collections::BTreeSet::new();
+    keys_in(&example["checks"], &mut of_checks);
+    keys_in(&example["failed"], &mut of_checks);
+    of_checks.remove("revision");
+    let missing: Vec<&String> = of_checks
+        .iter()
+        .filter(|k| !asked.contains(&format!("`{k}`")))
+        .collect();
+    assert!(missing.is_empty(), "keys no table gives: {missing:?}");
+    let failed = rows.iter().find(|r| r.starts_with("| `failed` |"));
+    assert!(failed.unwrap().contains("`revision`"));
 }

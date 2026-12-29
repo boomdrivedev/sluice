@@ -49,7 +49,12 @@ fn on<'a>(h: &'a Harness, name: &str) -> Sluice<'a> {
 /// `lead` leads each bolt and landed work of its own on it that writes the
 /// bolt's path. The bolts accept the signers `accepts`.
 fn following(accepts: &str, lead: &str, bolts: &[(&str, &str)]) -> Harness {
-    let h = Harness::new(&policy(accepts));
+    following_under(&policy(accepts), lead, bolts)
+}
+
+/// [`following`], under `policy`.
+fn following_under(policy: &str, lead: &str, bolts: &[(&str, &str)]) -> Harness {
+    let h = Harness::new(policy);
     let main = h.w().tip(BRANCH);
     h.w().set_branch("main", &main);
     h.w().set_head("main");
@@ -154,6 +159,33 @@ fn a_take_is_made_by_the_following_branchs_lead() {
         assert!(h.w().is_ancestor(&landed, &h.w().tip(BRANCH)));
         the_take(&h, BRANCH);
     }
+}
+
+/// satisfies: after-merge-checks, "The lead asks for the list at the merged
+/// commit": a take of the branch's base is a merge, and `main`, which has no
+/// list, asks for none.
+#[test]
+fn a_take_lands_and_the_list_is_asked_for_at_each_merged_commit() {
+    let trust = format!("trust = [{BOTH}]\n");
+    let listed = policy(BOTH).replace(&trust, &format!("{trust}after_merge = [\"#e2e\"]\n"));
+    let h = following_under(&listed, "studio", &[(BRANCH, "b/lib")]);
+    h.w().tagged_task("a:e2e", "a/", "e2e");
+    lands_work(&h, "box", "main", "a/lib");
+    let main = on(&h, "box").status("main").unwrap();
+    assert_eq!(main.after_merge, None);
+    on(&h, "studio").round(BRANCH).unwrap();
+    let take = the_take(&h, BRANCH);
+    comes_to(&h, "studio", BRANCH, take.id, State::Landed);
+    on(&h, "studio").round(BRANCH).unwrap();
+    let taken = the_take(&h, BRANCH).landed_as;
+    let doc = h.doc();
+    assert_eq!(doc.merged, taken);
+    let asked: Vec<Option<Rev>> = doc
+        .after_merge_asks
+        .into_iter()
+        .map(|ask| Some(ask.revision))
+        .collect();
+    assert_eq!(asked, [taken]);
 }
 
 /// satisfies:

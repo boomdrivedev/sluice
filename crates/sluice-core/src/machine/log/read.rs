@@ -10,7 +10,7 @@ use sluice_seams::{
     TaskTests,
 };
 
-use super::super::checks::{read_runs, PUSH_FAILED};
+use super::super::checks::{read_runs, NOT_STARTED, PUSH_FAILED};
 use super::super::record::{Files, Reading, Writer};
 use super::super::{
     form, things, wire, Change, Detail, Discard, Judged, Landed, NewSubmission, RunRead, RunRef,
@@ -28,9 +28,6 @@ use crate::told::Words;
 
 /// The step that a run which did not start is said to have failed at.
 const START: &str = "start";
-
-/// What is said before the words of a start that failed.
-const NOT_STARTED: &str = "could not start: ";
 
 /// Where an event stands in the log, as the copy of the store that reads it
 /// has it.
@@ -904,8 +901,19 @@ impl Reads<'_> {
             true => &named[..],
             false => &e.matching_checks[..],
         };
-        let held = asked.is_some_and(|a| a.holds_or_passed(tasks));
-        if held {
+        // The branch's own list asks for it, at its newest merge alone: a
+        // request of a lead that was replaced can come late.
+        let listed = e.source_branch.as_ref() == Some(&e.branch);
+        if listed && line.doc.merged.as_ref() != Some(&revision) {
+            return None;
+        }
+        let held = asked.is_some_and(|a| match listed {
+            true => a.holds_or_judged(tasks),
+            false => a.holds_or_passed(tasks),
+        });
+        // What goes on for the list alone goes on for somebody else too.
+        let joins = !listed && asked.is_some_and(|a| a.goes_with_the_list(check, tasks));
+        if held && !listed && !joins {
             return None;
         }
         let change = Change::ChecksAsked {
@@ -917,7 +925,9 @@ impl Reads<'_> {
                 tasks: e.matching_checks.clone(),
                 at: self.by.at.into(),
                 by: e.requested_by.clone(),
-                wanted: true,
+                wanted: !held,
+                listed,
+                others: !listed,
             }],
         };
         self.make(line, &change);
@@ -1218,9 +1228,6 @@ impl Reads<'_> {
         let said = match &e.failed_step {
             // What a host lacks is said as it says it.
             Some(step) if step == StartFailed::EXECUTOR => why.clone(),
-            Some(step) if step == StartFailed::DISPATCH => {
-                format!("the forge refused its dispatch: {why}")
-            }
             Some(_) if !why.starts_with(NOT_STARTED) => format!("{NOT_STARTED}{why}"),
             None if matches!(e.reason, v8::RunLostReason::PushFailed) => {
                 format!("{PUSH_FAILED}{why}")

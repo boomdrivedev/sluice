@@ -9,6 +9,7 @@
 pub mod branch_git;
 pub mod branches;
 pub mod checks;
+pub mod codebuild;
 pub mod fetches;
 pub mod git_read;
 pub mod github;
@@ -19,13 +20,15 @@ pub mod no_records;
 pub mod places;
 pub mod pushed_refs;
 pub mod refusals;
+pub mod repository_address;
 pub mod worktrunk;
 
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
+use sluice_core::policy::CODEBUILD;
 use sluice_seams::{Branch, Rev};
 
 use crate::identity::Identity;
@@ -349,6 +352,7 @@ impl Bound {
         let jobs = instance.jobs();
         let caches = instance.caches.clone();
         let machine = instance.machine;
+        let aws = instance.aws.clone();
         let kept = crate::credentials::Kept::here(&instance, &common);
         Ok(Bound {
             // A session's place's release command is the check seam's to
@@ -398,13 +402,32 @@ impl Bound {
                     .with_signer(Arc::new(move |branch, lines| {
                         sluice_store::Git::sign(&*signing, branch, lines)
                     }));
+                let reads = git.clone();
+                let address: checks::AddressOf = Arc::new(move |remote| reads.address_on(remote));
                 // With sluice's app, GitHub Actions is a pool this host can
                 // start runs on; the binding hands it over.
-                match &app_for_pool {
-                    Some(app) => checks.with_pool(
-                        "github",
-                        Box::new(github::actions::Actions::new(app.clone(), dir)),
-                    ),
+                let checks = match &app_for_pool {
+                    Some(app) => {
+                        let pool = github::actions::Actions::new(app.clone(), dir, address.clone());
+                        checks.with_pool("github", Box::new(pool))
+                    }
+                    None => checks,
+                };
+                // As with AWS, where the host's settings say how it reaches it.
+                match &aws {
+                    Some(aws) => {
+                        let home = crate::instance::home();
+                        let home = home.context("this host names [aws], and HOME is not set")?;
+                        let host = codebuild::sdk::Host::new(aws, &home, retry.clone());
+                        let builds = codebuild::Builds::new(
+                            Box::new(host),
+                            Box::new(crate::source_pack::Git(programs.clone())),
+                            common.clone(),
+                            address,
+                            Box::new(chrono::Utc::now),
+                        );
+                        checks.with_pool(CODEBUILD, Box::new(builds))
+                    }
                     None => checks,
                 }
             },
@@ -783,6 +806,16 @@ impl crate::exec::Host for Bound {
 
     fn programs(&self) -> Result<crate::programs::Programs> {
         Ok(self.tests.runs().programs().clone())
+    }
+
+    fn aws(&self) -> Result<Option<Box<dyn codebuild::aws::Reach>>> {
+        let Some(aws) = &self.tests.instance().aws else {
+            return Ok(None);
+        };
+        let home = crate::instance::home();
+        let home = home.context("this host names [aws], and HOME is not set")?;
+        let retry = Arc::new(crate::retry::Policy::command());
+        Ok(Some(Box::new(codebuild::sdk::Host::new(aws, &home, retry))))
     }
 
     fn reserved(&self) -> usize {

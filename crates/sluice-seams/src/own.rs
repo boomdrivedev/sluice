@@ -7,6 +7,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sluice_events::Event;
 
+use crate::Rev;
+
 /// How often something went wrong in a row. No event says it, and what comes
 /// after waits longer each time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +63,31 @@ pub enum Pushing {
     Free,
 }
 
+/// What the lead read of a branch's list of checks after a merge. A reading
+/// of the same commit and list gives the same again, so it is kept in memory
+/// alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListRead {
+    /// The merged commit whose tasks were read.
+    pub merged: Rev,
+    /// The names of the list, in its order.
+    pub list: Vec<String>,
+    /// When it was read.
+    pub at: String,
+    /// Each name with nothing to run there, with the tasks that the runner
+    /// keeps out of its CI mode, empty where no task has the name; `None`
+    /// where the runner could not list the tasks.
+    pub nothing: Option<BTreeMap<String, Vec<String>>>,
+}
+
+impl ListRead {
+    /// Whether no name of the list has a task to run there.
+    pub fn has_no_check(&self) -> bool {
+        let nothing = self.nothing.as_ref();
+        nothing.is_some_and(|names| self.list.iter().all(|name| names.contains_key(name)))
+    }
+}
+
 /// Another host leads the branch, and the policy does not accept it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unfit {
@@ -109,6 +136,12 @@ pub struct Own {
     /// The combinations that git failed to merge with the work landed beside
     /// them, each with since when.
     pub uncarried: BTreeMap<String, String>,
+    /// What the lead last read of the branch's list of checks after a merge,
+    /// for its newest merged commit.
+    pub list_read: Option<ListRead>,
+    /// The merged commit where the branch's list has yet to be asked for by
+    /// another host that leads the branch, as this one last looked in a round.
+    pub list_left_to_lead: Option<Rev>,
     /// The policy does not let the lead lead, though it is connected.
     pub unfit: Option<Unfit>,
     /// The branch's own events that wait for their place in the store's order.

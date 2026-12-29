@@ -242,7 +242,8 @@ value, eight bytes or longer, of any variable in its environment whose
 name holds `TOKEN`, `SECRET`, `KEY`, `PASS`, `AUTH`, `CREDENTIAL` or
 `HEADERS`, and anything shaped like a GitHub, AWS, Slack or Anthropic
 token, a JWT, a bearer token or a private key block. The output kept on
-disk SHALL be unchanged.
+disk is the record: what the check printed, with the name of the variable
+in the place of each secret that Sluice knows.
 
 #### Scenario: A secret variable's value is never sent
 
@@ -260,6 +261,21 @@ disk SHALL be unchanged.
   Anthropic key, a JWT, a bearer token or a private key block
 - **THEN** each becomes `[redacted]` and `ok: 3 passed` is left as it is
   (`what_reads_as_a_secret_is_redacted` in
+  `crates/sluice/src/telemetry.rs`)
+
+### Requirement: A log body is cleaned as the output handed over is
+
+A record's body SHALL be cleaned of each secret that the output handed
+over with a failure is cleaned of, those of the host's `[[caches]]` among
+them, in the same forms. Where the host's settings do not read, a
+failure's record SHALL be sent as at `summary`.
+
+#### Scenario: A secret the host gives every run is never sent
+
+- **WHEN** the host's `[[caches]]` give every run `CACHE_PASSWORD`, a
+  failed check prints its value and logs are at `tail`
+- **THEN** the record's body holds `[redacted]` in its place
+  (`a_secret_the_host_gives_a_run_is_redacted` in
   `crates/sluice/src/telemetry.rs`)
 
 ### Requirement: Telemetry decides nothing

@@ -959,7 +959,8 @@ impl Telemetry {
                 .with_log_processor(Scrub::new(
                     settings.logs,
                     settings.limit,
-                    settings.env.iter().cloned(),
+                    settings.env.clone(),
+                    crate::scrub::given,
                 ))
                 .with_batch_exporter(e)
                 .with_resource(resource)
@@ -1113,25 +1114,53 @@ pub fn capturing<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
 }
 
 /// What a log record's body is made before it is sent: a failure's output
-/// as the level says, and every body scrubbed of what reads as a secret.
-#[derive(Debug)]
+/// as the level says, and every body scrubbed of what reads as a secret and
+/// of the secrets the host's settings give every run, read as each record is
+/// sent, since they change under a process.
 struct Scrub {
     level: Logs,
     limit: usize,
-    secrets: crate::scrub::Scrub,
+    /// The environment the settings were chosen from.
+    env: Vec<(String, String)>,
+    given: Given,
+}
+
+/// The variables that the host gives every run.
+type Given = fn() -> Result<Vec<(String, String)>>;
+
+/// Its variables counted, never shown.
+impl std::fmt::Debug for Scrub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scrub")
+            .field("level", &self.level)
+            .field("limit", &self.limit)
+            .field("env", &self.env.len())
+            .finish()
+    }
 }
 
 impl Scrub {
-    fn new(level: Logs, limit: usize, env: impl Iterator<Item = (String, String)>) -> Scrub {
+    fn new(level: Logs, limit: usize, env: Vec<(String, String)>, given: Given) -> Scrub {
         Scrub {
             level,
             limit: limit.min(LOG_LIMIT),
-            secrets: crate::scrub::Scrub::new(env),
+            env,
+            given,
         }
     }
 
+    /// `text` scrubbed; `None` where the host's settings do not read, so
+    /// what they give a run is not known.
+    fn whole(&self, text: &str) -> Option<String> {
+        let given = (self.given)().ok()?;
+        let secrets = crate::scrub::Scrub::with(self.env.iter().cloned(), given.into_iter());
+        Some(secrets.scrub(text))
+    }
+
+    /// `text`, sluice's own words, scrubbed by what is known.
     fn scrub(&self, text: &str) -> String {
-        self.secrets.scrub(text)
+        self.whole(text)
+            .unwrap_or_else(|| crate::scrub::Scrub::new(self.env.iter().cloned()).scrub(text))
     }
 
     /// The body a record of `target` with `body` is sent with.
@@ -1139,9 +1168,13 @@ impl Scrub {
         if target != OUTPUT {
             return self.scrub(body);
         }
-        match self.level {
-            Logs::Tail => end(&self.scrub(body), self.limit).to_string(),
-            _ => {
+        let tail = match self.level {
+            Logs::Tail => self.whole(body),
+            _ => None,
+        };
+        match tail {
+            Some(text) => end(&text, self.limit).to_string(),
+            None => {
                 let what = attr("sluice.task")
                     .or_else(|| attr("sluice.preview").map(|p| format!("preview {p}")))
                     .unwrap_or_else(|| "a check".into());
@@ -1279,7 +1312,8 @@ pub fn scoped<T>(settings: &Settings, f: impl FnOnce() -> T) -> T {
             .with_log_processor(Scrub::new(
                 settings.logs,
                 settings.limit,
-                settings.env.iter().cloned(),
+                settings.env.clone(),
+                crate::scrub::given,
             ))
             .with_batch_exporter(e)
             .with_resource(resource)
@@ -1854,7 +1888,7 @@ mod tests {
 
     fn scrub(level: Logs, limit: usize, env: &[(&str, &str)]) -> Scrub {
         let env = env.iter().map(|(k, v)| (k.to_string(), v.to_string()));
-        Scrub::new(level, limit, env.collect::<Vec<_>>().into_iter())
+        Scrub::new(level, limit, env.collect(), || Ok(Vec::new()))
     }
 
     #[test]
@@ -1894,6 +1928,24 @@ mod tests {
             |_| None,
         );
         assert_eq!(out, "a [redacted] b [redacted] c /home/someone short");
+    }
+
+    /// What the host's settings give a run is scrubbed too, and an output is
+    /// not sent where they do not read.
+    #[test]
+    fn a_secret_the_host_gives_a_run_is_redacted() {
+        let given = || {
+            Ok(vec![(
+                "CACHE_PASSWORD".to_string(),
+                "made by this test".to_string(),
+            )])
+        };
+        let s = Scrub::new(Logs::Tail, 4096, Vec::new(), given);
+        let printed = "login made by this test";
+        assert_eq!(s.body(OUTPUT, printed, |_| None), "login [redacted]");
+        assert_eq!(s.body("sluice::lib", printed, |_| None), "login [redacted]");
+        let unread = Scrub::new(Logs::Tail, 4096, Vec::new(), || anyhow::bail!("unread"));
+        assert_eq!(unread.body(OUTPUT, printed, |_| None), "a check failed");
     }
 
     #[test]

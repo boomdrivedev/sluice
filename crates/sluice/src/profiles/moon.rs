@@ -333,12 +333,16 @@ impl Moon {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
+        // What a signed run hands over was made in its own checkout.
+        let own_store = request.signed
+            && (targets.iter()).any(|t| tasks.get(t).is_some_and(|task| task.makes_files));
         if targets.is_empty() {
             return Ok(Plan {
                 argv: None,
                 targets,
                 holds_processors: true,
                 stamps: Vec::new(),
+                own_store,
                 kept_out,
                 never_cached,
                 cold: false,
@@ -349,15 +353,16 @@ impl Moon {
         let cold = holds_cold(&tasks, &targets, &cold);
         let argv = exec_argv(&targets, cx.jobs, request.replay, crate::telemetry::on());
         let mut argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-        if request.pushes {
-            argv.splice(0..0, ["/bin/sh", "-c", OWN_ARCHIVES, "sh"]);
+        if own_store {
+            argv.splice(0..0, ["/bin/sh", "-c", OWN_STORE, "sh"]);
         }
         Ok(Plan {
-            argv: Some(cx.argv(&argv)),
+            argv: Some(cx.run_argv(&argv)),
             targets,
             holds_processors: true,
             // proto stamps each toolchain it runs as used.
             stamps: vec![".last-used"],
+            own_store,
             kept_out,
             never_cached,
             cold,
@@ -817,7 +822,7 @@ impl Moon {
             return Err(Exited {
                 command: argv.join(" "),
                 status: out.status,
-                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                stderr: cx.cleaned(String::from_utf8_lossy(&out.stderr).trim()),
             }
             .into());
         }
@@ -2143,13 +2148,102 @@ pub fn leave_out_log(path: &Path) -> Result<()> {
     write().with_context(|| format!("leaving the log out of {}", path.display()))
 }
 
-/// The script that runs moon, its arguments, with [`archives`] a folder of
-/// the checkout's own, where moon would write its archives through a link to
-/// a folder that is shared. It runs once the toolchain's script is sourced,
-/// since that script may make the link, as devenv's shell hook does each
-/// time it is entered; what the link led to is left as it is.
-const OWN_ARCHIVES: &str = "set -e; if [ -L .moon/cache/outputs ]; then \
-     rm .moon/cache/outputs; fi; mkdir -p .moon/cache/outputs; exec \"$@\"";
+/// moon's variable of its shared worktree setting, which decides alone where
+/// it is set.
+const SHARED_WORKTREE_CACHE: &str = "MOON_CACHE_SHARED_WORKTREE_CACHE";
+
+/// The script that runs moon, its arguments, with everything that moon keeps
+/// of the run in the checkout's own `.moon/cache`: its shared worktree setting
+/// off, and a folder of the checkout's own in place of each link there to one
+/// that is shared. It runs once the toolchain's script is sourced, since that
+/// script may turn the setting on or make a link, as devenv's shell hook does
+/// each time it is entered; what a link led to is left as it is.
+const OWN_STORE: &str = "set -e; \
+     for d in .moon/cache .moon/cache/outputs .moon/cache/manifests .moon/cache/blobs; do \
+     if [ -L \"$d\" ]; then rm \"$d\"; fi; mkdir -p \"$d\"; done; \
+     export MOON_CACHE_SHARED_WORKTREE_CACHE=false; exec \"$@\"";
+
+/// Where moon keeps the blobs and manifests of a run in `checkout` that
+/// [`OWN_STORE`] starts, and beside them its [`archives`].
+pub fn own_store(checkout: &Path) -> PathBuf {
+    checkout.join(".moon/cache")
+}
+
+/// Where a run's moon kept the files of its checks.
+pub(crate) struct Kept {
+    checkout: PathBuf,
+    /// The store that the run's record names, which worktrees can share.
+    store: PathBuf,
+}
+
+/// How moon keeps the files of a check.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Held {
+    /// In the archive at this path.
+    Archive(PathBuf),
+    /// By digest in [`Kept::own`], a manifest and its blobs.
+    ByDigest,
+}
+
+impl Kept {
+    pub fn new(checkout: &Path, store: &Path) -> Kept {
+        Kept {
+            checkout: checkout.to_path_buf(),
+            store: store.to_path_buf(),
+        }
+    }
+
+    /// The checkout's own store, the one that files are taken from.
+    pub fn own(&self) -> PathBuf {
+        own_store(&self.checkout)
+    }
+
+    /// How moon keeps the files of the check whose key is `key`; none where it
+    /// keeps nothing of it. Files that lie outside the checkout are refused,
+    /// naming the settings that share them
+    /// (`a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`).
+    pub fn held(&self, key: &str) -> Result<Option<Held>> {
+        let folder = archives(&self.checkout);
+        if let Some(archive) = archive_in(&folder, key) {
+            self.inside(&folder)?;
+            return Ok(Some(Held::Archive(archive)));
+        }
+        for store in [&self.own(), &self.store] {
+            if by_digest::holds(store, key) {
+                self.inside(store)?;
+                return Ok(Some(Held::ByDigest));
+            }
+        }
+        Ok(None)
+    }
+
+    fn inside(&self, folder: &Path) -> Result<()> {
+        use super::checks::resolved;
+        if resolved(folder).starts_with(resolved(&self.checkout)) {
+            return Ok(());
+        }
+        bail!(
+            "moon keeps them in {}, which lies outside this checkout, so sluice signs none of \
+             them: turn off cache.unstable_sharedWorktreeCache in .moon/workspace.yml and \
+             {SHARED_WORKTREE_CACHE}, and link no folder of .moon/cache to a shared one",
+            folder.display()
+        )
+    }
+}
+
+/// The name of the archive of the task whose key is `key`.
+pub(crate) fn archive_name(key: &str) -> String {
+    format!("{key}.tar.gz")
+}
+
+/// Moon's archive in `folder` of the task whose key is `key`, where it is a
+/// regular file; none for a key that is no plain name, and for a link that a
+/// check left.
+pub(crate) fn archive_in(folder: &Path, key: &str) -> Option<PathBuf> {
+    let plain = !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric());
+    let at = folder.join(archive_name(key));
+    (plain && std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_file())).then_some(at)
+}
 
 /// moon's shared worktree setting for a run given `env` (moon 2.6.1,
 /// `crates/config/src/workspace/cache_config.rs`). moon applies the
@@ -2159,7 +2253,7 @@ const OWN_ARCHIVES: &str = "set -e; if [ -L .moon/cache/outputs ]; then \
 /// workspace's `cache.unstable_sharedWorktreeCache` decides, off when it
 /// says nothing.
 fn shares_worktree_cache(checkout: &Path, env: &BTreeMap<String, String>) -> bool {
-    if let Some(v) = env.get("MOON_CACHE_SHARED_WORKTREE_CACHE") {
+    if let Some(v) = env.get(SHARED_WORKTREE_CACHE) {
         return matches!(
             v.to_lowercase().as_str(),
             "1" | "true" | "yes" | "on" | "enabled" | "enable"
@@ -2241,6 +2335,7 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
+pub(crate) mod by_digest;
 pub(crate) mod junit;
 
 #[cfg(test)]
@@ -3621,7 +3716,7 @@ mod tests {
                 replay: true,
                 listing: None,
                 system: None,
-                pushes: false,
+                signed: false,
             };
             let cx = Context {
                 request: &request,
@@ -3629,6 +3724,7 @@ mod tests {
                 toolchain: None,
                 jobs: 4,
                 programs,
+                caches: &[],
             };
             Moon.plan_by(&cx, &asks).unwrap().never_cached
         };
@@ -4359,7 +4455,7 @@ mod tests {
                 replay: false,
                 listing: None,
                 system: None,
-                pushes: false,
+                signed: false,
             };
             let env = BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
             Copy { dir, request, env }
@@ -4373,6 +4469,7 @@ mod tests {
                 toolchain: None,
                 jobs: 1,
                 programs,
+                caches: &[],
             }
         }
     }
@@ -4739,7 +4836,7 @@ mod tests {
                 replay: true,
                 listing: None,
                 system: None,
-                pushes: false,
+                signed: false,
             }
         }
 
@@ -4755,6 +4852,7 @@ mod tests {
                 toolchain: None,
                 jobs: 4,
                 programs,
+                caches: &[],
             };
             Moon.plan_by(&cx, asks).unwrap()
         }
@@ -4772,6 +4870,7 @@ mod tests {
                 toolchain: None,
                 jobs: 4,
                 programs,
+                caches: &[],
             };
             let pairs: Vec<(Rev, Rev)> = pairs
                 .iter()
@@ -5116,12 +5215,17 @@ mod tests {
             /// The run's request, as the profile writes it when the run
             /// starts, naming `store` as where moon keeps its manifests.
             fn record(&self, store: &Path) {
+                self.record_at(self.place(), store);
+            }
+
+            /// [`Run::record`], the place named as `place`.
+            fn record_at(&self, place: &Path, store: &Path) {
                 let dir = self.checks.runs().dir("p1");
                 std::fs::create_dir_all(&dir).unwrap();
                 let meta = serde_json::json!({
                     "runner": "moon",
                     "revision": self.revision.as_str(),
-                    "place": self.place(),
+                    "place": place,
                     "targets": ["alpha:test", "beta:test"],
                     "executor": {"kind": "open", "confined": false},
                     "host": "h",
@@ -5130,7 +5234,7 @@ mod tests {
                 });
                 let request = crate::runs::Request {
                     argv: vec!["moon".into()],
-                    cwd: self.place().to_path_buf(),
+                    cwd: place.to_path_buf(),
                     env: BTreeMap::new(),
                     limit: None,
                     grace: 1,
@@ -5460,7 +5564,7 @@ mod tests {
                 let e = r
                     .checks
                     .keep_files(&r.handle(), &report, &dir)
-                    .map(|()| dir.exists());
+                    .map(|_| dir.exists());
                 assert!(e.is_err(), "a run that has not ended: {e:?}");
 
                 let r = {
@@ -5495,6 +5599,191 @@ mod tests {
                 let real = std::fs::canonicalize(&dir).unwrap();
                 assert_eq!(writable, [real.to_str().unwrap()], "{profile}");
                 assert!(profile.contains("(deny network*)"), "{profile}");
+            })
+        }
+
+        /// satisfies: `a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`:
+        /// where moon writes no archive of a check and keeps its files by
+        /// digest in the checkout, its pass names the archive that sluice
+        /// packs, and a push and a sign job get that same archive. A check
+        /// whose bytes are gone has no outcome, by the file and the key, and
+        /// nothing of it is handed over, beside another check's archive that
+        /// is.
+        #[test]
+        fn a_pass_names_the_files_that_moon_keeps_by_digest() {
+            crate::in_kit(|kit, _| {
+                let programs = crate::programs::Programs::of_command().unwrap();
+                let r = Run::through(&kit, "moon-by-digest", programs);
+                let build = r.makes();
+                let mut report = r.report();
+                report.tasks.push(ran("alpha:build", &build, Outcome::Pass));
+                r.end();
+                let name = format!("{build}.tar.gz");
+                let log = (".moon/cache/states/alpha/build/stdout.log", "a secret");
+                let moon = Settings::from([("runner".into(), Setting::Text("moon".into()))]);
+                by_digest::tests::keep(&r.own(), &build, &[("dist/alpha.js", "alpha"), log]);
+                let proof = r.checks.proven(&r.handle(), &report).unwrap();
+                assert_eq!(proof.unkept, []);
+                assert_eq!(proof.makes_files, ["alpha:build"]);
+
+                let named = r.checks.files(&r.handle(), &report).unwrap();
+                let dir = kit.state().join("by-digest-taken");
+                let untaken = r.checks.keep_files(&r.handle(), &report, &dir).unwrap();
+                assert_eq!(untaken, []);
+                let taken = std::fs::read(dir.join(&name)).unwrap();
+                assert_eq!(named[&build][&name], sha256_hex(&taken));
+                let mut tar = Vec::new();
+                GzDecoder::new(&taken[..]).read_to_end(&mut tar).unwrap();
+                let tar = String::from_utf8_lossy(&tar).into_owned();
+                assert!(tar.contains("dist/alpha.js") && !tar.contains("a secret"));
+
+                let kept = kit.state().join("by-digest-kept");
+                r.checks.keep_proof(&r.handle(), &report, &kept).unwrap();
+                let signer = r
+                    .checks
+                    .proven_from(&kept, &dir, &r.revision, &moon, &report)
+                    .unwrap();
+                assert_eq!(signer.makes_files, ["alpha:build"]);
+
+                by_digest::tests::lose(&r.own(), "alpha");
+                let other = manifest_of(
+                    &r.own(),
+                    "beta:build",
+                    &[("beta/value.txt", "ok\n")],
+                    &[],
+                    serde_json::json!([{"file": "dist/beta.js"}]),
+                );
+                report.tasks.push(ran("beta:build", &other, Outcome::Pass));
+                std::fs::write(r.archive(&other), "beta").unwrap();
+                let proof = r.checks.proven(&r.handle(), &report).unwrap();
+                let dir = kit.state().join("by-digest-lost");
+                let untaken = r.checks.keep_files(&r.handle(), &report, &dir).unwrap();
+                assert_eq!(proof.unkept, untaken);
+                assert_eq!(proof.makes_files, ["beta:build"]);
+                let [n] = &untaken[..] else {
+                    panic!("{untaken:?}");
+                };
+                assert_eq!(n.task, "alpha:build");
+                for word in ["dist/alpha.js", &build, "is missing"] {
+                    assert!(n.reason.contains(word), "{}", n.reason);
+                }
+                let taken: Vec<_> = std::fs::read_dir(&dir)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .collect();
+                assert_eq!(taken, [format!("{other}.tar.gz")]);
+            })
+        }
+
+        /// satisfies: `a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`:
+        /// a pass names the files that the checkout holds, whatever the shared
+        /// store holds under the same key, and each only with the digest that
+        /// its manifest gives it.
+        #[test]
+        fn a_pass_names_the_files_that_the_checkout_holds() {
+            crate::in_kit(|kit, _| {
+                let r = Run::new(&kit, "moon-replaced");
+                let shared = kit.state().join("replaced-shared");
+                let build = r.makes();
+                let mut report = r.report();
+                report.tasks.push(ran("alpha:build", &build, Outcome::Pass));
+                r.record(&shared);
+                r.end();
+                by_digest::tests::keep(&r.own(), &build, &[("dist/alpha.js", "alpha")]);
+                let proof = r.checks.proven(&r.handle(), &report).unwrap();
+                assert_eq!(proof.makes_files, ["alpha:build"]);
+                let named = r.checks.files(&r.handle(), &report).unwrap();
+
+                by_digest::tests::keep(&shared, &build, &[("dist/alpha.js", "other")]);
+                assert_eq!(r.checks.files(&r.handle(), &report).unwrap(), named);
+                by_digest::tests::replace(&shared, "other", "third");
+                assert_eq!(r.checks.files(&r.handle(), &report).unwrap(), named);
+
+                by_digest::tests::replace(&r.own(), "alpha", "other");
+                let e = r.checks.files(&r.handle(), &report).unwrap_err();
+                assert!(format!("{e:#}").contains("differs"), "{e:#}");
+            })
+        }
+
+        /// satisfies: `a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`:
+        /// the files of a checkout that is reached through a link are its own,
+        /// whichever of the two paths the run's record gives the checkout and
+        /// its store, kept by digest or as moon's archive.
+        #[test]
+        fn a_checkout_behind_a_link_hands_over_its_files() {
+            crate::in_kit(|kit, _| {
+                let r = Run::new(&kit, "moon-behind-a-link");
+                let build = r.makes();
+                let mut report = r.report();
+                report.tasks.push(ran("alpha:build", &build, Outcome::Pass));
+                r.end();
+                let real = r.place().canonicalize().unwrap();
+                let link = kit.state().join("link-to-the-checkout");
+                std::os::unix::fs::symlink(&real, &link).unwrap();
+                let taken = || {
+                    for place in [&real, &link] {
+                        for store in [&real, &link] {
+                            r.record_at(place, &own_store(store));
+                            let proof = r.checks.proven(&r.handle(), &report).unwrap();
+                            assert_eq!(proof.unkept, [], "{place:?}, {store:?}");
+                            assert_eq!(proof.makes_files, ["alpha:build"]);
+                            let files = r.checks.files(&r.handle(), &report).unwrap();
+                            assert_eq!(files[&build].len(), 1, "{place:?}, {store:?}");
+                        }
+                    }
+                };
+                by_digest::tests::keep(&r.own(), &build, &[("dist/alpha.js", "alpha")]);
+                taken();
+                let archive = archive_of(&[("dist/alpha.js", "alpha")]);
+                std::fs::write(r.archive(&build), archive).unwrap();
+                taken();
+            })
+        }
+
+        /// satisfies: `a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`:
+        /// files that lie in a shared store alone, or in a folder of the
+        /// checkout that is a link to one, are signed for no check: it has no
+        /// outcome, with the store and the setting to change said, and
+        /// nothing of it is handed over.
+        #[test]
+        fn files_in_a_shared_store_are_refused_naming_the_setting() {
+            crate::in_kit(|kit, _| {
+                let r = Run::new(&kit, "moon-shared-files");
+                let shared = kit.state().join("files-shared");
+                let build = r.makes();
+                let mut report = r.report();
+                report.tasks.push(ran("alpha:build", &build, Outcome::Pass));
+                r.record(&shared);
+                r.end();
+                by_digest::tests::keep(&shared, &build, &[("dist/alpha.js", "alpha")]);
+                let refused = |from: &Path, dir: &str| {
+                    let proof = r.checks.proven(&r.handle(), &report).unwrap();
+                    assert_eq!(proof.makes_files, [""; 0]);
+                    let dir = kit.state().join(dir);
+                    let untaken = r.checks.keep_files(&r.handle(), &report, &dir).unwrap();
+                    assert_eq!(proof.unkept, untaken);
+                    let [n] = &untaken[..] else {
+                        panic!("{untaken:?}");
+                    };
+                    let from = from.display().to_string();
+                    for word in [
+                        &from,
+                        "lies outside this checkout",
+                        "cache.unstable_sharedWorktreeCache",
+                        SHARED_WORKTREE_CACHE,
+                    ] {
+                        assert!(n.reason.contains(word), "{}", n.reason);
+                    }
+                    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+                    assert!(r.checks.files(&r.handle(), &report).is_err());
+                };
+                refused(&shared, "shared-taken");
+
+                let outputs = kit.state().join("files-outputs");
+                std::fs::create_dir_all(&outputs).unwrap();
+                std::fs::write(outputs.join(format!("{build}.tar.gz")), "alpha").unwrap();
+                std::os::unix::fs::symlink(&outputs, archives(r.place())).unwrap();
+                refused(&archives(r.place()), "linked-taken");
             })
         }
 

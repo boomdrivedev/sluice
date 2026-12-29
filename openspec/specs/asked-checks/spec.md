@@ -206,9 +206,10 @@ round and hold no branch.
 ### Requirement: A check that no machine may run waits
 
 An asked check that no live host and no pool may take SHALL stay waiting, under
-no time limit, and SHALL start once a machine may take it, with no new ask. The
-answer SHALL show it as waiting and say why. sluice SHALL record no result for
-it, and SHALL never show it as passed.
+no time limit, and SHALL start once a machine may take it, with no new ask. One
+that only the branch's `after_merge` asked for SHALL wait until that list moves
+on. The answer SHALL show it as waiting and say why. sluice SHALL record no
+result for it, and SHALL never show it as passed.
 
 #### Scenario: A pool with no such runner
 
@@ -278,9 +279,10 @@ exit `64`.
 With `--json`, `sluice check` SHALL print one JSON document, with `--wait` at the
 end: `branch`, `revision`, the whole commit, and `checks`. Each check SHALL give
 `check`, `tasks`, `state` and its `runs`, one for each system, each with a
-`state`: `passed`, `failed`, `running`, `waiting` or, for a status, `not_asked`.
-One that waits or failed SHALL give `why`, and one that failed its `cause`:
-`failed`, `time_limit` or `no_result`. A refusal SHALL print the error document.
+`state`: `passed`, `failed`, `running`, `waiting` or, for a status, `not_asked`
+or `passed_over`. One that waits or failed SHALL give `why`, and one that failed
+its `cause`: `failed`, `time_limit` or `no_result`. A refusal SHALL print the
+error document.
 
 #### Scenario: Each state
 
@@ -307,16 +309,26 @@ One that waits or failed SHALL give `why`, and one that failed its `cause`:
 - **WHEN** the revision is one that `main` does not hold, and `--json` is given
 - **THEN** the one document printed is the error document, of the kind `refused`, and the exit is `2`
 
+#### Scenario: A check passed over
+
+- **WHEN** the branch's list ran `#check-e2e` at an older commit and at the newer `b7d2e94`, and its status at a commit between them is read with `--json`
+- **THEN** its `state` and that of each of its `runs` is `passed_over`, and its `ran_at` is the whole commit `b7d2e94`
+
 ### Requirement: sluice asks no one why
 
-`sluice host` SHALL start an asked check only for an ask. It SHALL start none
-by a clock, by a landing or by a tag, and SHALL read no version, channel or
-policy of another tool.
+`sluice host` SHALL start an asked check only for an ask, which a caller makes,
+or the branch's own `after_merge` at a landing. It SHALL start none by a clock or
+by a tag, and SHALL read no version, channel or policy of another tool.
 
 #### Scenario: A tag on a quiet night
 
 - **WHEN** a tag is made at a landed revision, nobody asks, and a day passes on a paused clock
 - **THEN** no run is opened at that revision
+
+#### Scenario: A landing on a branch with no list
+
+- **WHEN** work lands on a branch whose table has no `after_merge`, and nobody asks
+- **THEN** no run is opened at the merged commit
 
 ### Requirement: A status says where named checks stand
 
@@ -396,10 +408,10 @@ tasks.
 ### Requirement: A check with no result and no ask is not asked
 
 A status SHALL show a check as not asked, on each system where no result of it
-counts at the revision and no ask for it stands. A tag that was never asked for
-there SHALL read as not asked, with no tasks. A check SHALL be not asked where
-one of its systems is and none failed, runs or waits. A name that no task has
-SHALL read as not asked, never as refused.
+counts at the revision, no ask for it stands and the branch's list did not pass
+it over. A tag that was never asked for there SHALL read as not asked, with no
+tasks. A check SHALL be not asked where one of its systems is and none failed,
+runs or waits. A name that no task has SHALL read as not asked, never as refused.
 
 #### Scenario: Never asked for
 

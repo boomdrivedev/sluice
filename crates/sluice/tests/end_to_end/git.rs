@@ -1141,6 +1141,7 @@ fn the_commit_that_landed_a_revision_is_found_with_no_git() {
 #[test]
 fn a_tests_git_reaches_only_the_remotes_the_test_makes() {
     use sluice::profiles::pushed_refs::{Call, Git, Reach, Transport as _};
+    use sluice::profiles::repository_address::{Does, Way};
     support::in_kit(|kit| {
         let repo = Repo::new(&kit, "fenced");
         let origin = repo.bare_origin();
@@ -1174,20 +1175,289 @@ fn a_tests_git_reaches_only_the_remotes_the_test_makes() {
         }
 
         let git_dir = repo.dir().join(".git");
+        let github = "https://github.com/boomdrivedev/sluice";
+        let git = Git(repo.programs().clone());
+        let settings = git.settings(&git_dir).unwrap();
+        let way = Way::of(&settings, "origin", Does::Fetch, Some(github)).unwrap();
         let reach = Reach {
             git_dir: &git_dir,
             common_dir: &git_dir,
-            remote: "https://github.com/boomdrivedev/sluice",
+            remote: github,
+            way: &way,
             speaker: None,
             held: None,
             limit: std::time::Duration::from_secs(60),
         };
-        let tried = Git(repo.programs().clone())
-            .call(&reach, &Call::Head)
-            .unwrap();
+        let tried = git.call(&reach, &Call::Head).unwrap();
         assert!(!tried.out.status.success(), "sluice's call was reached");
         let said = String::from_utf8_lossy(&tried.out.stderr);
         assert!(said.contains("transport 'https' not allowed"), "{said}");
+    });
+}
+
+/// Where git reaches a remote, by each setting that sends a fetch or a push
+/// elsewhere, worked out from the settings: as `git remote get-url`
+/// answers for a fetch and, with `--push --all`, for a push. A prefix is found
+/// in the text as it is written, the longest one is taken and the first of
+/// equal ones, `pushInsteadOf` is for a remote with no `pushurl`, and an empty
+/// address clears those before it.
+#[test]
+fn a_remote_is_reached_where_git_says() {
+    use sluice::profiles::pushed_refs::{Git, Transport as _};
+    use sluice::profiles::repository_address::{Does, Way};
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "remote-reached");
+        let git_dir = repo.dir().join(".git");
+        let config = git_dir.join("config");
+        let own = std::fs::read_to_string(&config).unwrap();
+        let origin = "[remote \"origin\"]\n\turl = https://Forge.test/acme/shop\n";
+        for rules in [
+            "",
+            "[url \"git@forge.test:\"]\n\tinsteadOf = https://Forge.test/\n",
+            "[url \"git@forge.test:\"]\n\tinsteadOf = https://forge.test/\n",
+            "[url \"a:\"]\n\tinsteadOf = https://\n[url \"b:\"]\n\tinsteadOf = https://Forge.test/\n",
+            "[url \"a:\"]\n\tinsteadOf = https://\n[url \"b:\"]\n\tinsteadOf = https://\n",
+            "[url \"a:\"]\n\tinsteadOf = x\n[url \"b:\"]\n\tinsteadOf = https://\n\
+             [url \"a:\"]\n\tinsteadOf = https://\n",
+            "[url \"p:\"]\n\tpushInsteadOf = https://\n[url \"i:\"]\n\tinsteadOf = https://\n",
+            "[url \"p:\"]\n\tpushInsteadOf = https://\n[url \"i:\"]\n\tinsteadOf = https://\n\
+             [remote \"origin\"]\n\tpushurl = https://Forge.test/acme/site\n",
+            "[remote \"origin\"]\n\turl = ssh://forge.test/acme/site\n",
+            "[remote \"origin\"]\n\turl = ssh://forge.test/acme/site\n\
+             [url \"p:\"]\n\tpushInsteadOf = https://\n",
+        ] {
+            std::fs::write(&config, format!("{own}{origin}{rules}")).unwrap();
+            let settings = Git(repo.programs().clone()).settings(&git_dir).unwrap();
+            let way = |does| Way::of(&settings, "origin", does, None).unwrap();
+            let fetch = repo.git(&["remote", "get-url", "origin"]);
+            assert_eq!(way(Does::Fetch).url(), fetch, "{rules}");
+            let push = repo.git(&["remote", "get-url", "--push", "--all", "origin"]);
+            assert_eq!(way(Does::Push).urls(), push.lines().collect::<Vec<_>>(), "{rules}");
+        }
+    });
+}
+
+/// A child call whose every child has `env` beside its own.
+struct With {
+    run: weir_resident::children::Direct,
+    env: Vec<(String, String)>,
+}
+
+impl weir_resident::children::Run for With {
+    fn output(
+        &self,
+        mut call: weir_resident::children::Call,
+        halt: &weir_resident::children::Halt,
+    ) -> std::io::Result<weir_resident::children::Ended> {
+        call.command_mut().envs(self.env.iter().cloned());
+        self.run.output(call, halt)
+    }
+}
+
+/// A rewrite moves a call wherever git reads it: in the repository's own
+/// settings, in the user's, and in git's environment. The way is worked out
+/// once, and git goes there: a rule written after it, one for the very address
+/// that it goes to among them, moves neither a fetch nor a push.
+#[test]
+fn a_call_goes_where_its_way_was_worked_out_whatever_is_set_after() {
+    use sluice::profiles::pushed_refs::{Call, Git, Reach, Transport as _};
+    use sluice::profiles::repository_address::Way;
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "one-way");
+        let shop = repo.bare_origin();
+        let site = support::folder(&kit, "one-way-site.git");
+        repo.git(&["clone", "-q", "--bare", ".", site.to_str().unwrap()]);
+        for (bare, branch) in [(&shop, "shop"), (&site, "site")] {
+            repo.git(&[
+                "push",
+                "-q",
+                bare.to_str().unwrap(),
+                &format!("main:{branch}"),
+            ]);
+        }
+        let at = "https://github.com/acme/shop";
+        repo.git(&["remote", "set-url", "origin", at]);
+        let git_dir = repo.dir().join(".git");
+        let config = git_dir.join("config");
+        let own = std::fs::read_to_string(&config).unwrap();
+        let rule =
+            |to: &Path, from: &str| format!("[url \"{}\"]\n\tinsteadOf = {from}\n", to.display());
+        let kits = support::isolation::test_git_config(&kit);
+        let global = kit.state().join("one-way.gitconfig");
+        let main = repo.rev("main");
+        for place in ["the repository", "the user", "the environment"] {
+            let of = |here: &str| {
+                if here == place {
+                    rule(&site, at)
+                } else {
+                    String::new()
+                }
+            };
+            std::fs::write(&config, format!("{own}{}", of("the repository"))).unwrap();
+            let users = format!("[include]\n\tpath = {}\n{}", kits.display(), of("the user"));
+            std::fs::write(&global, users).unwrap();
+            let mut env = vec![
+                ("GIT_CONFIG_GLOBAL".into(), global.display().to_string()),
+                ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ];
+            if place == "the environment" {
+                let given = format!("'url.{}.insteadOf'='{at}'", site.display());
+                env.push(("GIT_CONFIG_PARAMETERS".into(), given));
+            }
+            let git = Git(sluice::programs::Programs::new(
+                std::sync::Arc::new(With {
+                    run: weir_resident::children::Direct::new(kit.state()).unwrap(),
+                    env,
+                }),
+                None,
+                std::sync::Arc::new(sluice::runs::DirectSupervisors::new(kit.state())),
+            ));
+            let settings = git.settings(&git_dir).unwrap();
+            let fetch = Call::Fetch {
+                refspecs: &["+refs/heads/*:refs/fetched/*"],
+                prune: true,
+            };
+            let refspec = format!("+{main}:refs/heads/pushed");
+            let push = Call::Push {
+                refspec: &refspec,
+                lease: None,
+            };
+            let ways = [fetch, push].map(|call| {
+                (
+                    call,
+                    Way::of(&settings, "origin", call.does(), None).unwrap(),
+                )
+            });
+            // Each address now leads to the shop, the one worked out too.
+            let after = [at.to_string(), site.display().to_string()].map(|from| rule(&shop, &from));
+            std::fs::write(&config, format!("{own}{}", after.concat())).unwrap();
+            for (call, way) in &ways {
+                assert_eq!(way.url(), site.to_str().unwrap(), "{place}");
+                let reach = Reach {
+                    git_dir: &git_dir,
+                    common_dir: &git_dir,
+                    remote: "origin",
+                    way,
+                    speaker: None,
+                    held: None,
+                    limit: std::time::Duration::from_secs(60),
+                };
+                let tried = git.call(&reach, call).unwrap();
+                assert!(tried.out.status.success(), "{place}: {}", text(&tried.out));
+            }
+            repo.git(&["rev-parse", "--verify", "-q", "refs/fetched/site"]);
+            let shops = repo.git_raw(&["rev-parse", "--verify", "-q", "refs/fetched/shop"]);
+            assert!(!shops.status.success(), "{place}: the shop was fetched");
+            let has = |bare: &Path| bare.join("refs/heads/pushed").exists();
+            assert!(
+                has(&site) && !has(&shop),
+                "{place}: the push went elsewhere"
+            );
+            std::fs::remove_file(site.join("refs/heads/pushed")).unwrap();
+        }
+    });
+}
+
+/// The host of an SSH address is what the ssh that git runs says, by the
+/// settings that it reads, `core.sshCommand`'s among them: a name of the
+/// user's is its `HostName`, with GitHub's host for SSH on HTTPS's port as
+/// GitHub. One whose `HostName` is an IP address is refused, and where that ssh
+/// is not there, the refusal names the host.
+#[test]
+fn an_ssh_alias_is_read_as_ssh_reads_it() {
+    use sluice::profiles::pushed_refs::{Git, Transport as _};
+    use sluice::profiles::repository_address::{Does, SshHost, Way};
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "ssh-alias");
+        let hosts = kit.state().join("ssh-alias.config");
+        std::fs::write(
+            &hosts,
+            "Host gh-work\n\tHostName github.com\n\
+             Host gh-443\n\tHostName ssh.github.com\n\tPort 443\n\
+             Host other\n\tHostName forge.test\n\tPort 7999\n\
+             Host tunnel\n\tHostName 127.0.0.1\n\tPort 2222\n",
+        )
+        .unwrap();
+        let git = Git(repo.programs().clone());
+        let git_dir = repo.dir().join(".git");
+        let address = |command: &str, url: &str| {
+            repo.git(&["config", "core.sshCommand", command]);
+            repo.git(&["config", "remote.origin.url", url]);
+            let settings = git.settings(&git_dir).unwrap();
+            let way = Way::of(&settings, "origin", Does::Fetch, None).unwrap();
+            let ssh = |host: &SshHost| git.ssh(&settings, host);
+            let address = way.repository(&ssh);
+            address
+                .map(|at| at.unwrap().to_string())
+                .map_err(|e| format!("{e:#}"))
+        };
+        let ssh = format!("ssh -F '{}'", hosts.display());
+        for (url, is) in [
+            ("git@gh-work:acme/shop.git", "https://github.com/acme/shop"),
+            ("ssh://git@gh-443/acme/shop", "https://github.com/acme/shop"),
+            ("git@github.com:acme/shop", "https://github.com/acme/shop"),
+            ("git@other:acme/shop", "https://forge.test:7999/acme/shop"),
+            (
+                "ssh://git@other:22/acme/shop",
+                "https://forge.test/acme/shop",
+            ),
+        ] {
+            assert_eq!(address(&ssh, url).as_deref(), Ok(is), "{url}");
+        }
+        let said = address(&ssh, "git@tunnel:acme/shop").unwrap_err();
+        assert!(said.contains("`tunnel` is `127.0.0.1`"), "{said}");
+        let said = address("/nowhere/ssh", "git@gh-work:acme/shop").unwrap_err();
+        assert!(said.contains("which host `gh-work` is"), "{said}");
+    });
+}
+
+/// A computer with git and no ssh on its PATH, as a small container is: an
+/// SSH remote that sluice's app reaches over HTTPS, or that a rewrite sends
+/// there, is read as its repository. One that git reaches over SSH is refused
+/// with its host.
+#[test]
+fn a_computer_with_no_ssh_reads_an_ssh_remote_that_goes_over_https() {
+    use sluice::profiles::pushed_refs::{Git, Transport as _};
+    use sluice::profiles::repository_address::{Does, SshHost, Way};
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "no-ssh");
+        repo.git(&["remote", "add", "origin", "git@github.com:acme/shop.git"]);
+        let git_dir = repo.dir().join(".git");
+        let bin = support::folder(&kit, "no-ssh-bin");
+        let path = std::env::var_os("PATH").unwrap();
+        let real = std::env::split_paths(&path)
+            .map(|dir| dir.join("git"))
+            .find(|git| git.is_file())
+            .expect("git");
+        std::os::unix::fs::symlink(real, bin.join("git")).unwrap();
+        let git = Git(sluice::programs::Programs::new(
+            std::sync::Arc::new(With {
+                run: weir_resident::children::Direct::new(kit.state()).unwrap(),
+                env: vec![("PATH".into(), bin.display().to_string())],
+            }),
+            None,
+            std::sync::Arc::new(sluice::runs::DirectSupervisors::new(kit.state())),
+        ));
+        let address = |app: Option<&str>| {
+            let settings = git.settings(&git_dir).unwrap();
+            let ssh = |host: &SshHost| git.ssh(&settings, host);
+            let of = |does| Way::of(&settings, "origin", does, app)?.repository(&ssh);
+            of(Does::Fetch)
+                .and_then(|_| of(Does::Push))
+                .map(|at| at.unwrap().to_string())
+                .map_err(|e| format!("{e:#}"))
+        };
+        let shop = "https://github.com/acme/shop";
+        let app = "https://github.com/acme/shop.git";
+        assert_eq!(address(Some(app)).as_deref(), Ok(shop));
+        let said = address(None).unwrap_err();
+        assert!(said.contains("which host `github.com` is"), "{said}");
+        repo.git(&[
+            "config",
+            "url.https://github.com/.insteadOf",
+            "git@github.com:",
+        ]);
+        assert_eq!(address(None).as_deref(), Ok(shop));
     });
 }
 

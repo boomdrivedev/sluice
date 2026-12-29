@@ -52,7 +52,9 @@ pub mod runs;
 pub(crate) mod scratch_repo;
 pub mod scrub;
 pub mod sessions;
+pub mod setup_install;
 pub mod signing;
+pub mod source_pack;
 pub mod subscriber;
 pub mod telemetry;
 pub mod told;
@@ -1806,7 +1808,7 @@ pub enum JobCommand {
     /// checkout it writes no file; stopped, by Ctrl-C or SIGTERM, it releases
     /// the checkout at once and writes none.
     #[command(
-        after_help = "Examples:\n  $ sluice job run --event \"$GITHUB_EVENT_PATH\" --out run --checkout checkout\n  $ sluice job run --event \"$GITHUB_EVENT_PATH\" --out run --checkout checkout --own-machine\n  $ sluice job run --head 4f2c9e1 --branch main --system linux-x64 --checkout checkout"
+        after_help = "Examples:\n  $ sluice job run --event \"$GITHUB_EVENT_PATH\" --out run --checkout checkout\n  $ sluice job run --event \"$GITHUB_EVENT_PATH\" --out run --checkout checkout --own-machine\n  $ sluice job run --head 4f2c9e1 --branch main --system linux-x64 --checkout checkout\n  $ sluice job run --codebuild"
     )]
     Run {
         /// The event that started the workflow run, whose inputs state the
@@ -1817,7 +1819,7 @@ pub enum JobCommand {
         #[arg(
             long,
             requires = "branch",
-            required_unless_present = "event",
+            required_unless_present_any = ["event", "codebuild"],
             conflicts_with = "out"
         )]
         head: Option<String>,
@@ -1832,10 +1834,17 @@ pub enum JobCommand {
         out: Option<PathBuf>,
         /// The file that names the checkout kept for the job's own steps,
         /// which `sluice job release --checkout` reads.
-        #[arg(long)]
-        checkout: PathBuf,
+        #[arg(long, required_unless_present = "codebuild")]
+        checkout: Option<PathBuf>,
         #[command(flatten)]
         machine: JobMachine,
+        /// This is a build of a pool on AWS CodeBuild. It reads its run from
+        /// the variables that the build was started with, makes its own
+        /// checkout of the source that they name, installs the setups of the
+        /// tree under test, and leaves what the run came to in the pool's
+        /// bucket, for the build that signs. It takes no other option.
+        #[arg(long, conflicts_with_all = ["event", "head", "branch", "system", "out", "checkout", "own_machine"])]
+        codebuild: bool,
     },
     // The setup is the tree's under test, and the gate the branch's
     // (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`,
@@ -1902,19 +1911,26 @@ pub enum JobCommand {
     /// artifact is not in its form or the run's base is no revision of the
     /// branch.
     #[command(
-        after_help = "Examples:\n  $ sluice job sign --event \"$GITHUB_EVENT_PATH\" --from sluice-run.zip --out sign"
+        after_help = "Examples:\n  $ sluice job sign --event \"$GITHUB_EVENT_PATH\" --from sluice-run.zip --out sign\n  $ sluice job sign --codebuild"
     )]
     Sign {
         /// The event that started the workflow run, whose inputs state the
         /// run: the file at `GITHUB_EVENT_PATH`.
-        #[arg(long)]
-        event: PathBuf,
+        #[arg(long, required_unless_present = "codebuild")]
+        event: Option<PathBuf>,
         /// The run job's artifact, as the zip that GitHub gives.
-        #[arg(long)]
-        from: PathBuf,
+        #[arg(long, required_unless_present = "codebuild")]
+        from: Option<PathBuf>,
         /// The directory that what is to be signed is written to.
-        #[arg(long)]
-        out: PathBuf,
+        #[arg(long, required_unless_present = "codebuild")]
+        out: Option<PathBuf>,
+        /// This is a build of a pool on AWS CodeBuild. It reads its run from
+        /// the variables that the build was started with, checks the build
+        /// that ran the checks and the run's commits at GitHub, signs with
+        /// the pool's key, pushes the files that the checks made, and leaves
+        /// the signed result in the pool's bucket. It takes no other option.
+        #[arg(long, conflicts_with_all = ["event", "from", "out"])]
+        codebuild: bool,
     },
     /// Say whether the bundle that sluice's action made of the run's result is
     /// one that the host that leads the branch can record, and push the run's
@@ -1964,9 +1980,11 @@ impl JobCommand {
     /// so they take no machine.
     pub fn own_machine(&self) -> bool {
         match self {
-            JobCommand::Run { machine, .. } | JobCommand::Release { machine, .. } => {
-                machine.own_machine
-            }
+            // A build's machine is made for the build.
+            JobCommand::Run {
+                machine, codebuild, ..
+            } => machine.own_machine || *codebuild,
+            JobCommand::Release { machine, .. } => machine.own_machine,
             JobCommand::Setup { .. } | JobCommand::Sign { .. } | JobCommand::Bundle { .. } => false,
         }
     }
@@ -2908,6 +2926,9 @@ fn dispatch(
                             "{earlier} no longer in the queue: sluice status {target} --all"
                         )?;
                     }
+                    if let Some(after) = &status.after_merge {
+                        check::write_after_merge(after, out)?;
+                    }
                     if let Some(a) = &across {
                         writeln!(out, "{}", a.heading(&target))?;
                         for row in &a.pull_requests {
@@ -3370,7 +3391,7 @@ fn dispatch(
         }
         Command::Pool {
             command: PoolCommand::Check { branch },
-        } => pool::check(&s, &branch, out),
+        } => pool::check(&s, host.aws()?.as_deref(), &branch, out),
         Command::Forge {
             command: ForgeCommand::Check { branch, json },
         } => profiles::forge_check(
@@ -5492,7 +5513,8 @@ fn document(
 /// computer keeps it.
 fn with_printed(doc: &mut serde_json::Value, decided: Option<&Decided>) {
     if let (Some(notice), Some(decided)) = (doc["notice"].as_str(), decided) {
-        doc["notice"] = failed_output::after(notice.to_string(), decided).into();
+        doc["notice"] =
+            failed_output::after(notice.to_string(), decided, scrub::Scrub::here).into();
     }
 }
 
@@ -6255,7 +6277,10 @@ fn report(
             for w in ways_on(s, sub, branch)? {
                 writeln!(out, "{w}")?;
             }
-            if let Some(printed) = sub.decided().as_ref().and_then(failed_output::of) {
+            if let Some(printed) = sub
+                .decided()
+                .and_then(|d| failed_output::of(&d, scrub::Scrub::here))
+            {
                 writeln!(out, "{printed}")?;
             }
         }
@@ -8891,6 +8916,7 @@ fn status_json(
         "copy": status.copy,
         "refused_writes": status.refused_writes,
         "home": status.home,
+        "after_merge": status.after_merge,
     });
     if let Some(refused) = &status.refused {
         json["refused"] = serde_json::json!(refused);

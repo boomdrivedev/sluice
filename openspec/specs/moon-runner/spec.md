@@ -145,7 +145,8 @@ depends on one SHALL NOT be named.
 
 Under the moon runner a check SHALL make files where its task declares
 outputs at the revision that is read, whatever moon archives of it. Its
-file SHALL be moon's archive of the task, without what the task printed. Of
+file SHALL be moon's archive of the task, without what the task printed, or
+the archive that sluice packs where moon wrote none. Of
 a run's own result, sluice SHALL read that from the manifest that its key is
 the hash of.
 
@@ -178,17 +179,127 @@ the hash of.
 - **THEN** no check makes files, and each landing commit says `none` or
   `later-entry`
 
-### Requirement: A run that pushes keeps moon's archives in its own checkout
+### Requirement: A check that moon keeps by digest has an archive that sluice packs
 
-On a branch that pushes its runs' files, moon SHALL keep the archives of a
-run in a folder of the run's own checkout, which no worktree and no other
-run can write. Where the repository's toolchain links that folder to one
-that is shared, sluice SHALL put a folder of the checkout's own in its
-place before the checks start.
+Where moon wrote no archive of a check and keeps its files by digest
+(`experiments.casOutputsCache`), the check's file SHALL be an archive that
+sluice makes from moon's manifest of the check's key and the bytes that it
+names, both in the checkout's own cache
+(`a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`).
+
+#### Scenario: A repository that keeps its outputs by digest alone
+
+- **WHEN** `cli:build` passed, and moon keeps its manifest and its bytes and
+  no archive
+- **THEN** its pass names `<its key>.tar.gz` with the digest of the archive
+  that sluice packs, and the push at the run's end, on a computer and in a
+  pool, gets that same archive
+  (`a_pass_names_the_files_that_moon_keeps_by_digest` in
+  `crates/sluice/src/profiles/moon.rs`)
+
+#### Scenario: An archive and a manifest
+
+- **WHEN** moon keeps both an archive and a manifest of `cli:build`
+- **THEN** the check's file is moon's archive, without the log
+
+### Requirement: sluice takes a file by a manifest only as the manifest names it
+
+sluice SHALL hold each file to the SHA-256 and the size that moon's manifest
+gives it as it reads it. It SHALL take nothing under `.moon/`, and write
+nothing in moon's store. A check whose files cannot be taken so SHALL have no
+outcome, with why.
+
+#### Scenario: Bytes that are missing or differ
+
+- **WHEN** moon's store lacks the bytes of one file that the manifest names,
+  or holds others
+- **THEN** `cli:build` has no outcome, with the file and the key said, nothing
+  of it is pushed, and the run's other checks keep theirs
+  (`a_missing_or_different_blob_is_refused_by_file_and_hash` in
+  `crates/sluice/src/profiles/moon/by_digest.rs`)
+
+#### Scenario: A manifest in another form
+
+- **WHEN** moon's manifest has a field that sluice does not know, or lacks one
+  that it does
+- **THEN** `cli:build` has no outcome, since its manifest is unreadable, in a
+  form that sluice does not know
+  (`a_manifest_in_another_form_is_unreadable_and_says_so` in
+  `crates/sluice/src/profiles/moon/by_digest.rs`)
+
+#### Scenario: A link among the outputs
+
+- **WHEN** the manifest names a link to one of its files, or a link to
+  anything else
+- **THEN** the first is packed as the file that it leads to, and the second is
+  refused by name
+  (`a_link_packs_as_its_file_or_is_refused_by_name` in
+  `crates/sluice/src/profiles/moon/by_digest.rs`)
+
+### Requirement: An archive that sluice packs has the bytes of Timber's pack
+
+An archive that sluice packs SHALL hold its files sorted by path, each with
+one owner, one time and the mode 0755 where the file runs and 0644 where it
+does not, so the same files give the same bytes on every computer and those
+that Timber packs (its spec `moon-cache-projection`). A test in each repository
+SHALL hold the same digest for the same files.
+
+#### Scenario: Two computers
+
+- **WHEN** two computers keep the same files of a key, whose manifests give
+  other times, other permissions and another order
+- **THEN** both archives have the digest that Timber's test holds
+  (`the_same_files_pack_to_the_bytes_that_timber_packs` in
+  `crates/sluice/src/profiles/moon/by_digest.rs`)
+
+### Requirement: A run that signs files keeps all of moon's cache in its own checkout
+
+On a branch whose results are signed, a run with a check that makes files
+SHALL have moon keep its archives, manifests and blobs in the run's own
+checkout, so what it hands over was made there
+(`a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`). Before
+the checks start, sluice SHALL turn moon's shared worktree setting off,
+whatever the repository and the host say, and put a folder in the place of
+each link from moon's cache to a shared one.
+
+#### Scenario: A shared store
+
+- **WHEN** the toolchain turns moon's shared worktree setting on, the shared
+  store holds a manifest of `cli:build`'s key, and a run for `main` starts
+- **THEN** the run builds `cli:build` itself, and its pass names the bytes
+  that a run with no shared store names
+  (`a_run_that_signs_takes_no_file_of_the_shared_store` in
+  `crates/sluice/tests/end_to_end/commands.rs`)
 
 #### Scenario: A shared folder
 
 - **WHEN** the toolchain links `.moon/cache/outputs` to a folder that all
-  worktrees share, and a run for `main` starts
+  worktrees share, and a run for `main` that builds `cli:build` starts
 - **THEN** the run writes its archives in its own checkout, the shared
   folder is as it was, and the sandbox does not open it
+  (`a_run_that_signs_files_keeps_them_in_its_checkout` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+### Requirement: sluice signs no file of a shared store
+
+sluice SHALL take a check's files from the run's own checkout alone. A check
+whose files moon keeps outside it SHALL have no outcome, with the folder and
+the settings that share it said.
+
+#### Scenario: Files in the shared store alone
+
+- **WHEN** `cli:build` passed, and moon's manifest of it is in the shared
+  store and not in the checkout
+- **THEN** `cli:build` has no outcome, the reason names the store,
+  `cache.unstable_sharedWorktreeCache` and `MOON_CACHE_SHARED_WORKTREE_CACHE`,
+  and nothing of it is handed over
+  (`files_in_a_shared_store_are_refused_naming_the_setting` in
+  `crates/sluice/src/profiles/moon.rs`)
+
+#### Scenario: Files in the checkout and in the shared store
+
+- **WHEN** `cli:build` passed, and the checkout and the shared store each hold
+  a manifest of its key
+- **THEN** the pass names the files that the checkout holds
+  (`a_pass_names_the_files_that_the_checkout_holds` in
+  `crates/sluice/src/profiles/moon.rs`)

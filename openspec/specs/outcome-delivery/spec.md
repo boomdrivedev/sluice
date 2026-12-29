@@ -107,7 +107,8 @@ output of the check, the words SHALL be the notice alone.
 
 The output handed over with a failure SHALL be at most 20 lines and 2 KB
 for all of its failed checks together, and SHALL be cleaned of secrets
-before it is cut.
+before it is cut, on the host that keeps it, so no reader cleans it
+again.
 
 #### Scenario: A secret in the output
 
@@ -119,6 +120,170 @@ before it is cut.
 - **WHEN** the kept output of the failed check has 5 MB
 - **THEN** the words hold at most its last 20 lines, and at most 2 KB of
   it
+
+### Requirement: The output is cleaned of the secrets the host holds
+
+Beside what reads as a secret by its shape, the output handed over SHALL
+be cleaned of each secret, of any shape, that sluice's environment or the
+`env` of the host's `[[caches]]` holds: the value of a variable whose
+name says it is secret, a header's value as it is given and as it is
+sent, with no escape and without its scheme, an address's password, and
+what a part `key=value` gives a key whose name says so
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+
+#### Scenario: A secret of no known shape
+
+- **WHEN** a `[[caches]]` entry's `env` gives every run `CACHE_PASSWORD`,
+  and the failed check printed its value split by a colour code
+- **THEN** the words hold `[redacted]` in its place
+  (`no_secret_the_host_gives_a_run_is_given` in
+  `crates/sluice/src/failed_output.rs`)
+
+#### Scenario: A header as it is sent
+
+- **WHEN** `OTEL_EXPORTER_OTLP_HEADERS` gives `Authorization` the value
+  `Basic%20<credentials>`, and a check prints `Authorization: Basic
+  <credentials>`
+- **THEN** `[redacted]` stands in the credentials' place
+  (`a_header_is_known_as_it_is_sent` in `crates/sluice/src/scrub.rs`)
+
+### Requirement: A credential changed while a run goes is taken out
+
+What a run printed SHALL be cleaned of the secrets that it was given as it
+started, as its own request holds them, and of the present ones.
+
+#### Scenario: The settings change during a run
+
+- **WHEN** a run starts with one value of `CACHE_PASSWORD`, the settings
+  then give another, and the run prints both
+- **THEN** neither is in its output
+  (`a_credential_changed_while_a_run_goes_is_taken_out` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+### Requirement: A secret is found in each form a tool prints it in
+
+A secret SHALL be replaced as it was given, and where the check printed
+it URL-encoded, in base64, escaped in JSON as Go, .NET, PHP and Python
+write it, or split by a colour code.
+
+#### Scenario: A secret in another form
+
+- **WHEN** the check printed that value URL-encoded, or in base64 behind a
+  user's name
+- **THEN** the words hold `[redacted]` in its place
+  (`a_given_secret_is_replaced_in_each_form` in
+  `crates/sluice/src/scrub.rs`; `a_secret_is_known_by_each_writers_escapes`)
+
+### Requirement: A known secret is taken out whole and first
+
+A known secret SHALL be taken out whole, and before what only looks like
+one is looked for; two that overlap SHALL leave no part of either. Of a
+secret of several lines, each line of eight bytes or more SHALL be taken
+out where it stands alone too, but for the first and the last line of a
+private key, which every key of its kind shares.
+
+#### Scenario: Another private key
+
+- **WHEN** a run is given one private key and prints another of its kind
+- **THEN** what is handed over holds `[redacted]` in that key's place
+  (`a_known_private_key_hides_no_other_of_its_kind` in
+  `crates/sluice/src/scrub.rs`)
+
+#### Scenario: A key of several lines
+
+- **WHEN** the host gives every run a key of several lines, and a check
+  prints it whole and then with each line indented
+- **THEN** neither the kept output nor what is handed over holds a line of
+  it of eight bytes or more (`no_line_of_a_key_is_in_a_runs_logs` in
+  `crates/sluice/src/profiles/checks.rs`;
+  `each_line_of_a_known_key_is_taken_out` and
+  `known_values_that_overlap_are_taken_out_whole` in
+  `crates/sluice/src/scrub.rs`)
+
+### Requirement: A secret too short to take out is named
+
+A secret under eight bytes SHALL be replaced only where it is assigned
+to its variable's name. Where the host's `[[caches]]` give one, the words
+SHALL say so by the variable's name, never by its value.
+
+#### Scenario: A secret too short to be told from a word
+
+- **WHEN** the `env` gives `CACHE_TOKEN` a value of four bytes
+- **THEN** the value is replaced in `CACHE_TOKEN=<value>` alone, and the
+  words name `CACHE_TOKEN` as too short, without its value
+  (`a_short_secret_is_said_by_its_name` in `crates/sluice/src/scrub.rs`)
+
+### Requirement: The output is cleaned of what its toolchain gave the run
+
+What a run printed SHALL be cleaned, as sluice reads it from the run's
+folder and before it is kept, handed over, posted or sent, of each secret
+that `[tests] toolchain` gave that run, in the same forms
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`). One too
+short to take out SHALL be named by its variable in the output's last
+line. What the toolchain gave SHALL be known from the run's folder, so a
+host process that starts later knows it too.
+
+#### Scenario: A secret that only the toolchain gives
+
+- **WHEN** the toolchain gives a run `SHELL_PASSWORD`, no setting and no
+  variable of sluice's holds its value, and a check prints it
+- **THEN** the output is kept with `[redacted: SHELL_PASSWORD]` in its
+  place and handed over with `[redacted]` there, after a restart of
+  `sluice host` too
+  (`no_secret_that_only_the_toolchain_gives_is_read` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+#### Scenario: Such a secret inside an address, on a pull request
+
+- **WHEN** a check prints `https://ci:<value>@files.example/a`, whose
+  value the toolchain alone gave its run, and the policy posts output
+- **THEN** the report holds `https://ci:[redacted]@files.example/a`
+  (`a_pull_requests_report_holds_no_secret_of_the_toolchain` in
+  `crates/sluice/src/profiles/checks.rs`;
+  `a_toolchains_secret_is_taken_out_of_a_longer_word` in
+  `crates/sluice/src/scrub.rs`)
+
+### Requirement: The run's own shell writes what its toolchain gave it
+
+The shell that runs a run's command, or its release's, SHALL write the
+environment that the command starts in, once it has entered the toolchain,
+into a file of the run's folder that its user alone reads: a toolchain can
+give each shell another value.
+
+#### Scenario: A toolchain that makes a secret anew for each shell
+
+- **WHEN** the toolchain's script gives each shell that enters it another
+  `SHELL_TOKEN`, and the run prints its own, in the sandbox or out of it
+- **THEN** the output is kept with `[redacted: SHELL_TOKEN]` in its place
+  (`a_secret_made_anew_by_each_shell_is_taken_out_in_the_sandbox_or_out_of_it`
+  in `crates/sluice/tests/end_to_end/processes.rs`)
+
+### Requirement: An output whose toolchain is not known is kept back
+
+Where what the toolchain gave a run is not known, its output SHALL be
+kept with a last line that says so, and what is handed over or posted
+SHALL say where it is kept and hold none of it.
+
+#### Scenario: A run of an older sluice
+
+- **WHEN** a run's folder holds what its toolchain printed and not what
+  that gave the run
+- **THEN** the words say that the variables are not known and where the
+  output is kept (`an_output_is_kept_back_where_its_toolchain_is_not_known`
+  in `crates/sluice/src/failed_output.rs`)
+
+### Requirement: Settings that do not read keep the output back
+
+Where the host's settings do not read, the words SHALL say where the
+output is kept and hold none of it.
+
+#### Scenario: Settings that do not read
+
+- **WHEN** the host's settings file does not read as the failure is
+  handed over
+- **THEN** the words say where the output is kept, and hold none of it
+  (`an_output_is_kept_back_where_the_settings_do_not_read` in
+  `crates/sluice/src/failed_output.rs`)
 
 ### Requirement: No event holds the output handed over
 

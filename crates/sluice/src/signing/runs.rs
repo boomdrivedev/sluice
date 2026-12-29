@@ -37,6 +37,14 @@ pub enum SignerKey {
     /// `None` where the policy's table or the branch's remote names none,
     /// which verifies nothing.
     Keyless(Option<crate::profiles::github::keyless::Identity>),
+    /// A key of AWS's key service, by its ARN, verified with the public half
+    /// that the policy names beside it, with no call to AWS.
+    Kms {
+        arn: String,
+        public: Box<p256::ecdsa::VerifyingKey>,
+        /// A digest of the ARN and the half as the policy names them.
+        digest: String,
+    },
 }
 
 /// The fingerprint of `key`, `SHA256:…`.
@@ -58,6 +66,16 @@ impl SignerKey {
         })
     }
 
+    /// The key of AWS's key service that a policy names by its ARN and its
+    /// public half in base64.
+    pub fn kms(arn: &str, public: &str) -> Result<SignerKey> {
+        Ok(SignerKey::Kms {
+            arn: arn.into(),
+            public: Box::new(super::kms::public_half(public)?),
+            digest: sha256_hex(format!("{arn}\n{public}\n").as_bytes()),
+        })
+    }
+
     /// Whether the key of the fingerprint `key` is among those listed: a
     /// signature it makes verifies, and a host may take a run only with a
     /// listed key
@@ -72,6 +90,9 @@ impl SignerKey {
             // (`a-launched-run-runs-in-one-job-and-is-signed-in-another`);
             // its signer is listed by its identity, so a job may claim.
             SignerKey::Keyless(identity) => identity.is_some(),
+            // The pool's sign project alone uses it, and no host claims a
+            // run with it.
+            SignerKey::Kms { .. } => false,
         }
     }
 
@@ -81,8 +102,19 @@ impl SignerKey {
         match self {
             SignerKey::Ssh { digest, .. } => digest,
             SignerKey::Keyless(identity) => identity.as_ref().map_or("", |i| &i.uri),
+            SignerKey::Kms { digest, .. } => digest,
         }
     }
+}
+
+/// Who reads a signed run: what its repository is compared with.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Reader<'a> {
+    /// The address of the reader's own repository, `None` where it has none.
+    pub repository: Option<&'a Address>,
+    /// The [`fingerprint`] of the key that the reading computer signs with,
+    /// the one key whose runs count where neither repository has an address.
+    pub own_key: Option<&'a str>,
 }
 
 /// The results of `run`, when `key` signed it and its statement is a run's.
@@ -96,21 +128,16 @@ impl SignerKey {
 /// workflow's is the material beside it.
 ///
 /// A run counts for the repository that it names and for no other, since one
-/// key can sign for many: `repository` is the address of the reader's own,
-/// `None` where it has none.
-///
-/// A result that names files has them, with the [`name`] of the signed result.
-/// Whether they were pushed is on the record of the run's end, and never here.
+/// key can sign for many ([`Run::is_of_repository`]).
 pub fn verify(
     signer: &str,
     key: &SignerKey,
-    repository: Option<&Address>,
+    reader: Reader<'_>,
     run: &SignedRun,
 ) -> Result<Vec<ResultLine>> {
-    let envelope = envelope(run);
-    let principal = match key {
+    let by = match key {
         SignerKey::Ssh { allowed, .. } => {
-            let by = ssh::verify(&envelope, allowed)?;
+            let by = ssh::verify(&envelope(run), allowed)?;
             Some(by.ok_or_else(|| anyhow!("no key {signer} lists signed it"))?)
         }
         // Verified against the roots sluice carries, by the signer's
@@ -120,16 +147,35 @@ pub fn verify(
             let identity = identity.as_ref().ok_or_else(|| {
                 anyhow!("[signers.{signer}] github names no workflow and ref this host can verify")
             })?;
-            keyless::verify(&envelope, identity)?;
+            keyless::verify(&envelope(run), identity)?;
+            None
+        }
+        SignerKey::Kms { arn, public, .. } => {
+            super::kms::verify(&envelope(run), arn, public)?;
             None
         }
     };
+    results_in(signer, by, reader, run)
+}
+
+/// The results of `run`, whose signature by `signer` holds: `by` the key that
+/// made it, `None` for a workflow's.
+///
+/// A result that names files has them, with the [`name`] of the signed result.
+/// Whether they were pushed is on the record of the run's end, and never here.
+fn results_in(
+    signer: &str,
+    by: Option<&ssh::Allowed>,
+    reader: Reader<'_>,
+    run: &SignedRun,
+) -> Result<Vec<ResultLine>> {
     let signed = name(run)?;
-    let run = Statement::from_envelope(&envelope)
+    let run = Statement::from_envelope(&envelope(run))
         .and_then(|s| s.run())
         .context("the signed statement is no run's")?;
-    run.is_of_repository(repository)?;
-    let who = match principal {
+    let by_own_key = by.is_some_and(|by| reader.own_key == Some(&fingerprint(&by.key)));
+    run.is_of_repository(reader.repository, by_own_key)?;
+    let who = match by {
         Some(allowed) => allowed.principal.clone(),
         None => run.claim.clone().unwrap_or_else(|| signer.to_string()),
     };
@@ -242,11 +288,29 @@ pub fn signed_runs(envelope: Envelope) -> Vec<SignedRun> {
     of_each.collect()
 }
 
-/// The signed results that `bundle` holds, a forge's signature by `signer`
-/// of a run, as the event of the results records them. Refused where what
-/// proves the signature is larger than an event holds.
+/// The signed results that `bundle` holds, a pool's signature by `signer`
+/// of a run, as the event of the results records them: a forge's bundle, or
+/// the [`stored`] form that a pool's own key signed, whose one signature names
+/// `signer`. Refused where what proves the signature is larger than an event
+/// holds.
 pub fn bundled_run(signer: &str, bundle: &[u8]) -> Result<SignedRun> {
-    let run = signed_runs(keyless::envelope_of(signer, bundle)?).pop();
+    let envelope = match serde_json::from_slice::<Envelope>(bundle) {
+        Ok(envelope) => {
+            let [by] = &envelope.signatures[..] else {
+                bail!("the signed result does not hold one signature");
+            };
+            // Its name is in the bytes that were pushed beside its files.
+            if by.signer != signer {
+                bail!(
+                    "the signed result is signed as {:?}, and its pool signs as {signer:?}",
+                    by.signer
+                );
+            }
+            envelope
+        }
+        Err(_) => keyless::envelope_of(signer, bundle)?,
+    };
+    let run = signed_runs(envelope).pop();
     let run = run.context("the signed result holds no signature")?;
     let proof = run.material.as_ref().map_or(0, |m| proof_of(m).len());
     if proof > PROOF_MOST {
@@ -487,9 +551,17 @@ mod tests {
         super::sign(signer, Some(&shop()), lines, key)
     }
 
+    /// A reader in the repository at `address`, whose computer signs nothing.
+    fn of(address: &Address) -> Reader<'_> {
+        Reader {
+            repository: Some(address),
+            own_key: None,
+        }
+    }
+
     /// [`super::verify`] in the repository of these tests.
     fn verify(signer: &str, key: &SignerKey, run: &SignedRun) -> Result<Vec<ResultLine>> {
-        super::verify(signer, key, Some(&shop()), run)
+        super::verify(signer, key, of(&shop()), run)
     }
 
     /// The results of `envelope`, whose one signature is of `key`'s signer.
@@ -627,7 +699,7 @@ mod tests {
         assert_eq!(verify("box", &listed, &own).unwrap().len(), 1);
         let theirs = super::sign("box", Some(&site), line(), &key).unwrap();
         assert_eq!(
-            super::verify("box", &listed, Some(&site), &theirs[0])
+            super::verify("box", &listed, of(&site), &theirs[0])
                 .unwrap()
                 .len(),
             1,
@@ -647,6 +719,61 @@ mod tests {
         let unnamed = signed_runs(unnamed).remove(0);
         let said = format!("{:#}", verify("box", &listed, &unnamed).unwrap_err());
         assert!(said.contains("missing field `repository`"), "{said}");
+    }
+
+    /// Two repositories with no address take none of each other's runs but the
+    /// reading computer's own: a run that names none counts by the reader's own
+    /// key, and by no other that the policy lists.
+    #[test]
+    fn a_run_with_no_address_counts_by_the_readers_own_key_alone() {
+        let (own, other) = (ssh_key(), ssh_key());
+        let line = || vec![ran("a:test", Outcome::Pass)];
+        let fingerprint = fingerprint(own.public_key());
+        let reads = |k: &ssh_key::PrivateKey, own_key: Option<&str>| {
+            let run = super::sign("box", None, line(), k).unwrap().remove(0);
+            let reader = Reader {
+                repository: None,
+                own_key,
+            };
+            super::verify("box", &listed("box", k), reader, &run)
+        };
+        assert_eq!(reads(&own, Some(&fingerprint)).unwrap().len(), 1);
+        for (k, own_key) in [(&other, Some(&*fingerprint)), (&own, None)] {
+            let said = format!("{:#}", reads(k, own_key).unwrap_err());
+            assert!(said.contains("another key than this computer's"), "{said}");
+        }
+    }
+
+    /// A workflow that another repository calls signs as the repository that
+    /// holds it, so its signature is the signer's own and true, and the run is
+    /// of the caller. It counts there and nowhere else, and never where neither
+    /// has an address. No test can sign as a workflow, so this one begins where
+    /// the signature is found to hold.
+    #[test]
+    fn a_workflows_run_of_another_repository_is_refused_though_its_signature_holds() {
+        let site = Address::parse("https://github.com/acme/site").unwrap();
+        let signed_for = |repository: Option<&Address>| {
+            let lines = [ran("a:test", Outcome::Pass)];
+            let statement = statements(repository, &lines).unwrap().remove(0);
+            let mut envelope = statement.envelope().unwrap();
+            envelope.signatures.push(Signature {
+                keyid: String::new(),
+                sig: "c2ln".into(),
+                signer: "forge".into(),
+                material: Some(json!({})),
+            });
+            signed_runs(envelope).remove(0)
+        };
+        let theirs = signed_for(Some(&site));
+        let counts = |reader: Reader<'_>, run: &SignedRun| results_in("forge", None, reader, run);
+        assert_eq!(counts(of(&site), &theirs).unwrap().len(), 1);
+        let said = format!("{:#}", counts(of(&shop()), &theirs).unwrap_err());
+        assert!(said.contains("https://github.com/acme/site"), "{said}");
+        let nowhere = Reader {
+            repository: None,
+            own_key: Some("SHA256:own"),
+        };
+        assert!(counts(nowhere, &signed_for(None)).is_err());
     }
 
     /// run-signing's "A run that names its files counts as the same run
@@ -741,6 +868,53 @@ mod tests {
                 ("c:test".into(), localhost, true, Some("sb1:g1".into())),
             ]
         );
+    }
+
+    /// A run that a key of AWS's key service signed reads verified from the
+    /// ARN and the public half that the policy names, and nothing else; one
+    /// that another key signed, under either ARN, counts for nothing; and a
+    /// half that is no point of the curve makes no signer.
+    #[test]
+    fn a_kms_signers_run_verifies_from_the_policy_alone() {
+        use crate::signing::kms::{
+            self,
+            tests::{listed, service_signs, KEY},
+        };
+        let new = || p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+        let (key, stranger) = (new(), new());
+        let signed = |by: &p256::ecdsa::SigningKey, arn: &str| {
+            let mut e = Statement::of(&crate::signing::statement::tests::run())
+                .unwrap()
+                .envelope()
+                .unwrap();
+            kms::sign_with(&mut e, "aws", arn, |d| Ok(service_signs(by, d))).unwrap();
+            signed_runs(e).pop().unwrap()
+        };
+        let policys = SignerKey::kms(KEY, &listed(&key)).unwrap();
+        let lines = verify("aws", &policys, &signed(&key, KEY)).unwrap();
+        let seen: Vec<(&str, Outcome)> = lines.iter().map(|l| (&l.task[..], l.outcome)).collect();
+        assert_eq!(
+            seen,
+            [("cli:build", Outcome::Pass), ("cli:test", Outcome::Fail)]
+        );
+        assert!(lines.iter().all(|l| l.signer.as_deref() == Some("aws")));
+        // As an event keeps it, with no proof beside it.
+        assert_eq!(signed(&key, KEY).material, None);
+
+        let other = KEY.replace("1234abcd", "9999abcd");
+        for run in [signed(&stranger, KEY), signed(&key, &other)] {
+            assert!(verify("aws", &policys, &run).is_err());
+        }
+        let theirs = SignerKey::kms(KEY, &listed(&stranger)).unwrap();
+        assert_ne!(
+            theirs.digest(),
+            policys.digest(),
+            "another half, another key"
+        );
+        assert!(!policys.lists(KEY));
+        let mut off = STANDARD.decode(listed(&key)).unwrap();
+        *off.last_mut().unwrap() ^= 1;
+        assert!(SignerKey::kms(KEY, &STANDARD.encode(off)).is_err());
     }
 
     /// A bundle of the public-good instance, issued to prefix-dev's

@@ -153,7 +153,9 @@ from the runner's cache SHALL name no file.
 
 A host SHALL copy a run's files into a folder that no check can write. The
 copy SHALL be able to read only what the run's checks could read, and to
-write that folder alone.
+write that folder alone. A file that moon keeps by digest SHALL be read only
+as a regular file inside moon's store, every link followed, and taken only
+with the digest and the size that moon's manifest gives it.
 
 #### Scenario: A file that the check could not read
 
@@ -230,6 +232,23 @@ row and blame nobody. In a pool the job SHALL fail and its claim lapse.
 
 - **WHEN** the files of one run are 3 GiB
 - **THEN** no command runs, and the run is lost with the size and the bound
+
+### Requirement: A failed push's words hold no secret
+
+What a push that failed said SHALL be cleaned, on the computer that ran
+it and before it is cut, of the secrets that a failed check's output is
+cleaned of, in the same forms
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+Where the host's settings do not read, its words SHALL say that what it
+said is not shown.
+
+#### Scenario: The registry's refusal repeats a password
+
+- **WHEN** the push exits 1 and prints a value that the host's
+  `[[caches]]` give every run as `CACHE_PASSWORD`
+- **THEN** the run's record and a pool job's log hold `[redacted]` in its
+  place (`a_failed_pushs_words_hold_no_secret` in
+  `crates/sluice/src/run_push.rs`)
 
 ### Requirement: A saved answer of a run whose push failed does not count
 

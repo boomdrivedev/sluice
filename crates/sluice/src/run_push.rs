@@ -28,6 +28,7 @@ use weir_resident::children::{Call, Halt};
 use weir_resident::tasks::Tasks;
 
 use crate::programs::Programs;
+use crate::scrub::{Scrub, NOT_SHOWN};
 use crate::signing::runs;
 use crate::Locked as _;
 
@@ -122,7 +123,63 @@ pub fn push(
         .arg(command.replace("{folder}", &shell_word(folder)))
         .current_dir(&checkout.path)
         .envs(&checkout.env);
-    let call = Call::new("the push of the run's files", shell, within);
+    ended(programs, command, shell, within, halt)
+}
+
+/// Refuses `command` where a shell would read more in it than words between
+/// spaces: the push of a pool whose machine starts it with none.
+pub fn no_shell(command: &str) -> Result<&str> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || " {}-_./:=@,+%".contains(c);
+    if command.trim().is_empty()
+        || command.starts_with(['-', '/', '.'])
+        || !command.chars().all(plain)
+    {
+        bail!(
+            "{command:?} is not a program of the image and its words, with no quote and no sign \
+             of a shell"
+        );
+    }
+    Ok(command)
+}
+
+/// Run `command`, a pool's own push that [`no_shell`] took, as [`push`]
+/// does, but with no shell: its words are what stands between its spaces,
+/// `{folder}` within a word is `folder`, and the program is the one on
+/// `path`, the image's own `PATH`, whatever the checkout holds. It gets the
+/// variables `own`, which the pool's machine fixes, beside this process's.
+pub fn push_with_no_shell(
+    programs: &Programs,
+    command: &str,
+    folder: &Path,
+    checkout: &Path,
+    path: &std::ffi::OsStr,
+    own: &[(&str, &str)],
+    halt: &Halt,
+) -> Pushed {
+    let folder = folder.display().to_string();
+    let mut words = command.split_whitespace();
+    let name = words.next().unwrap_or_default();
+    let mut on_path = std::env::split_paths(path).filter(|p| p.is_absolute());
+    let Some(program) = on_path.find_map(|p| Some(p.join(name)).filter(|p| p.is_file())) else {
+        return Pushed::Failed(format!("{name} is no program on the PATH of this image"));
+    };
+    let mut started = programs.command(program);
+    started
+        .args(words.map(|word| word.replace("{folder}", &folder)))
+        .envs(own.iter().copied())
+        .current_dir(checkout);
+    ended(programs, command, started, WITHIN, halt)
+}
+
+/// `started`, the push `command`, run to its end.
+fn ended(
+    programs: &Programs,
+    command: &str,
+    started: std::process::Command,
+    within: Duration,
+    halt: &Halt,
+) -> Pushed {
+    let call = Call::new("the push of the run's files", started, within);
     let ended = match programs.ended_unless(call, halt) {
         Ok(ended) => ended,
         Err(e) => return Pushed::Failed(format!("{command} could not start: {e}")),
@@ -146,18 +203,29 @@ pub fn push(
 }
 
 /// What a push said on its error stream, or on its output where it said
-/// nothing there: the end of it.
+/// nothing there: the end of it. It goes into the run's record and a pool
+/// job's log, so it is cleaned of the secrets this computer holds before it
+/// is cut (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
 fn said(errors: &[u8], output: &[u8]) -> String {
+    said_by(errors, output, Scrub::here())
+}
+
+/// As [`said`], cleaned by `scrub`; none of it where that does not read.
+fn said_by(errors: &[u8], output: &[u8], scrub: Result<Scrub>) -> String {
+    let Ok(scrub) = scrub else {
+        return NOT_SHOWN.into();
+    };
     let errors = String::from_utf8_lossy(errors);
     let output = String::from_utf8_lossy(output);
     let said = match errors.trim() {
         "" => output.trim(),
         errors => errors,
     };
+    let said = scrub.scrub(said);
     let past = said.chars().count().saturating_sub(SAID_MOST);
     match said.char_indices().nth(past).filter(|_| past > 0) {
         Some((at, _)) => format!("…{}", &said[at..]),
-        None => said.to_string(),
+        None => said,
     }
 }
 
@@ -502,6 +570,27 @@ mod tests {
         }
     }
 
+    /// What a push that failed said holds no secret the host gives its runs,
+    /// one that the cut falls inside among them, and none of it is given
+    /// where the host's settings do not read.
+    #[test]
+    fn a_failed_pushs_words_hold_no_secret() {
+        let made = "made-up-by-this-test";
+        let scrub = || {
+            let given = [("CACHE_PASSWORD".to_string(), made.to_string())];
+            Ok(Scrub::with(std::iter::empty(), given.into_iter()))
+        };
+        let refused = format!("refused {made}\n");
+        let clean = "refused [redacted]";
+        assert_eq!(said_by(refused.as_bytes(), b"", scrub()), clean);
+        assert_eq!(said_by(b"", refused.as_bytes(), scrub()), clean);
+        let long = format!("{made}{}", "x".repeat(SAID_MOST - 5));
+        let said = said_by(long.as_bytes(), b"", scrub());
+        assert!(!said.contains("test"), "{said}");
+        let unread = said_by(refused.as_bytes(), b"", Err(anyhow::anyhow!("unread")));
+        assert_eq!(unread, NOT_SHOWN);
+    }
+
     /// satisfies: `a-run-takes-the-same-steps-on-every-machine@3b672e481dce`:
     /// a push gets one folder of the files that the signed result names, each
     /// with the digest that it gives, and the signed result in its stored
@@ -567,6 +656,67 @@ mod tests {
             std::os::unix::fs::symlink("/etc/hosts", from.join("aa11.link")).unwrap();
             let (words, _) = refused(&signed(&[("aa11.link", "x")]), 1 << 20);
             assert!(words.contains("no regular file"), "{words}");
+        })
+    }
+
+    /// A pool's own push starts with no shell: each word is one argument, the
+    /// folder within its word, and the program is the image's, though the
+    /// checkout holds one of its name. A command that a shell would read more
+    /// in is refused.
+    #[test]
+    fn the_sign_build_runs_the_pools_push_command_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        crate::in_kit(|kit, _| {
+            let programs = Programs::of_command().unwrap();
+            let dir = kit.state().join("pool push");
+            let (bin, checkout) = (dir.join("bin"), dir.join("checkout"));
+            let program = |dir: &Path, says: &str| {
+                fs::create_dir_all(dir).unwrap();
+                let at = dir.join("timber");
+                let text =
+                    format!("#!/bin/sh\nfor w in \"$@\"; do echo \"{says} $w\"; done >> ran\necho \"to $POOL_REGISTRY\" >> ran\n");
+                fs::write(&at, text).unwrap();
+                fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+            };
+            program(&bin, "the image's");
+            program(&checkout, "the checkout's");
+            let path = std::env::join_paths([Path::new("."), &bin, &checkout]).unwrap();
+            let run = |command: &str| {
+                let halt = Halt::default();
+                let folder = Path::new("/tmp/my run;$(touch y)");
+                let own = [("POOL_REGISTRY", "registry.example.com/acme")];
+                push_with_no_shell(&programs, command, folder, &checkout, &path, &own, &halt)
+            };
+            let command = no_shell("timber push --from={folder} x").unwrap();
+            assert_eq!(run(command), Pushed::Done);
+            assert_eq!(
+                fs::read_to_string(checkout.join("ran")).unwrap(),
+                "the image's push\nthe image's --from=/tmp/my run;$(touch y)\nthe image's x\n\
+                 to registry.example.com/acme\n"
+            );
+            assert!(!checkout.join("y").exists());
+            let Pushed::Failed(words) = run("absent push {folder}") else {
+                panic!("no program of that name is there");
+            };
+            assert!(words.contains("absent is no program"), "{words}");
+
+            for command in [
+                "",
+                "timber push '{folder}'",
+                "timber push \"{folder}\"",
+                "timber push {folder}; true",
+                "timber push {folder} && true",
+                "timber push {folder} > x",
+                "timber push $HOME",
+                "timber push `id`",
+                "timber push *",
+                "timber\npush",
+                "./timber push {folder}",
+                "/bin/timber push {folder}",
+                "-timber push",
+            ] {
+                assert!(no_shell(command).is_err(), "{command}");
+            }
         })
     }
 

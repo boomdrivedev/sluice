@@ -15201,8 +15201,13 @@ const ASKED_AT: &str = "2026-12-22T21:04:11Z";
 /// The world of [`CHECKED`] at [`ASKED_AT`], led by host `a`, and `main`'s
 /// revision in it.
 fn checked(systems: &str) -> (Fakes, Rev) {
+    checked_under(CHECKED, systems)
+}
+
+/// [`checked`], under `policy`, one written as [`CHECKED`] is.
+fn checked_under(policy: &str, systems: &str) -> (Fakes, Rev) {
     let f = Fakes::new();
-    let policy = CHECKED
+    let policy = policy
         .replace("SYSTEMS", systems)
         .replace("RUNNERS", "linux-x64 = \"ubuntu-24.04\"");
     f.world
@@ -15218,6 +15223,83 @@ fn checked(systems: &str) -> (Fakes, Rev) {
     at(&f, ASKED_AT);
     let revision = f.world.tip("main");
     (f, revision)
+}
+
+/// [`checked`], where `#check-e2e` runs after each merge.
+fn listed_after_a_merge() -> Fakes {
+    let policy = CHECKED.replace(
+        "\n[branches.main.systems_for]",
+        "after_merge = [\"#check-e2e\"]\n\n[branches.main.systems_for]",
+    );
+    let (f, _) = checked_under(&policy, "[\"linux-x64\"]");
+    f.world.stop_clock();
+    f
+}
+
+/// Merge `n` into `main`, whose required check the lead runs itself: the
+/// merged commit, which the list is then asked for at where it can be.
+fn merged(f: &Fakes, n: u32) -> Rev {
+    let unit = format!("unit/{n}");
+    let text = format!("{n}0");
+    let head = f
+        .world
+        .work(&f.world.tip("main"), &[("lib", Some(text.as_str()))]);
+    f.world.session(&unit, &unit, &head);
+    let request = sluice_core::SubmitRequest {
+        head: sluice_core::SubmitHead::Worktree(unit),
+        branch: "main".into(),
+        after: Vec::new(),
+        priority: 0,
+        subject: None,
+        trace: None,
+        drive: None,
+    };
+    let id = pool_lead(f).submit(&request).unwrap().expect("accepted").id;
+    f.world.has_room();
+    let landed = (0..10).find_map(|_| {
+        pool_lead(f).step("main").unwrap();
+        let sub = pool_lead(f).state_on("main", id).unwrap().expect("known");
+        (sub.state == sluice_core::records::State::Landed)
+            .then(|| sub.landed_as.expect("its commit"))
+    });
+    f.world.no_room();
+    let landed = landed.expect("it lands");
+    // One round asks for the list, and one gives its run to the pool.
+    for _ in 0..2 {
+        pool_lead(f).step("main").unwrap();
+    }
+    landed
+}
+
+/// The pool's job of `#check-e2e` at `revision` ended, `cli:e2e` as `passed`
+/// says and `site:e2e` with a pass, and the lead read it as it ended: the
+/// world's clock stands still.
+fn e2e_ends(f: &Fakes, revision: &Rev, passed: bool) {
+    let ended = "2026-12-22T21:15:51Z";
+    at(f, ended);
+    from_the_pool(f, revision, "cli:e2e", passed, ended, 700_000);
+    from_the_pool(f, revision, "site:e2e", true, ended, 90_000);
+    job_ends(f, &[("cli:e2e", passed), ("site:e2e", true)], "", false);
+    for _ in 0..3 {
+        pool_lead(f).step("main").unwrap();
+    }
+}
+
+/// `#check-e2e` failed at the first of three merges, runs at the second, and
+/// the third is merged since: those three commits.
+fn failed_after_a_merge(f: &Fakes) -> [Rev; 3] {
+    let a = merged(f, 1);
+    e2e_ends(f, &a, false);
+    let b = merged(f, 2);
+    at(f, "2026-12-22T21:31:05Z");
+    let running = sluice_seams::Job::Running {
+        since: "2026-12-22T21:31:04Z".into(),
+    };
+    let claim = f.world.launches().last().expect("dispatched").claim.clone();
+    f.world.move_job(&claim, running);
+    pool_lead(f).step("main").unwrap();
+    let c = merged(f, 3);
+    [a, b, c]
 }
 
 /// The world's clock moved on to `when`.
@@ -15654,6 +15736,143 @@ fn a_check_asked_again_is_refused_and_suggested_whole() {
     let args = [short, "--check", "cli:tools", "--again", "--wait"];
     let (code, out, _) = check(&f, &args, |_| false);
     assert_eq!(code, sluice::STOPPED, "the pass there ends no wait: {out}");
+}
+
+/// satisfies: after-merge-checks, "A commit between two runs of the list reads
+/// passed over": `sluice check --status` says so with the commit that ran in
+/// its place, and prints the document that the site shows.
+#[test]
+fn check_status_shows_a_commit_passed_over() {
+    let none = |_| -> bool { panic!("it does not wait") };
+    let f = listed_after_a_merge();
+    let a = merged(&f, 1);
+    let b = merged(&f, 2);
+    let d = merged(&f, 3);
+    let status = |r: &Rev, json: bool| {
+        let mut args = vec![r.as_str(), "--check", "#check-e2e", "--status"];
+        args.extend(json.then_some("--json"));
+        let (code, out, _) = check(&f, &args, none);
+        assert_eq!(code, 0, "{out}");
+        out
+    };
+    let out = status(&b, false);
+    assert!(
+        out.ends_with("not asked\n"),
+        "the list is at the first: {out}"
+    );
+    e2e_ends(&f, &a, true);
+    assert_eq!(
+        status(&b, false),
+        format!(
+            "{}, landed on main\n  #check-e2e  linux-x64  passed over\n    {} runs in its place\n",
+            b.short(),
+            d.short()
+        )
+    );
+    let mut expected = example("passed_over", &b);
+    assert_eq!(
+        expected["checks"][0]["ran_at"].as_str().unwrap().len(),
+        40,
+        "a whole commit"
+    );
+    expected["checks"][0]["ran_at"] = d.as_str().into();
+    let shown: serde_json::Value = serde_json::from_str(&status(&b, true)).unwrap();
+    assert_eq!(shown, expected);
+}
+
+/// satisfies: after-merge-checks, "The status shows where the list stands", "A
+/// failure after a merge stands on the branch": `sluice status <branch>`
+/// prints both, and `--json` the document that the site shows.
+#[test]
+fn status_shows_the_checks_after_a_merge() {
+    let f = listed_after_a_merge();
+    let [a, b, c] = failed_after_a_merge(&f);
+    let (code, out) = sluice(&f, &["status", "main"]);
+    assert_eq!(code, 0, "{out}");
+    let shown = format!(
+        "\nafter each merge, at {}:\n\
+         \x20 #check-e2e  linux-x64  pool forge  running\n\
+         \x20 next at {}, once these end\n\
+         failed after a merge, and not passed since:\n\
+         \x20 #check-e2e  at {}  cli:e2e failed\n\
+         \x20   | https://github.com/acme/widget/actions/runs/18234567890\n",
+        b.short(),
+        c.short(),
+        a.short()
+    );
+    assert!(out.contains(&shown), "{out}");
+
+    let read = |f: &Fakes| -> serde_json::Value {
+        let (code, out) = sluice(f, &["status", "main", "--json"]);
+        assert_eq!(code, 0, "{out}");
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["after_merge"].clone()
+    };
+    let path = format!(
+        "{}/tests/docs/status/after_merge.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut text = std::fs::read_to_string(path).unwrap();
+    for (example, rev) in [
+        ("4f1c9ae2b7d05c3e8a61f94d20b8e7c3a5d6f018", &a),
+        ("b7d2e94c1f8a3650be47d92c08f1a5e63d7b4c20", &b),
+        ("91ac3f05d8e27b6c4a1f03e9d75b82c6f4e0a913", &c),
+    ] {
+        assert!(text.contains(example));
+        text = text.replace(example, rev.as_str());
+    }
+    let mut expected: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let shown = read(&f);
+    // The lead asked when the run at the first ended.
+    expected["checks"][0]["runs"][0]["asked_at"] = "2026-12-22T21:15:51Z".into();
+    assert_eq!(shown, expected);
+
+    // A branch with no list says nothing of one.
+    let (f, _) = checked("[\"linux-x64\"]");
+    merged(&f, 1);
+    assert!(read(&f).is_null());
+    let (_, out) = sluice(&f, &["status", "main"]);
+    assert!(!out.contains("after each merge"), "{out}");
+    assert!(!out.contains("failed after a merge"), "{out}");
+}
+
+/// satisfies: overview, "A branch gives what failed after a merge".
+#[test]
+fn overview_shows_what_failed_after_a_merge() {
+    let f = listed_after_a_merge();
+    let [a, ..] = failed_after_a_merge(&f);
+    let json = |f: &Fakes, args: &[&str]| -> serde_json::Value {
+        let (code, out) = sluice(f, args);
+        assert_eq!(code, 0, "{out}");
+        serde_json::from_str(&out).unwrap()
+    };
+    let own = json(&f, &["overview", "--json"])["branches"][0]["after_merge"].clone();
+    assert_eq!(own["failed"][0]["check"], "#check-e2e");
+    assert_eq!(own["failed"][0]["revision"], a.as_str());
+    assert_eq!(own, json(&f, &["status", "main", "--json"])["after_merge"]);
+    let (_, out) = sluice(&f, &["overview"]);
+    let shown = format!(
+        "\n  #check-e2e failed after the merge at {}: cli:e2e failed\n    \
+         sluice status main has its log\n",
+        a.short()
+    );
+    assert!(out.contains(&shown), "{out}");
+
+    // Read again with nothing changed, no history is walked and no runner read.
+    let s = pool_lead(&f);
+    let before = f.world.history_reads();
+    let first = s.overview(None).unwrap();
+    let reads = || (f.world.history_reads(), f.world.tasks_asked());
+    let read = reads();
+    assert!(read.0 > before, "the first read walks it");
+    assert_eq!(s.overview(None).unwrap(), first);
+    assert_eq!(reads(), read);
+
+    // A branch with no list has no such field.
+    let (f, _) = checked("[\"linux-x64\"]");
+    merged(&f, 1);
+    let doc = json(&f, &["overview", "--json"]);
+    assert_eq!(doc["branches"][0]["branch"], "main");
+    assert!(doc["branches"][0].get("after_merge").is_none(), "{doc}");
 }
 
 /// A submit to a branch whose policy names no push, where the policy of the

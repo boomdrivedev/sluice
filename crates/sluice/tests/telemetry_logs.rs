@@ -297,7 +297,7 @@ fn a_failure_s_output_is_sent_under_its_verdict_scrubbed() {
         ] {
             assert!(attr(out, key).is_some(), "no {key}: {out:?}");
         }
-        // The copy kept is the output as it was.
+        // Sending changes nothing of the copy that is kept.
         let kept = attr(out, "sluice.kept").expect("where the output is kept");
         let text = f.world.kept_log(&kept).expect("the kept output");
         assert!(text.starts_with("tests:t-a failed in "), "{text}");

@@ -533,11 +533,20 @@ fn outputs(rows: &[&Row], cx: &Context) -> String {
         return String::new();
     };
     let mut s = String::new();
+    let mut left = cx.scrub.left();
     for r in rows.iter().filter(|r| r.result != RowResult::Passed) {
-        let Some(text) = r.log.as_deref().and_then(|at| (cx.read_log)(at)) else {
+        let Some(at) = r.log.as_deref() else {
             continue;
         };
-        let tail = cx.scrub.scrub(last_lines(&text, n));
+        let Some(text) = (cx.read_log)(at) else {
+            continue;
+        };
+        // Whole before it is cut, since a cut can leave a part of a secret.
+        let text = cx.scrub.scrub_kept(&text, at);
+        let tail = last_lines(&text, n);
+        if let Some(left) = left.take() {
+            s.push_str(&format!("\n{left}\n"));
+        }
         s.push_str(&details(
             &format!("Output of {}, its last {n} lines", check(r)),
             &format!("```\n{}\n```", tail.trim_end().replace("```", "'''")),
@@ -640,7 +649,7 @@ pub fn formed_again() -> Posting {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use sluice_core::verdict_view::{Contradicted, RunShown};
     use sluice_seams::{CoveringVerdict, Rev, RunDetail};
@@ -720,7 +729,7 @@ mod tests {
         f(&cx)
     }
 
-    fn blamed() -> VerdictView {
+    pub(crate) fn blamed() -> VerdictView {
         let mut failed = row("app:test", RowResult::Failed);
         failed.took_ms = Some(123_000);
         failed.attempts = Some(2);
@@ -927,6 +936,28 @@ mod tests {
         assert!(s.contains("[redacted]\nassertion failed"), "{s}");
         assert!(!s.contains("ghp_") && !s.contains("line 1"), "{s}");
         assert!(!s.contains("is kept on the host"), "{s}");
+    }
+
+    /// A secret of several lines that the cut falls inside is not posted, its
+    /// last line, too short to be known alone, among it,
+    /// and one too short to take out is named.
+    #[test]
+    fn output_is_cleaned_before_it_is_cut() {
+        let given = [("CACHE_CREDENTIAL", "top-line\nend"), ("CACHE_KEY", "ab")]
+            .map(|(k, v)| (k.to_string(), v.to_string()));
+        let scrub = Scrub::with(std::iter::empty(), given.into_iter());
+        let names = BTreeMap::new();
+        let cx = Context {
+            names: &names,
+            repo_url: "https://github.com/o/r".into(),
+            log_lines: Some(1),
+            read_log: &|_| Some("top-line\nend".into()),
+            scrub: &scrub,
+        };
+        let s = report(&blamed(), &cx);
+        assert!(s.contains("```\n[redacted]\n```"), "{s}");
+        assert!(s.contains("gives CACHE_KEY a secret"), "{s}");
+        assert!(!s.contains("\nend\n"), "{s}");
     }
 
     #[test]

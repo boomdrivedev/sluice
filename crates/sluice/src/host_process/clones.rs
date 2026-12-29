@@ -337,6 +337,7 @@ mod tests {
     use super::*;
     use crate::profiles::pushed_refs::fake::Remotes;
     use crate::profiles::pushed_refs::{Call, Reach, Reached, Transport, Tried};
+    use crate::profiles::repository_address::{self, SshHost};
     use crate::scratch_repo::ScratchRepo;
 
     const MINUTE: Duration = Duration::from_secs(60);
@@ -359,6 +360,14 @@ mod tests {
 
         fn reached(&self, git_dir: &Path, url: &str) -> Reached {
             self.way.reached(git_dir, url)
+        }
+
+        fn settings(&self, git_dir: &Path) -> Result<repository_address::Settings> {
+            self.way.settings(git_dir)
+        }
+
+        fn ssh(&self, settings: &repository_address::Settings, host: &SshHost) -> Result<String> {
+            self.way.ssh(settings, host)
         }
     }
 

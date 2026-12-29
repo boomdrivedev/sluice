@@ -2308,6 +2308,7 @@ async fn serve(
     // and looked at as it starts.
     upkeep.scan();
     upkeep.runs();
+    upkeep.service();
     // The store of each drive a `host.toml` names is open from its start,
     // and its asks followed.
     serve_asks(hosting);
@@ -2534,6 +2535,7 @@ async fn serve(
                     return end(hosting).await;
                 }
                 take_up.look(hosting);
+                upkeep.service();
                 upkeep.scan();
                 serve_asks(hosting);
                 runs_changed(hosting, &upkeep);
@@ -3558,6 +3560,7 @@ fn results_of(
         Some(&hosting.stores),
         &hosting.programs,
     )?;
+    bound.git.reads();
     bound.state.results_for(branch, ask)
 }
 
@@ -3579,6 +3582,7 @@ fn measured_of(
         Some(&hosting.stores),
         &hosting.programs,
     )?;
+    bound.git.reads();
     results::measured(&*bound.state, branch, tasks)
 }
 
