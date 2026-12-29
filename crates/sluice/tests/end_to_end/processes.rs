@@ -60,6 +60,7 @@ fn request(place: &Path, script: &str, limit: Option<u64>) -> Request {
         watch: None,
         check_variable: None,
         cgroup: None,
+        door: None,
     }
 }
 
@@ -748,9 +749,10 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
 /// A check, in the sandbox and under the open executor alike, reaches no
 /// socket on which sluice's host process takes commands, by a program of its
 /// own or by sluice's, which says so at once. git's hook asks on the socket
-/// of its own, so a write the check makes is judged there: one to a branch of
-/// its own passes and one to a protected branch is refused, whatever the
-/// policy's `network` says. A folder of `[credentials] deny` keeps its socket
+/// of its own, so a write that an open check makes is judged there: one to a
+/// branch of its own passes and one to a protected branch is refused. A
+/// sandboxed check does not reach that socket: its own door is
+/// `a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own`'s. A folder of `[credentials] deny` keeps its socket
 /// from both. In the sandbox a server's
 /// socket is refused, but for the one that the computer's settings give and
 /// the check's own, whatever address the policy lets it reach. Each refusal
@@ -874,25 +876,27 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
         };
         for kind in kinds {
             let branch = format!("made/{kind}");
-            for (n, cmd) in [
+            let mut asked = vec![
                 kept(&commands),
                 drains.clone(),
-                reaches(&hook),
-                writes(&branch),
-                refused.clone(),
                 kept(&denied_at),
                 reaches(&given_at),
-                match *kind {
-                    "open" => reaches(&other_at),
-                    _ => kept(&other_at),
-                },
-            ]
-            .iter()
-            .enumerate()
-            {
+            ];
+            asked.extend(match *kind {
+                "open" => vec![
+                    reaches(&hook),
+                    writes(&branch),
+                    refused.clone(),
+                    reaches(&other_at),
+                ],
+                _ => vec![kept(&hook), kept(&other_at)],
+            });
+            for (n, cmd) in asked.iter().enumerate() {
                 passes(&format!("{kind}{n}"), kind, None, cmd);
             }
-            assert_eq!(repo.rev(&branch), head);
+            if *kind == "open" {
+                assert_eq!(repo.rev(&branch), head);
+            }
             assert_eq!(repo.rev("bolt/x"), tip, "a check moved a protected branch");
         }
         // Linux has no sandbox, and reports no refusal.
@@ -909,33 +913,18 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
         .into_iter()
         .enumerate()
         {
-            // A commit in the run's checkout, on a branch of its own.
-            let branch = format!("committed/{n}");
-            let commits = format!(
-                "{told}git checkout -q -B '{branch}' unit/a && \
-                 git -c user.name=check -c user.email=check@example.invalid \
-                 commit -q --allow-empty -m 'a check commits'"
-            );
             for (m, cmd) in [
                 kept(&commands),
                 kept(&denied_at),
                 kept(&other_at),
                 reaches(&given_at),
-                reaches(&hook),
-                commits,
-                refused.clone(),
+                kept(&hook),
             ]
             .iter()
             .enumerate()
             {
                 passes(&format!("n{n}{m}"), "sandbox", network, cmd);
             }
-            assert_eq!(repo.rev(&format!("{branch}^")), head, "{network:?}");
-            assert_eq!(
-                repo.rev("bolt/x"),
-                tip,
-                "{network:?}: a protected branch moved"
-            );
         }
 
         for (n, (kind, at, named, way)) in [
@@ -970,6 +959,128 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
                     assert!(words.contains(way), "{words}");
                 }
                 unread => panic!("{kind}: no refusal was read: {unread:?}"),
+            }
+        }
+    });
+}
+
+/// A sandboxed run that the host process starts asks at a door of its own,
+/// whatever the policy's `network` says: a commit on a branch of its own
+/// passes and a write to a protected branch is refused. A write in another
+/// repository that has sluice's hook is refused there, to any branch, and the
+/// same write of an open run passes. The hook's common socket and the door of
+/// a run that has ended do not answer it, and its own door is gone with it
+/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+#[cfg(all(feature = "tools", target_os = "macos"))]
+#[test]
+fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
+    support::in_kit(|kit| {
+        use crate::git::{guarded, sluice_bin, sluice_command, sluice_in};
+        let repo = guarded(&kit, "e2e-door");
+        let policy = std::fs::read_to_string(repo.dir().join(".config/sluice.toml")).unwrap();
+        for (base, executor) in [
+            ("bolt/open", "kind = \"open\""),
+            ("bolt/unset", "kind = \"sandbox\""),
+            ("bolt/sealed", "kind = \"sandbox\"\nnetwork = false"),
+            ("bolt/local", "kind = \"sandbox\"\nnetwork = \"localhost\""),
+            ("bolt/any", "kind = \"sandbox\"\nnetwork = true"),
+        ] {
+            let policy = format!("{policy}\n[executor]\n{executor}\n");
+            repo.branch(base, "main", &[(".config/sluice.toml", Some(&policy))]);
+        }
+        repo.git(&["switch", "-q", "main"]);
+        let like = sluice_command(&repo, sluice_bin(), "no-state", &[]);
+        let _host = support::daemon_like(&kit, &like);
+        let out = sluice_in(&repo, sluice_bin(), "no-state", &["protect"]);
+        assert!(out.status.success(), "{out:?}");
+        let env = support::env_of(&like);
+        let client = sluice::host_process::client::Client::new(sluice_bin(), env.clone()).unwrap();
+        let hook = client.paths().hook.clone();
+        // Another repository, in the checkout, where a sandboxed run may
+        // write, its hook the same sluice's.
+        let second = repo.dir().join("second");
+        repo.git(&["init", "-q", "second"]);
+        let mut protects = sluice_command(&repo, sluice_bin(), "no-state", &["protect"]);
+        protects.current_dir(&second);
+        let out = repo.programs().output("sluice", protects).unwrap();
+        assert!(out.status.success(), "{out:?}");
+
+        // A run keeps none of these, so its hook is told where the test's own
+        // host process is.
+        let mut told = String::new();
+        for name in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "SLUICE_USER_SCRATCH"] {
+            let (_, value) = env.iter().find(|(k, _)| k == name).expect("set");
+            told.push_str(&format!("export {name}='{}'; ", value.to_string_lossy()));
+        }
+        let commit = "git -c user.name=check -c user.email=check@example.invalid \
+                      commit -q --allow-empty -m 'a check commits'";
+        let refused = |write: &str, words: &str| {
+            format!(
+                "if said=$({write} 2>&1); then exit 1; fi; echo \"$said\"; \
+                 case \"$said\" in *'{words}'*) exit 0;; esac; exit 1"
+            )
+        };
+        let connects = |at: &str| {
+            format!(
+                "/usr/bin/perl -MIO::Socket::UNIX -e \
+                 'IO::Socket::UNIX->new(Peer => $ARGV[0]) or die \"$ARGV[0]: $!\\n\"' {at}"
+            )
+        };
+        let (common, door) = (
+            connects(&format!("'{}'", hook.display())),
+            connects("\"${SLUICE_RUN_DOOR#*:}\""),
+        );
+        let tip = repo.rev("bolt/x");
+        for base in [
+            "bolt/unset",
+            "bolt/sealed",
+            "bolt/local",
+            "bolt/any",
+            "bolt/open",
+        ] {
+            let open = base == "bolt/open";
+            let branch = format!("committed/{}", base.trim_start_matches("bolt/"));
+            let in_second = format!("cd second && {commit}");
+            let mut scripts = vec![
+                format!("git checkout -q -B '{branch}' unit/a && {commit}"),
+                refused(
+                    "git branch -f bolt/x unit/a",
+                    "bolt/x is protected by sluice",
+                ),
+            ];
+            scripts.extend(match open {
+                true => vec![
+                    in_second,
+                    common.clone(),
+                    "[ -z \"${SLUICE_RUN_DOOR:-}\" ]".into(),
+                ],
+                false => vec![
+                    format!(
+                        "cd second && {}",
+                        refused(commit, "the repository of its own checkout alone")
+                    ),
+                    format!("! {common}"),
+                    door.clone(),
+                ],
+            });
+            for script in scripts {
+                let script = format!("{told}{script}");
+                let args = ["exec", base, "--", "/bin/sh", "-c", script.as_str()];
+                let out = sluice_in(&repo, sluice_bin(), "no-state", &args);
+                assert!(out.status.success(), "{base}: {script}: {out:?}");
+            }
+            assert_eq!(
+                repo.rev(&format!("{branch}^")),
+                repo.rev("unit/a"),
+                "{base}"
+            );
+            assert_eq!(repo.rev("bolt/x"), tip, "{base}: a protected branch moved");
+        }
+        // Each run's door goes with the run.
+        for entry in std::fs::read_dir(hook.parent().unwrap()).unwrap() {
+            let at = entry.unwrap().path();
+            if at != hook {
+                support::until_path(&kit, &at, false);
             }
         }
     });

@@ -741,6 +741,9 @@ struct Reach {
     /// The computer's credentials, which it never reaches, whatever else the
     /// profile opens.
     credentials: Kept,
+    /// The run's own door, where the git hook of its writes asks sluice's
+    /// host process; the hook's common socket is refused as any other is.
+    door: Option<PathBuf>,
 }
 
 /// A sandboxed run's profile, and the grant it gives.
@@ -775,7 +778,8 @@ impl Reach {
 /// `Localhost`, listening and connecting on localhost only, by address or
 /// by name, and no other connection (name lookups included); any other,
 /// every address, and of the unix sockets [`SYSTEM_SOCKETS`] and the run's
-/// own alone; and, whatever the network, the socket of sluice's git hook,
+/// own alone; and, whatever the network, the run's door, on which
+/// sluice's git hook asks,
 /// each of its sockets and the container engine's TCP addresses, by host and
 /// port.
 ///
@@ -869,14 +873,9 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
             ));
         }
     }
-    // The socket of sluice's git hook, whatever the network: it is sluice's
+    // The run's door, whatever the network: what is asked there is sluice's
     // own question about a git write, and it takes nothing else.
-    for s in reach
-        .credentials
-        .hook()
-        .iter()
-        .flat_map(|s| given_and_resolved(s))
-    {
+    for s in reach.door.iter().flat_map(|s| given_and_resolved(s)) {
         p.push_str(&format!(
             "(allow network-outbound (remote unix-socket (path-literal \"{}\")))\n",
             path(&Role::Hook, &s)
@@ -1979,10 +1978,12 @@ fn sandbox_profile(
     mark: Option<&str>,
     user_tmp: Option<PathBuf>,
     credentials: Kept,
+    door: Option<PathBuf>,
 ) -> Profile {
     Reach {
         mark: mark.map(str::to_string),
         credentials,
+        door,
         ..sandbox_reach(
             place, limits, stamps, caches, home, shared, engines, user_tmp,
         )
@@ -2072,6 +2073,18 @@ fn sandbox_reach(
         user_tmp,
         mark: None,
         credentials: Kept::default(),
+        door: None,
+    }
+}
+
+/// The door of a run of `kind` whose folder is `dir`: a sandboxed run's own,
+/// where `programs` are those of a host process, which opens it. An open run
+/// is confined in nothing else, so it has none and asks at the hook's common
+/// socket.
+fn own_door(kind: Kind, programs: &crate::programs::Programs, dir: &Path) -> Option<PathBuf> {
+    match kind {
+        Kind::Sandbox => programs.supervisors().door(dir),
+        Kind::Open => None,
     }
 }
 
@@ -2206,6 +2219,7 @@ pub fn release_request(
     if kind == Kind::Sandbox {
         env.insert("TMPDIR".into(), place.tmp.to_string_lossy().into());
     }
+    let door = own_door(kind, programs, dir);
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let script = dir.join("toolchain.sh");
     // The release's own command and its toolchain's, each held from the
@@ -2257,6 +2271,7 @@ pub fn release_request(
                 None,
                 user_tmp(programs),
                 kept.clone(),
+                door.clone(),
             )
             .text,
         )?;
@@ -2268,6 +2283,10 @@ pub fn release_request(
                 profile.to_string_lossy().into_owned(),
             ],
         );
+    }
+    // Told to the release's own command, which alone runs in the sandbox.
+    if let Some(door) = &door {
+        kept.at_door(&mut env, door);
     }
     Ok(Some(Request {
         argv: Vec::new(),
@@ -2281,6 +2300,7 @@ pub fn release_request(
         check_variable: None,
         // Its own cgroup holds the memory its run's did.
         cgroup: crate::cgroups::Held::here(limits.memory),
+        door,
     }))
 }
 
@@ -2648,6 +2668,12 @@ impl Tests for Checks {
         // executor, is not told.
         let mut env = env;
         env.extend(offline(kind, request.limits.network));
+        // Its own door, open while it runs and while its release does; what
+        // equipped it, outside the sandbox, was told of none.
+        let door = own_door(kind, self.runs.programs(), &dir);
+        if let Some(door) = &door {
+            kept.at_door(&mut env, door);
+        }
         let docker = request.limits.docker;
         let started_ms = chrono::Utc::now().timestamp_millis();
         // The run's mark, and the watch that keeps the system's reports of
@@ -2706,6 +2732,7 @@ impl Tests for Checks {
                     mark.as_deref(),
                     user_tmp(self.runs.programs()),
                     kept.clone(),
+                    door.clone(),
                 );
                 std::fs::write(&profile, &written.text)?;
                 let sandbox = [
@@ -2772,6 +2799,7 @@ impl Tests for Checks {
                     watch,
                     check_variable,
                     cgroup: crate::cgroups::Held::here(request.limits.memory),
+                    door,
                 },
                 begun.0,
             )
@@ -4287,6 +4315,7 @@ mod tests {
             watch: None,
             check_variable: None,
             cgroup: None,
+            door: None,
         };
         std::fs::write(
             dir.join("request.json"),
@@ -4458,6 +4487,7 @@ mod tests {
                     watch: None,
                     check_variable: None,
                     cgroup: None,
+                    door: None,
                 };
                 std::fs::write(
                     dir.join("request.json"),
@@ -5144,7 +5174,8 @@ mod tests {
     /// system's three, the git hook's, its own and the ones that the
     /// computer's settings give; one held from the network is refused the
     /// system's too, and with none at all its own, by the refusal of its whole
-    /// network. The hook's is opened under each, and the engine's only where
+    /// network. The run's own door is opened under each, the hook's common
+    /// socket and another run's door under none, and the engine's only where
     /// the policy asks for it. The refusal comes before each rule that opens
     /// one, since the last that matches decides.
     #[test]
@@ -5160,6 +5191,8 @@ mod tests {
                 Path::new("/repo/.git"),
             );
             let hook = kept.hook().expect("the hook's socket").to_path_buf();
+            let door = hook.with_file_name("0123456789-0123456789.sock");
+            let anothers = hook.with_file_name("0123456789-9876543210.sock");
             let opens = |text: &str, socket: &Path| {
                 let rule = format!(
                     "(allow network-outbound (remote unix-socket (path-literal \"{}\")))",
@@ -5176,6 +5209,7 @@ mod tests {
                 for docker in [false, true] {
                     let text = Reach {
                         credentials: kept.clone(),
+                        door: Some(door.clone()),
                         ..sandbox_reach(
                             &place,
                             &sandbox(network, docker),
@@ -5206,7 +5240,11 @@ mod tests {
                             "{network:?}: {text}"
                         );
                     }
-                    assert_eq!(after(&hook), Some(true), "{network:?}: {text}");
+                    assert_eq!(after(&door), Some(true), "{network:?}: {text}");
+                    for socket in [&hook, &anothers] {
+                        let named = socket.display().to_string();
+                        assert!(!text.contains(&named), "{network:?}: {text}");
+                    }
                     assert_eq!(after(&cache), Some(true), "{network:?}: {text}");
                     assert_eq!(
                         after(&engine),
@@ -5340,6 +5378,7 @@ mod tests {
                     None,
                     None,
                     Kept::default(),
+                    None,
                 )
                 .text
                 .split("(subpath \"")
@@ -5408,6 +5447,7 @@ mod tests {
                     None,
                     None,
                     Kept::default(),
+                    None,
                 )
                 .text
             };
@@ -5821,6 +5861,85 @@ mod tests {
                 &programs,
             );
             assert!(none.unwrap().is_none());
+        })
+    }
+
+    /// A sandboxed release has a door of its own, where a host process runs
+    /// it: its profile opens that one and not the hook's common socket, and
+    /// its command is told where it is. An open one is given none, and so
+    /// asks at the common socket.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_sandboxed_release_is_given_a_door_and_an_open_one_none() {
+        crate::in_kit(|kit, programs| {
+            let dir = kit.state().join("release-door");
+            let place = Place {
+                name: "session//w".into(),
+                path: dir.join("w"),
+                tmp: dir.join("tmp"),
+                env: BTreeMap::new(),
+            };
+            let kept = Kept::here(
+                &crate::instance::Instance::from_file(None, 4).unwrap(),
+                Path::new("/repo/.git"),
+            );
+            let hook = kept.hook().expect("the hook's socket").to_path_buf();
+            let scope = kit.tasks().scope();
+            let doors = std::sync::Arc::new(crate::host_process::doors::Doors::new(
+                &dir.join("u/0123456789.sock"),
+                scope.clone(),
+            ));
+            let edge = crate::runs::EdgeSupervisors::new(
+                crate::runs::edge::Fake::doing(&[], scope.token().clone()),
+                scope,
+                std::sync::Arc::new(|_: &Path, _| {}),
+            )
+            .with_doors(doors.clone());
+            let hosts = crate::programs::Programs::new(
+                std::sync::Arc::new(kit.scripted()),
+                None,
+                std::sync::Arc::new(edge),
+            );
+            let tests = Settings::from([("release".into(), Setting::Text("scripts/down".into()))]);
+            let release = |machine, into: &str, programs: &crate::programs::Programs| {
+                let limits = sandbox(None, false);
+                let into = dir.join(into);
+                release_request(
+                    &place,
+                    &tests,
+                    &limits,
+                    machine,
+                    2,
+                    &[],
+                    &kept,
+                    &into,
+                    programs,
+                )
+                .unwrap()
+                .expect("the policy names a release")
+            };
+            let built = release(Machine::Shared, "sandboxed", &hosts);
+            let door = doors.at(&dir.join("sandboxed"));
+            assert_eq!(built.door.as_deref(), Some(door.as_path()));
+            assert_eq!(
+                crate::credentials::told_door(
+                    &hook,
+                    built.env[crate::credentials::DOOR_VAR].as_ref()
+                ),
+                Some(door.clone())
+            );
+            let text = std::fs::read_to_string(dir.join("sandboxed/sandbox.sb")).unwrap();
+            let named = |at: &Path| text.contains(&format!("(path-literal \"{}\")", at.display()));
+            assert!(named(&door), "{text}");
+            assert!(!named(&hook), "{text}");
+
+            let open = release(Machine::RunsOwn, "open", &hosts);
+            // No host process runs this one, so none would open a door.
+            let alone = release(Machine::Shared, "alone", &programs);
+            for built in [open, alone] {
+                assert_eq!(built.door, None);
+                assert!(!built.env.contains_key(crate::credentials::DOOR_VAR));
+            }
         })
     }
 

@@ -1,0 +1,399 @@
+//! The door of each sandboxed run: the one socket on which the git hook of
+//! the run's own git writes asks `sluice host`
+//! (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`,
+//! `the-git-hook-asks-sluice-host@33bf194a52c8`).
+//!
+//! The host process opens a run's door before the run starts, tells each
+//! connection that comes by it the repository of the run's checkout, and
+//! closes it as the run ends. Which repository that is comes from the run's
+//! folder and never from what is asked. A host process that starts afresh in
+//! place opens the door of each run that goes on again.
+//!
+//! A run's folder is too deep for a socket's path on macOS, which holds 104
+//! bytes, so a door lies beside the hook's common socket, in a folder that
+//! no sandboxed run writes, and is named by that socket's name and a digest
+//! of the run's folder.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use anyhow::{Context as _, Result};
+use tokio::net::{UnixListener, UnixStream};
+use tokio_util::sync::CancellationToken;
+
+use crate::profiles::places::{make_own, repository_key};
+use crate::Locked as _;
+
+/// What answers a connection that came by a door: the connection, and the
+/// common git directory of the repository that the door is bound to.
+type Serve = Box<dyn Fn(UnixStream, Arc<Path>) + Send + Sync>;
+
+/// The doors that are open, each by its path, with the number of the
+/// opening that holds the path now.
+#[derive(Default)]
+struct Open {
+    held: BTreeMap<PathBuf, u64>,
+    last: u64,
+}
+
+/// The doors of one host process.
+pub struct Doors {
+    /// The hook's common socket.
+    hook: PathBuf,
+    tasks: weir_resident::tasks::Tasks,
+    serve: Arc<OnceLock<Serve>>,
+    open: Arc<Mutex<Open>>,
+    /// The doors of the runs that an earlier image of this process started,
+    /// by the run's folder.
+    kept: Mutex<BTreeMap<PathBuf, Door>>,
+}
+
+/// An open door, closed as this drops.
+pub struct Door {
+    at: PathBuf,
+    number: u64,
+    open: Arc<Mutex<Open>>,
+    closing: CancellationToken,
+}
+
+impl Drop for Door {
+    /// The run after this one in the same folder may hold the path by now;
+    /// its door stays.
+    fn drop(&mut self) {
+        self.closing.cancel();
+        let mut open = self.open.locked();
+        if open.held.get(&self.at) == Some(&self.number) {
+            open.held.remove(&self.at);
+            let _ = std::fs::remove_file(&self.at);
+        }
+    }
+}
+
+/// The door of the run whose folder is `dir`, beside the common socket
+/// `hook`.
+fn beside(hook: &Path, dir: &Path) -> PathBuf {
+    let host = hook.file_stem().unwrap_or_default().to_string_lossy();
+    hook.with_file_name(format!("{host}-{}.sock", repository_key(dir)))
+}
+
+impl Doors {
+    /// The doors beside the common socket `hook`, each served as one of
+    /// `tasks`. Those that an earlier image left are removed: none answers.
+    pub fn new(hook: &Path, tasks: weir_resident::tasks::Tasks) -> Doors {
+        let doors = Doors {
+            hook: hook.to_path_buf(),
+            tasks,
+            serve: Arc::default(),
+            open: Arc::default(),
+            kept: Mutex::default(),
+        };
+        let left = hook.parent().and_then(|d| std::fs::read_dir(d).ok());
+        for entry in left.into_iter().flatten().flatten() {
+            if doors.owns(&entry.path()) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        doors
+    }
+
+    /// Whether `at` is a door's path of this host process, and of no other.
+    fn owns(&self, at: &Path) -> bool {
+        let name = |p: &Path| p.file_stem().map(|n| n.to_string_lossy().into_owned());
+        let (Some(host), Some(door)) = (name(&self.hook), name(at)) else {
+            return false;
+        };
+        at.parent() == self.hook.parent()
+            && at.extension().is_some_and(|e| e == "sock")
+            && door
+                .strip_prefix(&host)
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|run| run.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
+    /// Answer each connection with `serve`. One that comes before is closed,
+    /// and its hook asks again.
+    pub fn served_by(&self, serve: impl Fn(UnixStream, Arc<Path>) + Send + Sync + 'static) {
+        let _ = self.serve.set(Box::new(serve));
+    }
+
+    /// Where the door of the run whose folder is `dir` lies.
+    pub fn at(&self, dir: &Path) -> PathBuf {
+        beside(&self.hook, dir)
+    }
+
+    /// Open the door that the run in `dir` was started with; `None` for a
+    /// run started with none, as an open run is.
+    pub fn open(&self, dir: &Path) -> Result<Option<Door>> {
+        let Some(at) = crate::runs::door_of(dir)? else {
+            return Ok(None);
+        };
+        // Where it lies is read from the run's folder alone: a run of a clone
+        // that holds its git directory may write its own request.
+        anyhow::ensure!(
+            at == self.at(dir),
+            "{} is not the door of this run",
+            at.display()
+        );
+        let repository: Arc<Path> = super::repository_of_run(dir)
+            .with_context(|| format!("{} is no run's folder", dir.display()))?
+            .into();
+        if let Some(folder) = at.parent() {
+            make_own(folder)?;
+        }
+        let closing = CancellationToken::new();
+        let mut open = self.open.locked();
+        let listener = super::bind(&at)?;
+        listener.set_nonblocking(true)?;
+        open.last += 1;
+        let number = open.last;
+        open.held.insert(at.clone(), number);
+        drop(open);
+        let door = Door {
+            at,
+            number,
+            open: self.open.clone(),
+            closing: closing.clone(),
+        };
+        let serve = self.serve.clone();
+        self.tasks.spawn(move |stop| async move {
+            let listener = match UnixListener::from_std(listener) {
+                Ok(listener) => listener,
+                Err(e) => return super::log(&format!("sluice host: serving a run's door: {e}")),
+            };
+            loop {
+                let accepted = tokio::select! {
+                    () = stop.cancelled() => return,
+                    () = closing.cancelled() => return,
+                    accepted = listener.accept() => accepted,
+                };
+                match accepted {
+                    Ok((stream, _)) => {
+                        if let Some(serve) = serve.get() {
+                            serve(stream, repository.clone());
+                        }
+                    }
+                    Err(e) => {
+                        super::log(&format!("sluice host: accepting at a run's door: {e}"));
+                        // Out of descriptors, say: not asked again at once.
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                }
+            }
+        });
+        Ok(Some(door))
+    }
+
+    /// [`Doors::open`], a failure said on the host's log: the run goes on,
+    /// and each write of its git to a branch is refused.
+    pub fn opened(&self, dir: &Path) -> Option<Door> {
+        self.open(dir).unwrap_or_else(|e| {
+            super::log(&format!(
+                "sluice host: warning: the door of {} is not open, so its git writes to no \
+                 branch: {e:#}",
+                dir.display()
+            ));
+            None
+        })
+    }
+
+    /// Open the door again of each run of `live`, the folders of the runs
+    /// that an earlier image of this process started and that go on.
+    pub fn again(&self, live: BTreeSet<PathBuf>) {
+        for dir in live {
+            // A run of another host process's, of the same user, is that
+            // one's to open.
+            let started_with = crate::runs::door_of(&dir).ok().flatten();
+            if started_with.as_ref() == Some(&self.at(&dir)) {
+                if let Some(door) = self.opened(&dir) {
+                    self.kept.locked().insert(dir, door);
+                }
+            }
+        }
+    }
+
+    /// Close each door opened [again](Doors::again) whose run has ended,
+    /// `live` giving the folders of the runs that go on, and asked only where
+    /// there is such a door.
+    pub fn ended(&self, live: impl FnOnce() -> Result<BTreeSet<PathBuf>>) {
+        let mut kept = self.kept.locked();
+        if kept.is_empty() {
+            return;
+        }
+        match live() {
+            Ok(live) => kept.retain(|dir, _| live.contains(dir)),
+            Err(e) => super::log(&format!("sluice host: reading the runs that go on: {e:#}")),
+        }
+    }
+
+    /// Close each door opened [again](Doors::again), as the process ends.
+    pub fn close(&self) {
+        self.kept.locked().clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt as _;
+
+    /// A run's folder of the repository `<state>/<repository>`, started with
+    /// the door that `doors` gives it, or with none.
+    fn run(state: &Path, repository: &str, n: &str, doors: Option<&Doors>) -> PathBuf {
+        let dir = state.join(repository).join("sluice/.runs/session").join(n);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut request = serde_json::json!({"argv": [], "cwd": "/", "env": {}, "limit": null});
+        if let Some(doors) = doors {
+            request["door"] = doors.at(&dir).to_string_lossy().into();
+        }
+        std::fs::write(dir.join("request.json"), request.to_string()).unwrap();
+        dir
+    }
+
+    /// Doors under `<state>/u`, each connection told, and closed, by the
+    /// repository it came for.
+    fn doors(
+        kit: &weir_resident::kit::Kit,
+    ) -> (Doors, tokio::sync::mpsc::UnboundedReceiver<PathBuf>) {
+        let hook = kit.state().join("u/0123456789.sock");
+        let doors = Doors::new(&hook, kit.tasks().scope());
+        let (tell, told) = tokio::sync::mpsc::unbounded_channel();
+        doors.served_by(move |_, repository| {
+            let _ = tell.send(repository.to_path_buf());
+        });
+        (doors, told)
+    }
+
+    /// Two runs of one repository at once, and one of another, have a door
+    /// each. A connection by a door is told the repository of that run's
+    /// checkout, and each door closes with its own run alone.
+    #[test]
+    fn each_run_has_a_door_bound_to_its_repository_and_closed_with_it() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let (doors, mut told) = doors(&kit);
+            let one = run(kit.state(), "a.git", "1", Some(&doors));
+            let two = run(kit.state(), "a.git", "2", Some(&doors));
+            let other = run(kit.state(), "b.git", "1", Some(&doors));
+            let at = [&one, &two, &other].map(|dir| doors.at(dir));
+            assert_eq!(at.iter().collect::<BTreeSet<_>>().len(), 3, "{at:?}");
+            let first = doors.open(&one).unwrap().expect("a door");
+            let _second = doors.open(&two).unwrap().expect("a door");
+            let _third = doors.open(&other).unwrap().expect("a door");
+            for (at, repository) in at.iter().zip(["a.git", "a.git", "b.git"]) {
+                let _asks = UnixStream::connect(at).await.unwrap();
+                assert_eq!(told.recv().await.unwrap(), kit.state().join(repository));
+            }
+            drop(first);
+            assert!(!at[0].exists(), "closed with its run");
+            assert!(UnixStream::connect(&at[0]).await.is_err());
+            UnixStream::connect(&at[1]).await.unwrap();
+        });
+    }
+
+    /// A run started with no door, as an open run is, has none opened; one
+    /// whose request names another host process's, or another run's, has none
+    /// either.
+    #[test]
+    fn a_run_started_with_no_door_has_none() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let (doors, _told) = doors(&kit);
+            let open = run(kit.state(), "a.git", "1", None);
+            assert!(doors.open(&open).unwrap().is_none());
+            let theirs = Doors::new(&kit.state().join("u/9876543210.sock"), kit.tasks().scope());
+            let dir = run(kit.state(), "a.git", "2", Some(&theirs));
+            assert!(doors.open(&dir).is_err());
+            assert!(!theirs.at(&dir).exists());
+            let anothers = run(kit.state(), "a.git", "3", Some(&doors));
+            let copied = run(kit.state(), "b.git", "1", None);
+            let request = std::fs::read(anothers.join("request.json")).unwrap();
+            std::fs::write(copied.join("request.json"), request).unwrap();
+            assert!(doors.open(&copied).is_err());
+            doors.again(BTreeSet::from([copied]));
+            assert!(!doors.at(&anothers).exists());
+        });
+    }
+
+    /// A folder used again, as a submission's place is: the earlier run's
+    /// door, let go late, takes nothing from the later run's.
+    #[test]
+    fn a_door_let_go_late_leaves_the_next_runs() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let (doors, _told) = doors(&kit);
+            let dir = run(kit.state(), "a.git", "1", Some(&doors));
+            let earlier = doors.open(&dir).unwrap().expect("a door");
+            let later = doors.open(&dir).unwrap().expect("a door");
+            drop(earlier);
+            UnixStream::connect(doors.at(&dir)).await.unwrap();
+            drop(later);
+            assert!(!doors.at(&dir).exists());
+        });
+    }
+
+    /// The image started afresh removes what the last one left, opens the
+    /// door of each run that goes on again, on the same path and for the
+    /// same repository, and closes it once that run has ended.
+    #[test]
+    fn a_host_started_afresh_opens_the_doors_of_its_runs_again() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let (last, _) = doors(&kit);
+            let goes_on = run(kit.state(), "a.git", "1", Some(&last));
+            let ended = run(kit.state(), "a.git", "2", Some(&last));
+            // The image is replaced, and nothing of it is let go.
+            std::mem::forget(last.open(&goes_on).unwrap());
+            std::mem::forget(last.open(&ended).unwrap());
+            let common = kit.state().join("u/0123456789.sock");
+            std::fs::write(&common, "").unwrap();
+
+            let (doors, mut told) = doors(&kit);
+            assert!(!doors.at(&ended).exists(), "nothing answers there");
+            assert!(common.exists(), "the common socket is no door");
+            let live = BTreeSet::from([goes_on.clone()]);
+            doors.again(live.clone());
+            let at = doors.at(&goes_on);
+            assert_eq!(at, last.at(&goes_on), "the path that the run was given");
+            let _asks = UnixStream::connect(&at).await.unwrap();
+            assert_eq!(told.recv().await.unwrap(), kit.state().join("a.git"));
+            doors.ended(|| Ok(live));
+            assert!(at.exists(), "its run goes on");
+            doors.ended(|| Ok(BTreeSet::new()));
+            assert!(!at.exists(), "its run has ended");
+        });
+    }
+
+    /// A connection that comes before the host process answers is closed, so
+    /// its hook asks again and waits on nothing.
+    #[test]
+    fn a_door_that_nothing_serves_yet_closes_its_connections() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let hook = kit.state().join("u/0123456789.sock");
+            let doors = Doors::new(&hook, kit.tasks().scope());
+            let dir = run(kit.state(), "a.git", "1", Some(&doors));
+            let _door = doors.open(&dir).unwrap().expect("a door");
+            let mut asks = UnixStream::connect(doors.at(&dir)).await.unwrap();
+            let mut said = Vec::new();
+            let read = tokio::time::timeout(Duration::from_secs(60), asks.read_to_end(&mut said));
+            read.await.expect("closed").unwrap();
+            assert!(said.is_empty());
+        });
+    }
+
+    /// A door's path fits a socket's on macOS, 103 bytes and its end, for the
+    /// longest name of a user's folder, however deep the run's own folder is;
+    /// one that would not fit is an error, and no run is refused for it.
+    #[test]
+    fn a_doors_path_fits_a_socket_whatever_the_runs_folder() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let hook = format!("/private/tmp/sluice-{}/git/0123456789.sock", u32::MAX);
+            let deep = Path::new("/Users/someone").join("deep/".repeat(60));
+            let at = beside(Path::new(&hook), &deep);
+            assert!(at.as_os_str().len() < 104, "{}", at.display());
+
+            let long = kit.state().join("l".repeat(120)).join("0123456789.sock");
+            let doors = Doors::new(&long, kit.tasks().scope());
+            let dir = run(kit.state(), "a.git", "1", Some(&doors));
+            assert!(doors.open(&dir).is_err());
+            assert!(doors.opened(&dir).is_none());
+        });
+    }
+}

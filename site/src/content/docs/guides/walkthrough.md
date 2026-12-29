@@ -186,7 +186,8 @@ puts the hook back for its own `sluice` as it answers each command in
 the repository, so an upgraded sluice guards the branch from its next
 command. sluice's own git commands carry the host process's name, so
 the hook lets them through without asking. A test's git asks too, on a
-socket that takes the hook's question alone, since [no test reaches the
+socket that takes the hook's question alone, and in the sandbox one of the
+run's own, since [no test reaches the
 host process](/reference/configuration/#a-servers-socket) otherwise. The hook
 of an older sluice doesn't know that socket, so in a test it refuses the
 update, until the next command in the repository puts the new hook in place.

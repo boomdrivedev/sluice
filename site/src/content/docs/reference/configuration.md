@@ -321,7 +321,7 @@ connects asks, as the person who runs it. What a test reaches of these:
 | an agent's that holds keys | no | no | no |
 | one the test makes in a folder it may write | yes | yes | with `"localhost"` |
 | a [`[[caches]]`](#caches) `socket` of the host's | yes | yes | yes |
-| the one sluice's [branch protection](/guides/walkthrough/#4-branch-protection) asks on | yes | yes | yes |
+| the one sluice's [branch protection](/guides/walkthrough/#4-branch-protection) asks on | the host's common one | the run's own | the run's own |
 | the container engine's | yes | with `docker = true` | with `docker = true` |
 | the name resolver's, the system log's and the Nix daemon's | yes | yes | no |
 | any other | yes | no | no |
@@ -331,17 +331,36 @@ So a command that asks sluice's host process, such as `sluice submit`,
 outside. `sluice release` there finds nothing to release. git still works:
 sluice's [branch protection](/guides/walkthrough/#4-branch-protection)
 judges each write on a socket of its own, which takes a git transaction and
-nothing else. Every test reaches it, whatever `network` says, so its git
-writes are judged as yours are: a commit on a branch of its own passes, and
-a write to a protected branch is refused.
+nothing else. So a test's git writes are judged as yours are: a commit on a
+branch of its own passes, and a write to a protected branch is refused.
+
+In the sandbox each run has such a socket to itself, whatever `network`
+says. It is there while the run and its release command run, and it judges
+writes of the run's own repository alone. A test that makes another
+repository needs no hook of sluice's in it. Where one runs there all the
+same, by a `core.hooksPath` in your git configuration say, its writes are
+refused, so have the test run git with `-c core.hooksPath=/dev/null`.
 
 On macOS, sluice says beside a test's fail which socket it was refused, and
 the way to it: `sluice's sandbox refused the run network-outbound
-/private/tmp/db/s (by psql); a check reaches a server's socket that a
-[[caches]] of the computer's settings names as its socket, and the
-container engine's with docker = true in [executor] once the branch holds
-that line: a submission that adds it is tested without it`. For one that
-`[credentials] deny` keeps, it names the place in `deny`.
+/private/tmp/db/s (by psql); what lets a check reach it is the line socket
+= "/private/tmp/db/s", in a [[caches]] of the computer's settings whose dir
+a check may write; a container engine's is given by docker = true in
+[executor] once the branch holds that line: a submission that adds it is
+tested without it`. For one that `[credentials] deny` keeps, it names the
+place in `deny`.
+
+A database is the usual case. In the host's settings:
+
+```toml
+[[caches]]
+dir = "~/.cache/checks-db"        # a folder the tests may write
+socket = "/private/tmp/db/s"      # the database's socket
+```
+
+Every repository's tests on the host then reach that database, so give them
+one that holds nothing of yours, or have each run start its own under
+`SLUICE_TMP`, which needs no line.
 
 An earlier sluice let a sandboxed test with `network` unset or `true` reach
 the container engine without `docker = true`, and every other server too.
@@ -354,7 +373,7 @@ Before you update a host whose sandboxed tests use either:
   run is never counted as confined: where a branch's [`trust`](#trust) is
   `["confined"]` alone, add `"sandbox"` in the same submission.
 - Name each other server's socket as a [`[[caches]]`](#caches) `socket` in
-  the host's settings: a database's, a file watcher's, a compile server's.
+  the host's settings, a database's for example, as above.
 
 If the host is updated already, name the engine's own socket, such as
 `/var/run/docker.sock`, as a `[[caches]]` `socket` until the line has
@@ -2077,6 +2096,7 @@ nothing here opens one. It refuses a `variable` that sluice or a
 | `SLUICE_CHECKOUT` | sluice, for a run | The absolute path of the checkout under test. |
 | `SLUICE_TMP` | sluice, for a run | A scratch directory of the run's own, for sockets, pid files and data directories, so parallel checkouts never collide. It is in a directory of the user's own under `/tmp` ([state](/reference/state/)). Its path is one length for every checkout of every repository on the host: 45 bytes on macOS for user 501, 38 on Linux for user 1000. A socket a tool keeps a few folders down fits under the 104 bytes macOS allows: `$SLUICE_TMP/x/sessions/work/x-client.sock` is 75. An agent's worktree keeps one across its runs, until the host empties `/tmp`, as it may when it restarts. The next run makes it again, empty, so keep nothing there the tests can't make again. A container sees a folder under it only where the container engine's machine shares `/tmp` with the host, as [`docker`](#executor-what-the-tests-may-touch) says. |
 | `SLUICE_RUN_STATE` | sluice, for a run | Where the host's `XDG_STATE_HOME` is, set only where it isn't `~/.local/state`, so git's branch protection in a run finds sluice's host process. A test that sets its own `XDG_STATE_HOME` or `HOME` isn't affected. |
+| `SLUICE_RUN_DOOR` | sluice, for a sandboxed run | Where git's branch protection in the run asks sluice's host process: the host's common socket and the run's own, joined by `:`. A test that starts a host process of its own isn't affected. |
 | `SLUICE_PLACE` | sluice, for a run | A short name of the checkout's own, for labelling what the tests start, so the release command finds it. |
 | `SLUICE_PORT_<NAME>` | sluice, for a run | The port given for each name in `[checkout] ports`, upper-cased, `-` written `_`. |
 | `SLUICE_NAME_<NAME>` | sluice, for a preview | The preview's name for each port: one DNS label, unique among the repository's previews, for a proxy to route to the port. |

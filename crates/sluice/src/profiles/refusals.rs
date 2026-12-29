@@ -96,11 +96,23 @@ fn after_duplicates(report: &str) -> &str {
 const OWN: &str = "a check that needs one gets its own, made for it and only to read, by \
                    [[credentials.give]] in the computer's settings";
 
-/// How a check in the sandbox gets a server's socket that it was refused.
-const SOCKET: &str = "a check reaches a server's socket that a [[caches]] of the computer's \
-                      settings names as its `socket`, and the container engine's with \
-                      `docker = true` in [executor] once the branch holds that line: a \
-                      submission that adds it is tested without it";
+/// How a check in the sandbox gets each of the servers' `sockets` that it was
+/// refused: the line that allows it, as the settings hold it, and the policy's
+/// for a container engine's, which sluice cannot tell from another.
+fn given(sockets: &[&str]) -> String {
+    let lines: Vec<String> = sockets
+        .iter()
+        .take(NAMED)
+        .map(|at| format!("`socket = {}`", toml::Value::from(*at)))
+        .collect();
+    format!(
+        "what lets a check reach it is the line {}, in a [[caches]] of the computer's settings \
+         whose `dir` a check may write; a container engine's is given by `docker = true` in \
+         [executor] once the branch holds that line: a submission that adds it is tested \
+         without it",
+        lines.join(" or ")
+    )
+}
 
 /// Whether `refusal` is of a connection to a unix socket: its target is a
 /// path, and any other connection's is an address.
@@ -175,10 +187,13 @@ pub fn words(refusals: &[Refusal], kept: &Kept) -> String {
             raised.join(", ")
         )
     });
-    let socket = others
-        .iter()
-        .any(|r| is_socket(r) && r.target != RESOLVER)
-        .then(|| SOCKET.to_string());
+    let mut sockets: Vec<&str> = Vec::new();
+    for r in &others {
+        if is_socket(r) && r.target != RESOLVER && !sockets.contains(&r.target.as_str()) {
+            sockets.push(&r.target);
+        }
+    }
+    let socket = (!sockets.is_empty()).then(|| given(&sockets));
     let others = (!others.is_empty()).then(|| refused(&others));
     credentials
         .into_iter()
@@ -402,20 +417,24 @@ mod tests {
                 &kept
             ),
             "sluice's sandbox refused the run network-outbound /private/tmp/db/s (by psql) and \
-             network-outbound remote:*:443 (by bun); a check reaches a server's socket that a \
-             [[caches]] of the computer's settings names as its `socket`, and the container \
-             engine's with `docker = true` in [executor] once the branch holds that line: a \
-             submission that adds it is tested without it"
+             network-outbound remote:*:443 (by bun); what lets a check reach it is the line \
+             `socket = \"/private/tmp/db/s\"`, in a [[caches]] of the computer's settings whose \
+             `dir` a check may write; a container engine's is given by `docker = true` in \
+             [executor] once the branch holds that line: a submission that adds it is tested \
+             without it"
         );
-        let (host, _) =
+        // The host process's own, the hook's common one among them.
+        let (host, hook) =
             crate::host_process::Paths::sockets_from_env(|name| std::env::var_os(name)).unwrap();
-        let host = host.display().to_string();
-        assert_eq!(
-            words(&[asks("sluice", &host)], &kept),
-            format!(
-                "the run asked sluice's host process at {host} (by sluice): no check reaches it \
-                 and no setting gives it, so run that command outside the run"
-            )
-        );
+        for at in [host, hook] {
+            let at = at.display().to_string();
+            assert_eq!(
+                words(&[asks("sluice", &at)], &kept),
+                format!(
+                    "the run asked sluice's host process at {at} (by sluice): no check reaches \
+                     it and no setting gives it, so run that command outside the run"
+                )
+            );
+        }
     }
 }

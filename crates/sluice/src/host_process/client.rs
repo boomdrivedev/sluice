@@ -355,7 +355,13 @@ impl Client {
     /// is started, or an older one handed over, as for any command, and
     /// asked there again; one that has no such socket, an older sluice's, is
     /// asked on its one socket.
+    ///
+    /// In a sandboxed run it is asked at the run's own door, the one socket
+    /// of its that the run reaches, and none is started from there.
     pub fn judged(&self, request: &Request) -> Result<Output> {
+        if let Some(door) = self.door() {
+            return self.judged_at(&door, request, crate::protect::ASK_FOR);
+        }
         if let Some(mut c) = self.answering_at(&self.paths.hook)? {
             return c.output(request, None);
         }
@@ -363,6 +369,43 @@ impl Client {
         match self.answering_at(&self.paths.hook)? {
             Some(mut c) => c.output(request, None),
             None => reached.output(request, None),
+        }
+    }
+
+    /// The door of the sandboxed run that this command runs in, where the
+    /// run's host process is the one this command would ask
+    /// ([`crate::credentials::DOOR_VAR`]).
+    fn door(&self) -> Option<PathBuf> {
+        let told = self
+            .env
+            .iter()
+            .find(|(name, _)| name == crate::credentials::DOOR_VAR)?;
+        crate::credentials::told_door(&self.paths.hook, &told.1)
+    }
+
+    /// What `sluice host` says of the hook's `request` at a run's `door`. A
+    /// host process that starts afresh closes the door and opens it again, so
+    /// it is asked again until it answers, for `within`.
+    fn judged_at(&self, door: &Path, request: &Request, within: Duration) -> Result<Output> {
+        let until = std::time::Instant::now() + within;
+        loop {
+            let mut last = None;
+            if let Some(mut c) = self.answering_at(door)? {
+                match c.ask(request) {
+                    Ok(Answer::Output(output)) => return Ok(output),
+                    Ok(Answer::Error(words)) => bail!(words),
+                    Ok(other) => return Err(unexpected(other)),
+                    Err(e) => last = Some(e),
+                }
+            }
+            if std::time::Instant::now() >= until {
+                let why = format!("nothing answers at this run's socket, {}", door.display());
+                return Err(match last {
+                    Some(e) => e.context(why),
+                    None => anyhow!(why),
+                });
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -1887,6 +1930,59 @@ mod tests {
             answers_on(&older.paths.socket, "0.147.0", "the one socket");
             let said = older.judged(&asked).unwrap();
             assert_eq!(said.stderr, ["the one socket"]);
+        })
+    }
+
+    /// The hook of a sandboxed run's git asks at the run's own door, and
+    /// asks again while a host process that starts afresh opens it again;
+    /// where nothing comes to answer there its write is refused, and no host
+    /// process is asked or started elsewhere. A check with a host process of
+    /// its own asks that one.
+    #[test]
+    fn a_sandboxed_runs_hook_asks_at_its_door_alone() {
+        crate::in_kit(|kit, _| {
+            let client = |name: &str, told: &dyn Fn(&Paths) -> OsString| {
+                let dir = kit.state().join(name);
+                let paths = Paths::of(&dir, &dir).unwrap();
+                Client {
+                    program: dir.join("no-such-sluice"),
+                    env: vec![(crate::credentials::DOOR_VAR.into(), told(&paths))],
+                    paths,
+                    version: Version::parse("0.147.0"),
+                }
+            };
+            let asked = Request::ReferenceTransaction {
+                folder: "/w".into(),
+                git_dir: None,
+                by: "git".into(),
+                lines: String::new(),
+            };
+            let door = kit.state().join("d.sock");
+            let its = |paths: &Paths| std::env::join_paths([&paths.hook, &door]).unwrap();
+            let run = client("a", &its);
+            answers_on(&run.paths.hook, "0.147.0", "the common one");
+            let short = Duration::from_millis(1);
+            let e = run.judged_at(&door, &asked, short).unwrap_err();
+            assert!(format!("{e:#}").contains("d.sock"), "{e:#}");
+
+            let late = door.clone();
+            let opens = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                // One that closes each connection, as a door of a host process
+                // that does not answer yet.
+                let early = std::os::unix::net::UnixListener::bind(&late).unwrap();
+                drop(early.accept().unwrap());
+                std::fs::remove_file(&late).unwrap();
+                drop(early);
+                answers_on(&late, "0.147.0", "the run's door");
+            });
+            assert_eq!(run.judged(&asked).unwrap().stderr, ["the run's door"]);
+            opens.join().unwrap();
+
+            let other = Path::new("/another/hosts.sock");
+            let own = client("b", &|_| std::env::join_paths([other, &door]).unwrap());
+            answers_on(&own.paths.hook, "0.147.0", "the check's own");
+            assert_eq!(own.judged(&asked).unwrap().stderr, ["the check's own"]);
         })
     }
 

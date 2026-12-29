@@ -58,8 +58,9 @@ trust = ["confined", "sandbox"]   # which results satisfy the branch
   the `env` its clients read. The sandbox opens each `dir` and `socket`, and
   every run gets the `env`. A repository's policy declares no cache.
 - A sandboxed test reaches no server's unix socket outside the folders it
-  may write, whatever `network` says: a database's, a compile server's. Name
-  the socket as a `[[caches]]` `socket` in the host's file. Under
+  may write, whatever `network` says: a database's, for example. The
+  refusal gives the line that allows it: `socket = "/private/tmp/db/s"`, in a
+  `[[caches]]` of the host's file whose `dir` a test may write. Under
   `kind = "open"` it reaches each, but those in `[credentials] deny`.
 - No test reaches sluice's host process, so `sluice submit`, `sluice exec`
   and the like fail inside a run, under either executor. Run them outside.

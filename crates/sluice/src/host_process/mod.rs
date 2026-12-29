@@ -74,6 +74,7 @@ pub mod clock;
 pub mod clones;
 pub mod commands;
 pub mod conflicts;
+pub mod doors;
 pub mod drain;
 pub mod environment;
 pub mod folder;
@@ -526,6 +527,8 @@ pub(crate) struct Hosting {
     /// What starts each run's supervisor, which a start afresh waits for
     /// until none is still starting.
     pub supervisors: Arc<crate::runs::EdgeSupervisors>,
+    /// The door of each sandboxed run.
+    pub doors: Arc<doors::Doors>,
     /// Its children: each worker it starts, a run's supervisor and each
     /// core call's child, and the count of those that run, which its idle
     /// check reads and its loop wakes on.
@@ -1025,6 +1028,11 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
     )
 }
 
+/// The folders of the runs that go on on this computer.
+fn live_runs() -> Result<std::collections::BTreeSet<PathBuf>> {
+    crate::host_count::HostCount::host()?.run_dirs()
+}
+
 /// The repository whose run's folder is `dir`, `<common>/sluice/.runs/...`:
 /// its common git directory.
 fn repository_of_run(dir: &Path) -> Option<PathBuf> {
@@ -1484,7 +1492,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         // runs' scope, and the run's scheduler is told how its start went.
         let told_to: Arc<std::sync::OnceLock<tasks::Tasks>> = Arc::default();
         let telling = told_to.clone();
-        let supervisors = Arc::new(crate::runs::EdgeSupervisors::new(
+        let doors = Arc::new(doors::Doors::new(&paths.hook, resident.scope()));
+        let supervisors = crate::runs::EdgeSupervisors::new(
             crate::runs::HostChildren::new(children.clone(), owning.token().clone()),
             resident.scope(),
             Arc::new(move |dir: &Path, outcome: Result<(), String>| {
@@ -1495,7 +1504,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                     tasks.event(&repository);
                 }
             }),
-        ));
+        );
+        let supervisors = Arc::new(supervisors.with_doors(doors.clone()));
         // Each program of its bindings runs through its children, served
         // from its pool for blocking work, each git command of theirs
         // naming this host to the git hook.
@@ -1601,8 +1611,22 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             accounts,
             programs: programs.clone(),
             supervisors,
+            doors,
             children,
         });
+        // Each sandboxed run's door asks this host process, of the run's own
+        // repository alone; the door of each run that went on past the last
+        // image is opened again.
+        let answering = Arc::downgrade(&hosting);
+        hosting.doors.served_by(move |stream, repository| {
+            if let Some(hosting) = answering.upgrade() {
+                connect(&hosting, stream, By::Door(repository));
+            }
+        });
+        match live_runs() {
+            Ok(live) => hosting.doors.again(live),
+            Err(e) => log(&format!("sluice host: reading the runs that go on: {e:#}")),
+        }
         // An ask is taken on a call of its own, as `sluice host` runs a
         // change, and its repository's reading is due once the call answers.
         let taking = Arc::downgrade(&hosting);
@@ -1692,6 +1716,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         )
         .await;
         unbind(&hosting.paths);
+        hosting.doors.close();
         // A stop ends its children, each with its grace: a run that ended
         // so has no outcome (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
         let _ = owning.stop(tasks::FINISH_FOR).await;
@@ -1730,19 +1755,22 @@ struct Listeners {
 }
 
 /// Which socket a connection came by, and so what it may ask.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum By {
     /// The one that takes every request.
     All,
     /// The git hook's own, which takes its transaction and nothing else.
     Hook,
+    /// A sandboxed run's door, which takes what the hook's does, of the
+    /// repository of the run's checkout alone: its common git directory.
+    Door(Arc<Path>),
 }
 
 impl By {
     /// Why a connection by this socket may not ask `request`; `None` where
     /// it may.
-    fn refuses(self, request: &Request) -> Option<&'static str> {
-        (self == By::Hook && !matches!(request, Request::ReferenceTransaction { .. })).then_some(
+    fn refuses(&self, request: &Request) -> Option<&'static str> {
+        (*self != By::All && !matches!(request, Request::ReferenceTransaction { .. })).then_some(
             "this socket takes the transaction of sluice's git hook and nothing else; \
              run a sluice command outside a run",
         )
@@ -2620,6 +2648,7 @@ async fn taken(
 /// its part for the repository it is owed to, each run the registry counts
 /// now is watched, and the room says it changed.
 fn runs_changed(hosting: &Hosting, upkeep: &upkeep::Upkeep) {
+    hosting.doors.ended(live_runs);
     let owed = hosting.room.lock().freed(Instant::now()).ok().flatten();
     if let Some(r) = owed {
         hosting.tasks.owed(&r);
@@ -2733,7 +2762,7 @@ fn accept_queued(hosting: &Arc<Hosting>, listeners: &Listeners) -> usize {
     let mut n = 0;
     for (listener, by) in [(&listeners.all, By::All), (&listeners.hook, By::Hook)] {
         while let std::task::Poll::Ready(Ok((stream, _))) = listener.poll_accept(&mut cx) {
-            connect(hosting, stream, by);
+            connect(hosting, stream, by.clone());
             n += 1;
         }
     }
@@ -2916,11 +2945,16 @@ async fn closed(lines: &mut Lines) {
     while let Some(Ok(_)) = lines.next().await {}
 }
 
-/// Answer one connection: its hello, then its one request, where the socket
-/// it came `by` takes it. `asking`
+/// Answer one connection: its hello, then its one request, where the
+/// `socket` it came by takes it. `asking`
 /// counts it unanswered until its answer is sent, or until it becomes a
 /// subscription or a session's command.
-async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, by: By, asking: Asking) -> Result<()> {
+async fn answer(
+    hosting: &Arc<Hosting>,
+    stream: UnixStream,
+    socket: By,
+    asking: Asking,
+) -> Result<()> {
     // The process that sent the request, as the kernel reports it, read
     // before the stream is split.
     let kernel = claims::Connection::of(&stream);
@@ -2940,7 +2974,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, by: By, asking: Aski
         Err(words) => return send(&mut writer, &Answer::Error(words)).await,
     };
     // Before anything else is made of it: a run reaches the hook's socket.
-    if let Some(why) = by.refuses(&request) {
+    if let Some(why) = socket.refuses(&request) {
         return send(&mut writer, &Answer::Error(why.into())).await;
     }
     // A submitter's claim and its release are answered before any read or
@@ -2999,7 +3033,11 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, by: By, asking: Aski
         lines,
     } = request
     {
-        let output = transaction::answer(hosting, folder, git_dir, by, lines).await;
+        let only = match socket {
+            By::Door(repository) => Some(repository),
+            By::All | By::Hook => None,
+        };
+        let output = transaction::answer(hosting, folder, git_dir, by, lines, only).await;
         return send(&mut writer, &Answer::Output(output)).await;
     }
     // The guard's judgment and the policy's patterns, read with gix and the
@@ -4313,7 +4351,8 @@ mod tests {
             .all(|(k, _)| k != LOCK_FD_VAR && k != EXECS_FD_VAR));
     }
 
-    /// The git hook's socket takes the hook's transaction and refuses every
+    /// The git hook's socket, and a run's door as it, takes the hook's
+    /// transaction and refuses every
     /// other request, those that end the host process or change its work
     /// among them; the other socket takes the transaction too, since an
     /// older sluice's hook asks there.
@@ -4322,7 +4361,9 @@ mod tests {
         let asked = |line: &str| request_of(line, "sluice 1", "sluice 1").expect(line);
         let hook =
             asked(r#"{"ask":"reference-transaction","folder":"/w","by":"git commit","lines":""}"#);
+        let door = By::Door(Path::new("/r/.git").into());
         assert_eq!(By::Hook.refuses(&hook), None);
+        assert_eq!(door.refuses(&hook), None);
         assert_eq!(By::All.refuses(&hook), None);
         for line in [
             r#"{"ask":"hand-over","ends":true}"#,
@@ -4338,6 +4379,7 @@ mod tests {
             let request = asked(line);
             let why = By::Hook.refuses(&request).expect(line);
             assert!(why.contains("and nothing else"), "{line}: {why}");
+            assert_eq!(door.refuses(&request), Some(why), "{line}");
             assert_eq!(By::All.refuses(&request), None, "{line}");
         }
     }

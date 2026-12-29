@@ -70,6 +70,21 @@ pub fn told_state(home: &std::ffi::OsStr, told: &std::ffi::OsStr) -> Option<Path
     (of == Path::new(home)).then_some(state)
 }
 
+/// The variable that tells a sandboxed run where its own door is
+/// ([`crate::host_process::doors`]): the common socket of its host's git hook
+/// and the door, joined as a `PATH` is. The hook asks at the door only where
+/// it would have asked at that common socket, so a check that has a host
+/// process of its own asks that one.
+pub const DOOR_VAR: &str = "SLUICE_RUN_DOOR";
+
+/// The door that `told`, a run's [`DOOR_VAR`], names for a hook whose common
+/// socket is `hook`; `None` for another.
+pub fn told_door(hook: &Path, told: &std::ffi::OsStr) -> Option<PathBuf> {
+    let mut parts = std::env::split_paths(told);
+    let (of, door) = (parts.next()?, parts.next()?);
+    (of == hook).then_some(door)
+}
+
 /// The sockets on which other host processes of the user's take commands,
 /// each of another state folder, beside `commands`, this one's. One that
 /// nobody answers on is passed over: a check that starts a sluice of its own
@@ -132,7 +147,7 @@ pub const LIST: &[Listed] = &[
               app's key could move a branch",
     },
     // The git hook asks on a socket of its own, which takes its transaction
-    // alone and which every run may reach.
+    // alone: the common one, or a sandboxed run's door.
     Listed {
         name: HOST,
         paths: &[COMMANDS],
@@ -395,7 +410,7 @@ pub struct Kept {
     /// The files that the computer's settings give this repository's runs,
     /// each by the variable that names it.
     given: Vec<(String, PathBuf)>,
-    /// The socket of sluice's git hook, which every run is left.
+    /// The common socket of sluice's git hook, which an open run is left.
     hook: Option<PathBuf>,
     /// What [`STATE_VAR`] tells a run; `None` where the person moved no
     /// state folder.
@@ -502,9 +517,33 @@ impl Kept {
         }
     }
 
-    /// The socket of sluice's git hook, which a run may reach.
+    /// The common socket of sluice's git hook, which an open run may reach
+    /// and a sandboxed one may not.
     pub fn hook(&self) -> Option<&Path> {
         self.hook.as_deref()
+    }
+
+    /// `env`, a sandboxed run's, told of its own `door` ([`DOOR_VAR`]).
+    pub fn at_door(&self, env: &mut BTreeMap<String, String>, door: &Path) {
+        let told = self
+            .hook
+            .as_deref()
+            .and_then(|hook| std::env::join_paths([hook, door]).ok())
+            .and_then(|told| told.into_string().ok());
+        if let Some(told) = told {
+            env.insert(DOOR_VAR.into(), told);
+        }
+    }
+
+    /// Whether `target` is a socket on which the host process answers git
+    /// hooks: the common one, or a run's door, all in one folder.
+    fn is_a_hooks(&self, target: &Path) -> bool {
+        let folder = self.hook.as_deref().and_then(Path::parent);
+        folder.is_some_and(|folder| {
+            crate::profiles::checks::given_and_resolved(folder)
+                .iter()
+                .any(|at| target.parent() == Some(at))
+        })
     }
 
     /// `env`, a run's, with the variable of each file that it is given, with
@@ -540,6 +579,7 @@ impl Kept {
             .iter()
             .find(|p| p.paths.iter().any(|at| target.starts_with(at)))
             .map(|p| p.name.as_str())
+            .or_else(|| self.is_a_hooks(target).then_some(HOST))
             .or_else(|| (!self.is_empty() && is_agents_socket(&refusal.target)).then_some(AGENT))
     }
 
@@ -1097,6 +1137,19 @@ mod tests {
             assert!(text.lines().any(|l| l == rule), "{rule}: {text}");
             assert!(!text.contains("/no-such-folder/u/git"), "{text}");
             assert_eq!(kept.hook(), Some(hook.as_path()));
+            // A sandboxed run is told of its own door, for the hook of this
+            // host process alone.
+            let door = hook.with_file_name("door.sock");
+            let mut env = BTreeMap::new();
+            kept.at_door(&mut env, &door);
+            let told = std::ffi::OsStr::new(&env[DOOR_VAR]);
+            assert_eq!(told_door(&hook, told), Some(door.clone()));
+            assert_eq!(told_door(&commands, told), None);
+            // The sandbox refuses it the common socket and another's door.
+            for at in [&hook, &door] {
+                let refused = refusal("network-outbound", &at.to_string_lossy());
+                assert_eq!(kept.name_of(&refused), Some(HOST));
+            }
             let refused = refusal("network-outbound", &commands.to_string_lossy());
             assert_eq!(kept.name_of(&refused), Some(HOST));
             sockets.push(commands);
