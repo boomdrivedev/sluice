@@ -706,6 +706,21 @@ pub fn take_open_refusal(branch: &str, base: &str, takes: &[OpenTake]) -> String
     )
 }
 
+/// A take of `base` asked for into `branch`, which is over: why it has no use,
+/// and the command that makes a branch to go on with.
+pub fn over_refusal(branch: &str, base: &str) -> String {
+    format!(
+        "refused: {branch} is over: {base} holds all of its work. Make a new branch from {base}: {}",
+        new_branch(base)
+    )
+}
+
+/// The command that makes a branch from `base`, whose name is the caller's to
+/// give.
+pub fn new_branch(base: &str) -> String {
+    format!("sluice branch create <branch> --from {base}")
+}
+
 /// A size in bytes as the overview gives memory: `12G`, `1.5G`, `512M`,
 /// to a tenth of its unit.
 pub fn size(bytes: u64) -> String {

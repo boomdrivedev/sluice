@@ -1863,6 +1863,14 @@ the base's queue is taken, since the take waits behind that one and goes
 on waiting behind the new one. A pull request opened from the branch is
 taken in while a take is open, and the take then waits behind it.
 
+A take that you ask for into a branch that is over, since its base holds
+all of its work, is refused. It exits `2` and queues nothing:
+
+```console
+$ sluice submit bolt/x --head main
+refused: bolt/x is over: main holds all of its work. Make a new branch from main: sluice branch create <branch> --from main
+```
+
 A take's landing asks no remote either: sluice pushes
 it leased on the revision of the branch it was tested on. Where the
 remote refuses that push because someone moved the branch there, sluice

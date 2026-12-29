@@ -107,6 +107,17 @@ on is `sluice wait <id> --branch <branch>` (`sluice wait 5 --branch bolt/x`),
 then the same submit again. A submission that replaces the branch's own one
 already in the base's queue is taken: the take waits behind it.
 
+## Refused: the branch is over
+
+```
+refused: bolt/x is over: main holds all of its work. Make a new branch from main: sluice branch create <branch> --from main
+```
+
+You submitted the base to a branch that follows it, and the base holds all
+of that branch's work already, so there is nothing to bring up to date.
+Nothing was queued. Go on in a new branch, made with the command the
+refusal gives.
+
 ## What a waiting submit prints
 
 ```

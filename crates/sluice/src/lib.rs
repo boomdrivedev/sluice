@@ -3940,6 +3940,7 @@ fn refusal(
             base,
             takes,
         } => words::take_open_refusal(work, base, takes),
+        SubmitRefusal::Over { branch, base } => words::over_refusal(branch, base),
         SubmitRefusal::Led(holder) => format!(
             "refused: {host} leads {branch}, and its store does not sync with this one: submit \
              there, or move the lead here: sluice branch lead {branch} --from {host}",
@@ -3993,6 +3994,7 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
                 holder.host
             )]
         }
+        SubmitRefusal::Over { base, .. } => vec![words::new_branch(base)],
         // The newest take is decided last, and a wait on it follows any
         // take that replaces it.
         SubmitRefusal::TakeOpen {

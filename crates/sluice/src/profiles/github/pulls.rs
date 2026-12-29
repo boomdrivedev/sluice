@@ -2390,6 +2390,10 @@ fn refusal_word(r: &SubmitRefusal) -> String {
             "its branch takes {base} in as {}",
             crate::words::open_takes(takes)
         ),
+        // Nor is a pull request a take asked for by name.
+        SubmitRefusal::Over { base, .. } => {
+            format!("its branch is over: {base} holds all of its work")
+        }
     }
 }
 

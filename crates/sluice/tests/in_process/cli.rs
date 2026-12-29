@@ -14973,6 +14973,47 @@ fn a_submit_while_its_take_is_open_names_the_take() {
     assert_eq!(queued, Some(false), "{out}");
 }
 
+/// `bolt/x`, made from `main`, lands work of its own and lands into `main`.
+/// `sluice submit bolt/x --head main` then exits 2 saying that `bolt/x` is
+/// over and the command that makes a new branch, which `--json` gives as the
+/// way on. Nothing is queued on `bolt/x`.
+#[test]
+fn a_take_asked_for_into_a_branch_that_is_over_says_so() {
+    let f = bolts(false);
+    let main = f.world.tip("main");
+    let (code, out) = sluice(&f, &["branch", "create", "bolt/x", "--from", "main"]);
+    assert_eq!(code, 0, "{out}");
+    let head = f.world.work(&main, &[("src/lib.rs", Some("bolt"))]);
+    f.world.session("unit/a", "agent-a", &head);
+    let (code, out) = sluice(&f, &["submit", "bolt/x", "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    let (code, out) = sluice(&f, &["submit", "main", "--head", "bolt/x"]);
+    assert_eq!(code, LANDED, "{out}");
+
+    let line = "bolt/x is over: main holds all of its work. Make a new branch from main: \
+                sluice branch create <branch> --from main";
+    let (code, out) = sluice(&f, &["submit", "bolt/x", "--head", "main"]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(out, format!("refused: {line}\n"));
+    let (code, out) = sluice(&f, &["submit", "bolt/x", "--head", "main", "--json"]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(
+        json(&out),
+        serde_json::json!({"error": {
+            "kind": "refused",
+            "message": line,
+            "next": ["sluice branch create <branch> --from main"],
+        }}),
+        "{out}"
+    );
+    let (code, out) = sluice(&f, &["status", "bolt/x", "--all", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let queued = json(&out)["submissions"]
+        .as_array()
+        .map(|subs| subs.iter().any(|s| s["from"]["worktree"] == "main"));
+    assert_eq!(queued, Some(false), "{out}");
+}
+
 /// A bolt made here and deleted with nothing submitted to it here, as when
 /// every submission to it was made in another copy of the repository, so
 /// its records hold the revision it was made at alone: `sluice status`

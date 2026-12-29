@@ -72,6 +72,9 @@ pub struct Head {
     pub span: Option<String>,
     /// The takes of this branch that its work holds open.
     pub takes: Vec<OpenTake>,
+    /// It is a take of the base that this branch follows, and the branch is
+    /// over for that base.
+    pub over: bool,
 }
 
 /// A change of a submission that waits.
@@ -140,6 +143,21 @@ pub fn refused(line: &Line, submit: &Submit) -> Vec<(String, SubmitRefusal)> {
         let names = submit.unread.iter().map(|(name, _)| name);
         let names: Vec<&String> = names.chain(submit.heads.iter().map(|h| &h.name)).collect();
         refused.extend(names.into_iter().map(|name| (name.clone(), why.clone())));
+    }
+    if !refused.is_empty() {
+        return refused;
+    }
+    // A take that somebody asks for into a branch that is over would only be
+    // withdrawn by the next round. The same submission delivered again is
+    // given back, whatever became of it.
+    if submit.by_id.and_then(|by_id| by_id.there).is_none() {
+        refused.extend(submit.heads.iter().filter(|h| h.over).map(|h| {
+            let why = SubmitRefusal::Over {
+                branch: line.branch.clone(),
+                base: h.session.from.worktree.clone(),
+            };
+            (h.name.clone(), why)
+        }));
     }
     if !refused.is_empty() {
         return refused;
@@ -277,7 +295,7 @@ pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> 
 
 /// The branch whose landing a submission `from` there takes in: the one that
 /// the branch of `line` was made from, where a caller names it.
-fn takes_in(line: &Line, from: &sluice_seams::Submitter) -> Option<String> {
+pub(crate) fn takes_in(line: &Line, from: &sluice_seams::Submitter) -> Option<String> {
     let base = line.doc.made_from.as_ref()?;
     (from.by_name() && from.worktree == *base).then(|| base.clone())
 }

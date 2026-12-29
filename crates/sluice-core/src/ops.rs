@@ -272,6 +272,14 @@ pub enum SubmitRefusal {
         /// Its open takes of `base`, in its order of submission.
         takes: Vec<OpenTake>,
     },
+    /// The head is the base that the branch submitted to follows, and that
+    /// base holds all of the branch's work: a take of it has no use.
+    Over {
+        /// The branch submitted to.
+        branch: String,
+        /// The base it follows, which was submitted.
+        base: String,
+    },
     /// A host whose store does not sync with this one's leads the branch, so
     /// two queues would land on it
     /// (`one-lead-advances-a-branch-at-a-time@49c042012573`).
@@ -970,6 +978,7 @@ impl Sluice<'_> {
                 launch_event: req.launch.as_ref().and_then(|l| l.launch_event),
                 span: crate::life::span_of(req.trace.as_deref()),
                 takes: Vec::new(),
+                over: false,
             });
         }
         submit.read.tip = self.seams.branch.fetch(&req.branch)?;
@@ -1002,6 +1011,7 @@ impl Sluice<'_> {
             return Ok(Some(Err(refused)));
         }
         self.read_takes(&req.branch, &mut submit.heads)?;
+        self.read_over(&line, &mut submit)?;
         let refused = queue::refused(&line, &submit);
         if !refused.is_empty() {
             return Ok(Some(Err(refused)));
@@ -1156,6 +1166,28 @@ impl Sluice<'_> {
     fn read_takes(&self, base: &str, heads: &mut [queue::Head]) -> Result<()> {
         for head in heads {
             head.takes = self.takes_open(&head.session.from.worktree, base)?;
+        }
+        Ok(())
+    }
+
+    /// Read which heads of `submit` are takes, asked for by name, of the base
+    /// that the branch of `line` follows, where the branch is over for it
+    /// ([`Sluice::over`]). A submit that has its own id is looked up where one
+    /// is, since the same one delivered again is given back.
+    fn read_over(&self, line: &Line, submit: &mut queue::Submit) -> Result<()> {
+        let Some(tip) = &submit.read.tip else {
+            return Ok(());
+        };
+        let Some(base) = self.follows_by(&line.branch, &line.doc)? else {
+            return Ok(());
+        };
+        for head in &mut submit.heads {
+            head.over = queue::takes_in(line, &head.session.from).is_some()
+                && self.over(line, tip, &base, &head.submitted.head)?;
+        }
+        if let (Some(by_id), Some(head)) = (&mut submit.by_id, submit.heads.iter().find(|h| h.over))
+        {
+            by_id.there = self.seams.state.number_of(&line.branch, &head.id)?;
         }
         Ok(())
     }

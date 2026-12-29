@@ -12020,6 +12020,26 @@ mod tests {
             assert_eq!(f.world.tip("bolt/x"), tip);
         }
 
+        /// `main` submitted by name to a branch that is over is refused, and
+        /// nothing is written. Once the branch holds work of its own that
+        /// `main` lacks, the same submit is taken.
+        #[test]
+        fn a_take_asked_for_into_a_branch_that_is_over_is_refused() {
+            let (f, s, _) = over();
+            let version = s.read_line("bolt/x").unwrap().version;
+            assert_eq!(
+                by_name(&s, "main", "bolt/x"),
+                Err(SubmitRefusal::Over {
+                    branch: "bolt/x".into(),
+                    base: "main".into(),
+                })
+            );
+            assert_eq!(s.read_line("bolt/x").unwrap().version, version);
+            let id = submit_on(f, &s, "bolt/x", "y");
+            land(&s, "bolt/x", id);
+            by_name(&s, "main", "bolt/x").expect("refused with work of its own");
+        }
+
         /// `sluice-removes-a-branch-only-once-its-work-landed-elsewhere@dd26ebca1034`:
         /// the branch of `no_take_is_made_into_a_branch_that_is_over` is
         /// removed into `main`, from the revision read.

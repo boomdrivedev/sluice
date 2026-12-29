@@ -138,6 +138,7 @@ pub(super) fn submit(work: &str, number: u64) -> queue::Submit {
             launch_event: None,
             span: None,
             takes: Vec::new(),
+            over: false,
         }],
         unread: Vec::new(),
         after: Vec::new(),
