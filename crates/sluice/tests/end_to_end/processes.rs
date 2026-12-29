@@ -748,8 +748,10 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
 /// A check, in the sandbox and under the open executor alike, signals no
 /// process outside its run, alone or by its group, and still ends its own: a
 /// child, and a server in a session of its own. sluice, from outside, ends a
-/// run over its limit, a member that ignores `SIGTERM` included. On Linux,
-/// which has the open executor alone, the run also writes no control group.
+/// run over its limit, a member that ignores `SIGTERM` included. On macOS the
+/// run also sets no scheduling of a process outside it. On Linux, which has
+/// the open executor alone, its control groups are mounted to read alone,
+/// whoever owns them.
 /// Each process signalled is one that the test starts
 /// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
 #[cfg(feature = "tools")]
@@ -791,9 +793,11 @@ fn a_check_in_the_sandbox_or_out_of_it_signals_nothing_outside_its_run() {
         let server = format!(
             "{session} & p=$!; until kill -TERM -- -$p; do sleep 0.1; done; wait $p; [ $? = 143 ]"
         );
-        // Opened to append, which writes nothing.
-        let groups = "f=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/cgroup.procs; \
-                      [ ! -e \"$f\" ] || ! ( : >> \"$f\" )";
+        // The last mount at a path is the one that a run sees. A refused write
+        // alone would prove nothing where the user owns no group.
+        let groups = "awk '$5 == \"/sys/fs/cgroup\" { at = $6 } \
+                      END { exit !(at == \"\" || at ~ /^ro(,|$)/) }' /proc/self/mountinfo";
+        let sched = format!("! /usr/sbin/taskpolicy -b -p {pid}");
         let mut each = vec![
             ("alone", alone.as_str()),
             ("group", group.as_str()),
@@ -804,8 +808,19 @@ fn a_check_in_the_sandbox_or_out_of_it_signals_nothing_outside_its_run() {
             true => &["open", "sandbox"],
             false => &["open"],
         };
-        if !mac {
-            each.push(("groups", groups));
+        match mac {
+            true => {
+                // Outside the hold it is allowed, so only the hold refuses it.
+                let set = |how: &str| {
+                    std::process::Command::new("/usr/sbin/taskpolicy")
+                        .args([how, "-p", &pid.to_string()])
+                        .status()
+                        .unwrap()
+                };
+                assert!(set("-b").success() && set("-B").success());
+                each.push(("sched", sched.as_str()));
+            }
+            false => each.push(("groups", groups)),
         }
         for kind in kinds {
             for (name, cmd) in &each {
@@ -850,6 +865,127 @@ fn a_check_in_the_sandbox_or_out_of_it_signals_nothing_outside_its_run() {
         }
         outside.kill().unwrap();
         outside.wait().unwrap();
+    });
+}
+
+/// A run takes no task port of a process outside it, though macOS gives the
+/// test itself that of the same process, a program built to be debugged; and
+/// it takes that of a child of its own
+/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+#[cfg(all(feature = "tools", target_os = "macos"))]
+#[test]
+fn a_check_takes_no_task_port_of_a_process_outside_its_run() {
+    support::in_kit(|kit| {
+        use crate::support::{moon_checks, run_to_its_end, Repo};
+        use sluice_seams::{Limits, Outcome};
+        let repo = Repo::new(&kit, "e2e-ports");
+        sluice::credentials::prepare().unwrap();
+        let checks = moon_checks(&kit, &repo.dir().join(".git"));
+        // With no argument it waits; with a process ID it exits 0 where it
+        // is given that process's task port.
+        let made = support::folder(&kit, "e2e-ports-program");
+        let (source, rights) = (made.join("port.c"), made.join("rights.plist"));
+        let program = made.join("port");
+        std::fs::write(
+            &source,
+            "#include <mach/mach.h>\n#include <stdlib.h>\n#include <unistd.h>\n\
+             int main(int n, char **a) {\n\
+             mach_port_t port = 0;\n\
+             if (n < 2) { sleep(300); return 0; }\n\
+             return task_for_pid(mach_task_self(), atoi(a[1]), &port) != 0;\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &rights,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+             <key>com.apple.security.get-task-allow</key><true/></dict></plist>\n",
+        )
+        .unwrap();
+        let built = std::process::Command::new("cc")
+            .arg("-o")
+            .args([&program, &source])
+            .status()
+            .unwrap();
+        assert!(built.success());
+        let signed = std::process::Command::new("/usr/bin/codesign")
+            .args(["-f", "-s", "-", "--entitlements"])
+            .args([&rights, &program])
+            .status()
+            .unwrap();
+        assert!(signed.success());
+
+        let mut outside = std::process::Command::new(&program).spawn().unwrap();
+        let pid = outside.id().to_string();
+        let given = std::process::Command::new(&program)
+            .arg(&pid)
+            .status()
+            .unwrap();
+        let at = program.display();
+        let mut ran = Vec::new();
+        for kind in ["open", "sandbox"] {
+            for (name, cmd) in [
+                ("outside", format!("! '{at}' {pid}")),
+                (
+                    "own",
+                    format!("'{at}' & p=$!; '{at}' $p; got=$?; kill $p; exit $got"),
+                ),
+            ] {
+                let mut req =
+                    run_request(&repo, &format!("{kind}-{name}"), command_tests(&cmd, None));
+                req.limits = Limits {
+                    executor: Some(kind.into()),
+                    ..Limits::default()
+                };
+                let (_, report) = run_to_its_end(&checks, &req);
+                ran.push((kind, name, report.tasks[0].outcome));
+            }
+        }
+        outside.kill().unwrap();
+        outside.wait().unwrap();
+        assert!(given.success(), "macOS gives the test itself no such port");
+        for (kind, name, outcome) in ran {
+            assert_eq!(outcome, Outcome::Pass, "{kind}: {name}");
+        }
+    });
+}
+
+/// On macOS a release command is a run of its own: it ends no server that a
+/// check left running by its process ID, and its failure says how to stop
+/// one.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+#[test]
+fn a_release_command_ends_no_server_by_its_process_id_and_says_how() {
+    support::in_kit(|kit| {
+        use crate::support::{moon_checks, run_to_its_end, Repo};
+        use sluice_seams::{Limits, Outcome, Setting};
+        let repo = Repo::new(&kit, "e2e-left");
+        sluice::credentials::prepare().unwrap();
+        let checks = moon_checks(&kit, &repo.dir().join(".git"));
+        for kind in ["open", "sandbox"] {
+            let leaves = "/usr/bin/perl -MPOSIX -e 'fork and exit; POSIX::setsid(); \
+                          open F, \">\", \"$ENV{SLUICE_TMP}/server.pid\"; print F $$; close F; \
+                          exec \"sleep\", \"300\"'; \
+                          until [ -s \"$SLUICE_TMP/server.pid\" ]; do sleep 0.1; done";
+            let mut tests = command_tests(leaves, None);
+            tests.insert(
+                "release".into(),
+                Setting::Text("kill -TERM \"$(cat \"$SLUICE_TMP/server.pid\")\"".into()),
+            );
+            let mut req = run_request(&repo, &format!("{kind}-left"), tests);
+            req.limits = Limits {
+                executor: Some(kind.into()),
+                ..Limits::default()
+            };
+            let (run, report) = run_to_its_end(&checks, &req);
+            let server = Pid::from_raw(number(&req.place.tmp.join("server.pid")));
+            let released = checks.runs().remove(&run.0);
+            // The test ends the server, which it may, so it was still there.
+            let ended = kill(server, nix::sys::signal::Signal::SIGTERM);
+            assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{kind}");
+            let said = format!("{:#}", released.unwrap_err());
+            assert!(said.contains("have it ask the server"), "{kind}: {said}");
+            assert_eq!(ended, Ok(()), "{kind}: the release ended the server");
+        }
     });
 }
 

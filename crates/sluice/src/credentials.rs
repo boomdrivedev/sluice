@@ -456,7 +456,7 @@ impl Kept {
     }
 
     /// The Seatbelt rules that refuse each credential, each program that
-    /// takes another user's rights, and a signal to a process outside the
+    /// takes another user's rights, and a hold on a process outside the
     /// run, the last of a profile, so nothing before them opens one. Each
     /// refusal carries `mark`, by which the kernel's report of it names the
     /// run.
@@ -527,12 +527,19 @@ impl Kept {
         for asked in ["job-creation", "lsopen", "appleevent-send"] {
             p.push_str(&format!("(deny {asked}{with})\n"));
         }
-        // A run signals itself and its own processes, and none outside it.
+        // A run acts on itself and its own processes, and none outside it.
         // The order holds it: the last rule that matches decides. A sandbox
         // is one start of `sandbox-exec`, so another run under the same
         // rules is outside, and so is a release command's run. sluice ends a
         // run from outside every sandbox, which no rule here reaches.
-        p.push_str(&format!("(deny signal{with})\n{OWN_SIGNALS}"));
+        p.push_str(&format!("(deny system-suspend-resume{with})\n"));
+        for acts in ON_A_PROCESS {
+            p.push_str(&format!(
+                "(deny {acts}{with})\n\
+                 (allow {acts} (target self))\n\
+                 (allow {acts} (target same-sandbox))\n"
+            ));
+        }
         p
     }
 
@@ -644,9 +651,24 @@ const BUBBLEWRAP: [&str; 9] = [
     "/proc",
 ];
 
-/// What a run signals, after the rule that refuses every signal: itself, and
-/// each process of its own sandbox, whatever group or session it is in.
-const OWN_SIGNALS: &str = "(allow signal (target self))\n(allow signal (target same-sandbox))\n";
+/// What a run does to itself and to each process of its own sandbox,
+/// whatever group or session it is in, and to no other: takes its task port,
+/// which macOS gives for a program built to be debugged and which holds all
+/// of it, sets its scheduling, and signals it. The call that suspends a
+/// process whole names none to macOS's rules, so a run has it for none.
+const ON_A_PROCESS: [&str; 3] = ["mach-priv-task-port", "system-sched", "signal"];
+
+/// What a failed release command's words say after what it printed, where
+/// `argv` starts it in a sandbox of macOS's: what the tests left running is
+/// outside that sandbox. It is said of each, and claims no refusal, since
+/// nothing reads one from what a command prints. On Linux nothing that a run
+/// started outlives it.
+pub fn of_a_release(argv: &[String]) -> Option<&'static str> {
+    (argv.first().map(String::as_str) == Some(SANDBOX_EXEC)).then_some(
+        "a release command ends no process that a test left running by its process ID: \
+         have it ask the server, or what keeps it, to stop",
+    )
+}
 
 /// `ps`, for an open run, after the rule that refuses each program like it. It runs as root,
 /// and macOS starts such a program inside no sandbox, whatever the profile
@@ -920,14 +942,21 @@ mod tests {
             assert!(text.lines().any(|l| l == rule), "{rule}: {text}");
         }
         assert!(!text.contains("(literal \"/\")"), "{text}");
-        // The last rules refuse every signal but one within the run.
+        // The last rules refuse each hold on a process but one within the run.
         let refusals = text
             .strip_suffix(
-                "(deny signal (with message \"m1\"))\n\
+                "(deny mach-priv-task-port (with message \"m1\"))\n\
+                 (allow mach-priv-task-port (target self))\n\
+                 (allow mach-priv-task-port (target same-sandbox))\n\
+                 (deny system-sched (with message \"m1\"))\n\
+                 (allow system-sched (target self))\n\
+                 (allow system-sched (target same-sandbox))\n\
+                 (deny signal (with message \"m1\"))\n\
                  (allow signal (target self))\n\
                  (allow signal (target same-sandbox))\n",
             )
             .unwrap_or_else(|| panic!("{text}"));
+        assert!(refusals.ends_with("(deny system-suspend-resume (with message \"m1\"))\n"));
         assert!(refusals
             .lines()
             .all(|l| l.starts_with("(deny ") && l.ends_with("(with message \"m1\"))")));
@@ -981,9 +1010,12 @@ mod tests {
             // The last rule that matches decides, so `ps` starts and `sudo`
             // does not.
             assert!(profile.ends_with(PS), "{profile}");
-            // Beside it and the first, the run's own signals alone are allowed.
-            assert_eq!(profile.matches("(allow ").count(), 4, "{profile}");
-            assert_eq!(profile.matches("(allow signal ").count(), 2, "{profile}");
+            // Beside it and the first, a hold on the run's own processes alone
+            // is allowed.
+            assert_eq!(profile.matches("(allow ").count(), 8, "{profile}");
+            let own = profile.matches("(target self))").count()
+                + profile.matches("(target same-sandbox))").count();
+            assert_eq!(own, 6, "{profile}");
             assert_eq!(
                 kept.hold(Machine::RunsOwn, &file, None).unwrap(),
                 Vec::<String>::new()

@@ -19,6 +19,10 @@ const RESOLVER: &str = "/private/var/run/mDNSResponder";
 /// and its number, which are no part of the run, so the words name neither.
 const OUTSIDE: &str = "to a process outside the run";
 
+/// How a report names a process outside the run that anything else was
+/// refused of: `others [<program>(<pid>)]`.
+const OTHERS: &str = "others [";
+
 /// How many refusals the words name before counting the rest.
 const NAMED: usize = 3;
 
@@ -62,6 +66,9 @@ fn refusal(line: &str, mark: &str) -> Option<Refusal> {
     let (_, rest) = rest.split_once(") ")?;
     let (operation, target) = match rest.split_once(' ').unwrap_or((rest, "")) {
         ("signal", _) => ("signal", OUTSIDE),
+        (operation, target) if target.starts_with(OTHERS) => {
+            (operation, "of a process outside the run")
+        }
         other => other,
     };
     Some(Refusal {
@@ -249,8 +256,9 @@ mod tests {
         assert!(super::read(&lines, "sluice-run:ffffffffffffffff").is_empty());
     }
 
-    /// A refused signal is said once by the program that sent it, and never
-    /// by the process outside the run that it was for.
+    /// A refused signal, and a refused hold of another kind, is said once by
+    /// the program that tried, and never by the process outside the run that
+    /// it was for.
     #[test]
     fn a_refused_signal_names_no_process_outside_the_run() {
         let lines = ["sleep(70313)] signum:15", "editor(70314)] signum:9"]
@@ -263,6 +271,14 @@ mod tests {
         assert_eq!(
             words(&read(&lines, MARK), &Kept::default()),
             "sluice's sandbox refused the run signal to a process outside the run (by sh)"
+        );
+        let port = kept(&format!(
+            "Sandbox: lldb(70442) deny(1) mach-priv-task-port others [editor(70314)]\n{MARK}"
+        ));
+        assert_eq!(
+            words(&read(&port, MARK), &Kept::default()),
+            "sluice's sandbox refused the run mach-priv-task-port of a process outside the run \
+             (by lldb)"
         );
     }
 

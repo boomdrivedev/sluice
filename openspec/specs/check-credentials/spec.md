@@ -107,7 +107,8 @@ hidden from the run, since `no_new_privs` stops no service.
 
 A run SHALL send no signal to a process outside itself, under any executor,
 and SHALL still end each process of its own, as sluice SHALL still end the
-run.
+run. On macOS it SHALL also take no task port of such a process, set no
+scheduling of it and suspend none.
 
 #### Scenario: Both sides of a run
 
@@ -122,21 +123,38 @@ run.
 #### Scenario: The rules of a profile
 
 - **WHEN** a profile is written on macOS
-- **THEN** it refuses every signal, then allows one to the sender itself and
-  one within its own sandbox, after every rule that allows more
+- **THEN** it refuses the call that suspends a process, then every task
+  port, every scheduling of a process and every signal, each but to the
+  program itself and within its own sandbox, after every rule that allows
+  more
   (`the_profile_refuses_every_place_of_the_list` in
   `crates/sluice/src/credentials.rs`)
 
 #### Scenario: The control groups on Linux
 
-- **WHEN** a check on Linux opens its control group's files to write
-- **THEN** the system refuses it, since bubblewrap binds them to read alone
+- **WHEN** a check on Linux reads how its control groups are mounted
+- **THEN** they are mounted to read alone, since bubblewrap binds them so
   (`a_check_in_the_sandbox_or_out_of_it_signals_nothing_outside_its_run`)
+
+#### Scenario: A program built to be debugged
+
+- **WHEN** a check on macOS asks for the task port of such a program outside
+  its run, then for that of a child of its own
+- **THEN** macOS refuses the first and gives the second
+  (`a_check_takes_no_task_port_of_a_process_outside_its_run`)
+
+#### Scenario: A release command that signals a server
+
+- **WHEN** a check on macOS leaves a server running in a session of its own,
+  and the release command signals it by its process ID
+- **THEN** the server goes on, and the failed release's words say to have
+  the server, or what keeps it, asked to stop
+  (`a_release_command_ends_no_server_by_its_process_id_and_says_how`)
 
 #### Scenario: A refused signal is said
 
-- **WHEN** macOS refused a failing check a signal
-- **THEN** its words name the program that sent it, and no process outside
+- **WHEN** macOS refused a failing check a signal, or a task port
+- **THEN** its words name the program that tried, and no process outside
   the run (`a_refused_signal_names_no_process_outside_the_run` in
   `crates/sluice/src/profiles/refusals.rs`)
 
@@ -282,14 +300,13 @@ with `network` `false` or `"localhost"`.
 
 ### Requirement: The open executor confines nothing else
 
-An open run that is kept from the credentials SHALL be refused nothing
-else but what would take it past the hold: to have a service of the system
-or another app start a program for it, to start a program that takes
-another user's rights, except macOS's `ps`, to signal a process outside
-the run, to write Linux's control groups, to start a sandbox inside
-macOS's own, and, on macOS, to move, remove or copy whole a folder above a
-credential. It SHALL be recorded as open, with the one
-grant of every open run and no claim that it was confined.
+An open run SHALL be refused nothing else but what would take it past the
+hold: to have a service or another app start a program for it, to start a
+program that takes another user's rights, except macOS's `ps`, to act on a
+process outside the run, to write Linux's control groups, to start a
+sandbox inside macOS's own, and, on macOS, to move, remove or copy whole a
+folder above a credential. It SHALL be recorded as open, never as
+confined, with the one grant of every open run.
 
 #### Scenario: The tools of a check
 

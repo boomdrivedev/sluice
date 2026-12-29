@@ -1273,8 +1273,12 @@ impl Runs {
         }
         if !status.success() {
             let tail = log_end(&log);
+            let held = request.release.as_deref();
+            let how = held
+                .and_then(crate::credentials::of_a_release)
+                .map_or_else(String::new, |how| format!("; {how}"));
             bail!(
-                "the release command of {} ended {status}: {tail}",
+                "the release command of {} ended {status}: {tail}{how}",
                 request.cwd.display()
             );
         }
@@ -3536,6 +3540,37 @@ mod tests {
                 assert_eq!(r.cwd.as_deref(), Some(place.as_path()));
                 assert_eq!(r.env, req.env);
             }
+        })
+    }
+
+    /// A release command that fails in a sandbox of macOS's is said with what
+    /// it printed and with how to stop what a test left running; one that ran
+    /// in none, with what it printed alone.
+    #[test]
+    fn a_failed_release_in_a_sandbox_says_how_to_stop_what_was_left() {
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "release-held");
+            let place = root.join("place");
+            let (runs, host) = faked(&root);
+            let failed = |name: &str, held: bool| {
+                let mut req = releasing(&place, "true", "scripts/down");
+                if held {
+                    let sandbox = ["/usr/bin/sandbox-exec", "-f", "x.sb"].map(String::from);
+                    req.release.as_mut().unwrap().splice(0..0, sandbox);
+                }
+                runs.start(name, &req, unroomed()).unwrap();
+                host.answering(1, "no such stack");
+                format!("{:#}", runs.remove(name).unwrap_err())
+            };
+            assert!(failed("open", false).ends_with(": no such stack"));
+            let said = failed("held", true);
+            assert!(
+                said.ends_with(
+                    ": no such stack; a release command ends no process that a test left running \
+                     by its process ID: have it ask the server, or what keeps it, to stop"
+                ),
+                "{said}"
+            );
         })
     }
 
