@@ -629,12 +629,15 @@ next landing through the queue names a result.
 branch on this host, one for each ref and `command`, from the
 `RefWriteRefused` events of its `sluice_host`:
 `[{"host": "build-1", "ref": "refs/heads/main", "command": "git, under
-[branches.\"main\"]", "times": 2024, "first": "2026-10-30T05:50:23Z", "last":
+a [branches] table that names the branch", "times": 2024, "first": "2026-10-30T05:50:23Z", "last":
 "2026-11-02T16:01:20Z", "from": "10e4791a2b", "to": "8079db3c55"}]`.
-`command` is what wrote and the rule of the policy that refused it, in the
-host process's words: `git`, `a program that is not git`, or `a program
-that had ended`, with `in a sandboxed run` after it where it was one. It
-holds no word of the command, which only the one that ran it is told. One
+`command` is what wrote and the kind of the policy's rule that refused it, in
+the host process's words: `git`, `a program that is not git`, or `a program
+that had ended`, with `in a sandboxed run` after it where it was one; then
+`under a [branches] table that names the branch`, or `under a [branches]
+pattern`. It holds no word of the command, which only the one that ran it is
+told, and none of the policy, which is the branch's own. A refused write to a
+branch whose name is longer than 255 bytes is on the host's log alone. One
 that an older sluice wrote is the command. `from` and `to` are the last
 refused write's, `to` `null` for a deletion, and zeros where the write
 named no commit that this host holds. Each leaves the list a day after its
@@ -1315,7 +1318,7 @@ host has more than twenty counted on the branch, the one refused
 longest ago ends at once:
 
 ```json
-{"schema":"sluice/log@1","event":"protected","ref":"refs/heads/main","from":"10e4791a2b","to":"8079db3c55","by":"git, under [branches.\"main\"]","host":"build-1"}
+{"schema":"sluice/log@1","event":"protected","ref":"refs/heads/main","from":"10e4791a2b","to":"8079db3c55","by":"git, under a [branches] table that names the branch","host":"build-1"}
 ```
 
 A round that can't read the branch forms, starts and lands nothing, and

@@ -1421,7 +1421,7 @@ fn the_branch_protection_against_real_git() {
         assert_eq!(cause["from"], tip.as_str(), "{cause}");
         assert_eq!(cause["to"], head.as_str(), "{cause}");
         assert_eq!(
-            cause["command"], "git, under [branches.\"bolt/*\"]",
+            cause["command"], "git, under a [branches] pattern",
             "{cause}"
         );
         assert!(

@@ -44,7 +44,7 @@ pub struct Copied {
 pub struct Protected {
     /// The ref, by its full name.
     pub reference: String,
-    /// What wrote and the rule that refused it, in the host process's words.
+    /// What wrote and the kind of rule that refused it, in the host process's words.
     pub by: String,
     /// What the ref held.
     pub from: Rev,

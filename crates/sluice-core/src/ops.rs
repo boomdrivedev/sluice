@@ -26,6 +26,7 @@ use crate::order::{self, Entry};
 use crate::overview::{after_landed, BranchView};
 use crate::records::WayBack;
 use crate::records::{CandidateState, Event, RunState, State, Submission};
+use crate::refused_writes::GuardedBy;
 use crate::settings::{branch_lacks, mended_by, unread_keys, GateEntry, SettingsRead};
 use crate::step::passes_through;
 use crate::takes::OpenTake;
@@ -2058,10 +2059,9 @@ impl Sluice<'_> {
         Ok(self.rules_in_force(branch, at)?.is_some())
     }
 
-    /// The pattern of the `[branches]` table by which sluice guards `branch`
-    /// at its revision `at`, as [`Sluice::protects`] reads it; `None` where
-    /// none does.
-    pub fn guarded_by(&self, branch: &str, at: &Rev) -> Result<Option<String>> {
+    /// The kind of `[branches]` table by which sluice guards `branch` at its
+    /// revision `at`, as [`Sluice::protects`] reads it; `None` where none does.
+    pub fn guarded_by(&self, branch: &str, at: &Rev) -> Result<Option<GuardedBy>> {
         if !self.protects(branch, at)? {
             return Ok(None);
         }
@@ -2070,7 +2070,10 @@ impl Sluice<'_> {
         };
         Ok(policy
             .table_for(branch)?
-            .map(|i| policy.branches[i].0.clone()))
+            .map(|i| match policy.branches[i].0 == branch {
+                true => GuardedBy::Name,
+                false => GuardedBy::Pattern,
+            }))
     }
 
     /// The submissions that still need `branch`: in a chain, or landing.
@@ -4227,7 +4230,7 @@ mod tests {
         assert!(h.sluice().guarding().protects(BRANCH, &tip).unwrap());
         assert!(!h.sluice().guarding().protects("unit/x", &tip).unwrap());
         let guarded_by = |branch| h.sluice().guarding().guarded_by(branch, &tip).unwrap();
-        assert_eq!(guarded_by(BRANCH).as_deref(), Some("main"));
+        assert_eq!(guarded_by(BRANCH), Some(GuardedBy::Name));
         assert_eq!(guarded_by("unit/x"), None);
         let e = format!("{:#}", h.sluice().protects(BRANCH, &tip).unwrap_err());
         assert!(e.contains("later"), "{e}");

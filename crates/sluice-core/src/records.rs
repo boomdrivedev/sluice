@@ -2340,7 +2340,7 @@ pub enum Event {
         from: Rev,
         /// `None` for a deletion.
         to: Option<Rev>,
-        /// What wrote and the rule that refused it, as
+        /// What wrote and the kind of rule that refused it, as
         /// [`RefusedWrite::command`].
         by: String,
         /// The instance whose ref was tried; `None` on a line written

@@ -10137,9 +10137,9 @@ fn rev_of(short: &str) -> Rev {
     Rev::new(format!("{short:0<40}"))
 }
 
-/// The timer's cause on `build-1`: what wrote and the rule that refused it, in
+/// The timer's cause on `build-1`: what wrote and the kind of rule that refused it, in
 /// the host process's words.
-const TIMER: &str = "git, under [branches.\"main\"]";
+const TIMER: &str = "git, under a [branches] table that names the branch";
 
 /// A cause of refused writes as the branch's state keeps it.
 fn cause(
@@ -10341,7 +10341,7 @@ fn status_names_a_refused_deletion() {
 #[test]
 fn status_names_a_commit_the_host_does_not_hold() {
     let f = setup();
-    let git = format!("git, under [branches.\"{BRANCH}\"]");
+    let git = TIMER.to_string();
     refused_writes(
         &f,
         &[cause(

@@ -12,8 +12,8 @@ an operator and a tool that watches the host read it from sluice (124,
 ### Requirement: A record of a refused write holds only what the host found
 
 A record of a refused write SHALL hold only what the host process found
-itself: the ref, the two commits, the rule that refused it, and what
-wrote, as the kernel names the process behind the connection. No word of
+itself: the ref, the two commits, the kind of the rule that refused it, and
+what wrote, as the kernel names the process behind the connection. No word of
 the one that asked SHALL be in it, its command and its folder among them.
 This holds for the branch's records and log, the host's events, the host
 process's log and what telemetry sends
@@ -31,8 +31,9 @@ process's log and what telemetry sends
 A record's `command`, and the `by` of a `protected` line, SHALL be `git`,
 `a program that is not git`, or `a program that had ended` where the
 kernel names none; then ` in a sandboxed run` where it asked at such a
-run's door; then `, under [branches."<pattern>"]`, the policy's table that
-guards the branch. Another program's own name SHALL be said nowhere, since
+run's door; then `, under a [branches] table that names the branch` or
+`, under a [branches] pattern`, the kind of the policy's table that guards
+it. Another program's own name SHALL be said nowhere, since
 whoever started it may have chosen it.
 
 #### Scenario: Another program
@@ -40,6 +41,36 @@ whoever started it may have chosen it.
 - **WHEN** what wrote is a program that is not git
 - **THEN** its record says `a program that is not git`, and not its name
   (`a_writer_is_named_in_sluices_words`)
+
+### Requirement: A record holds no text of the policy that guards the branch
+
+The policy that guards a branch is the one at the branch's own tip, which
+whoever made the branch wrote. A record SHALL say the kind of the table that
+refused, and SHALL NOT hold its pattern.
+
+#### Scenario: A policy that a check wrote
+
+- **WHEN** a check makes a branch whose tip's policy guards it by a pattern of
+  its own choice, and a write to that branch is refused
+- **THEN** the record says `under a [branches] pattern`, and holds no text of
+  it (`a_record_holds_no_text_that_the_branchs_maker_chose` in
+  `crates/sluice/src/protect.rs`)
+
+### Requirement: A branch's name in a record is one git allows, in 255 bytes
+
+A record names the branch, since the refusal is about it. A line of a
+transaction whose branch has a name that git allows no ref SHALL be judged as
+none, since git moves no such branch. A write to a guarded branch whose name is
+longer than 255 bytes SHALL be refused and told to whoever ran it, and the host's log
+SHALL say so by the name's length; no record SHALL be made, since a branch's
+records are kept by its name.
+
+#### Scenario: A long name
+
+- **WHEN** a write to a guarded branch is refused, whose name has 255 bytes,
+  and another whose name has 256
+- **THEN** both are refused, and the first alone is recorded
+  (`a_record_holds_no_text_that_the_branchs_maker_chose`)
 
 ### Requirement: A record names no commit that the host does not hold
 
@@ -70,8 +101,8 @@ hexadecimal digits as `<revision>`, until it ends.
 
 - **WHEN** a merge, a reset and an `update-ref` of `bolt/x` are refused on
   one host
-- **THEN** they are one cause, whose `command` is `git, under
-  [branches."bolt/*"]`, and whose `times` counts each
+- **THEN** they are one cause, whose `command` is `git, under a [branches]
+  pattern`, and whose `times` counts each
   (`the_branch_protection_against_real_git` in
   `crates/sluice/tests/end_to_end/git.rs`)
 
@@ -158,8 +189,8 @@ it the host, `times`, `first`, `last` and the last write's revisions, or
   has `times` 2024, `first` 2026-10-30T05:50:23Z, `last`
   2026-11-02T16:01:20Z, `from` `10e4791` and `to` `8079db3`
 - **THEN** `sluice status main` says `sluice refused writes to main in
-  the last day, by programs that are not sluice:`, then `git, under
-  [branches."main"]`, then
+  the last day, by programs that are not sluice:`, then `git, under a
+  [branches] table that names the branch`, then
   `on build-1: 2024 times, first 2026-10-30T05:50:23Z, last
   2026-11-02T16:01:20Z, from 10e4791 to 8079db3`, then `sluice sets each
   host's main to each landing itself: stop what writes it`; and

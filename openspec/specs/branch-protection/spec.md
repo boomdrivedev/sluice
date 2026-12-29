@@ -86,7 +86,7 @@ other repository pass, unjudged and unrecorded.
 A refused write whose cause does not stand SHALL be recorded in the
 branch's log as `protected`, with the branch's ref, the value it held on
 the host, the value the write would have set or none for a deletion, what
-wrote and the rule that refused it, and the host, with no word of the one
+wrote and the kind of rule that refused it, and the host, with no word of the one
 that asked. A refused write whose cause stands SHALL add no line and SHALL
 be counted with its cause in the branch's records (1, 124, 148).
 
@@ -96,7 +96,7 @@ be counted with its cause in the branch's records (1, 124, 148).
   unit/a` is refused
 - **THEN** the branch's log has a `protected` line with `ref`
   `refs/heads/bolt/x`, `from` `10e4791`, `to` `unit/a`'s revision, `by`
-  `git, under [branches."bolt/*"]`, and `host` the host's name
+  `git, under a [branches] pattern`, and `host` the host's name
 
 #### Scenario: git refused again
 

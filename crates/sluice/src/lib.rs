@@ -9044,7 +9044,7 @@ fn intake_refused_lines(branch: &str, refused: &sluice_core::Refused) -> String 
 }
 
 /// The writes sluice's protection refused on the branch whose causes
-/// stand, newest first, each by what wrote and the rule that refused it, in
+/// stand, newest first, each by what wrote and the kind of rule that refused it, in
 /// the host process's words, and then by its host, count,
 /// first, last and last revisions; then what to do, in the words of the
 /// copy's refusal where the branch is kept on a remote and of the refusal

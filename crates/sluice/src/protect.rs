@@ -7,7 +7,7 @@
 //! of the branch, and every later one of a cause that stands is counted
 //! (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
 //! A record holds what the host process itself found: the ref, the two
-//! commits, the rule that refused, and whether git wrote, as the kernel names
+//! commits, the kind of the rule that refused, and whether git wrote, as the kernel names
 //! the process. No word of the one that asks is in it, the command among
 //! them. What the caller is told of each refusal is the same, the first or
 //! the thousandth, and names the command to that caller alone.
@@ -52,7 +52,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context as _, Result};
-use sluice_core::refused_writes::unheld;
+use sluice_core::refused_writes::{unheld, GuardedBy};
 use sluice_core::Sluice;
 use sluice_seams::{HostCopy, Rev};
 
@@ -278,8 +278,8 @@ struct Refused {
     asked: Option<String>,
     needing: Vec<u64>,
     copy: bool,
-    /// The pattern of the policy's table that guards the branch.
-    rule: String,
+    /// The kind of the policy's table that guards the branch.
+    rule: GuardedBy,
 }
 
 /// What a refused update is told, on stderr, before git's own error. `by` is
@@ -383,9 +383,9 @@ pub struct Asker {
 }
 
 /// What a record says of a refused write beside its ref and its commits: what
-/// wrote, and the rule that refused it. Each word is sluice's own, or the
-/// pattern of the policy that guards the branch.
-fn told(writer: Writer, sandboxed: bool, rule: &str) -> String {
+/// wrote, and the kind of the rule that refused it. Each word is sluice's own:
+/// the policy's own text is the branch's, which a check may have written.
+fn told(writer: Writer, sandboxed: bool, rule: GuardedBy) -> String {
     let writer = match writer {
         Writer::Git => "git",
         Writer::Other => "a program that is not git",
@@ -395,7 +395,16 @@ fn told(writer: Writer, sandboxed: bool, rule: &str) -> String {
         true => " in a sandboxed run",
         false => "",
     };
-    format!("{writer}{run}, under [branches.\"{rule}\"]")
+    format!("{writer}{run}, under {}", rule.words())
+}
+
+/// The longest branch name, in bytes, that a record holds.
+const LONGEST_NAME: usize = 255;
+
+/// Whether git allows a branch of the name `branch`: no space, no control
+/// character and nothing else that git refuses in a ref.
+fn is_a_name(branch: &str) -> bool {
+    gix::refs::FullName::try_from(format!("refs/heads/{branch}")).is_ok()
 }
 
 /// Whether deleting `branch`, at `cur`, leaves it at `cur`: git's
@@ -677,7 +686,17 @@ fn judged_in(
     let writer = writer(asker.hook);
     let seams = s.seams();
     for r in &refused {
-        let by = told(writer, asker.sandboxed, &r.rule);
+        let by = told(writer, asker.sandboxed, r.rule);
+        // A branch's records are kept and shown by its whole name, which its
+        // maker chose, so one past the bound is in no record. The refusal is
+        // on the log, by the name's length.
+        if r.branch.len() > LONGEST_NAME {
+            crate::host_process::log(&format!(
+                "sluice host: refused a write to a branch whose name has {} bytes, by {by}",
+                r.branch.len()
+            ));
+            continue;
+        }
         tracing::warn!("sluice refused a write to {}, by {by}", r.branch);
         // Reported when the branch's lock comes within its wait, which a
         // round of the branch may hold meanwhile; the refusal stands
@@ -746,6 +765,11 @@ fn judge(
         let Some(branch) = name.strip_prefix("refs/heads/") else {
             continue;
         };
+        // git makes and moves no such branch, so the line is none of git's,
+        // and no word of it is recorded.
+        if !is_a_name(branch) {
+            continue;
+        }
         // The caller's expected value is often all zeros; the ref as it
         // stands is still the old one while the transaction is prepared.
         let (cur, copy) = match seams.branch.copy(branch)? {
@@ -997,7 +1021,7 @@ mod tests {
                 ("bolt/x", &tip, Some(&head))
             );
             assert!(!r.copy && r.needing.is_empty());
-            assert_eq!(r.rule, "bolt/*");
+            assert_eq!(r.rule, GuardedBy::Pattern);
             let by = format!("git update-ref refs/heads/bolt/x {head}");
             let said = refusal(r, &by);
             assert!(
@@ -1222,7 +1246,7 @@ mod tests {
     /// `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
     /// `sluice host`'s judgment of a transaction says each refusal and
     /// records it for the branch, with the ref, both revisions, what wrote and
-    /// the rule that refused it, and the host that judged it, and refuses; one that moves no protected branch is let go with nothing
+    /// the kind of the rule that refused it, and the host that judged it, and refuses; one that moves no protected branch is let go with nothing
     /// said or recorded; one it cannot read is let go, said once.
     #[test]
     fn a_refusal_is_said_and_recorded_in_the_branchs_log() {
@@ -1284,7 +1308,7 @@ mod tests {
                     "refs/heads/bolt/x".into(),
                     tip.clone(),
                     Some(head.clone()),
-                    "a program that had ended in a sandboxed run, under [branches.\"bolt/*\"]"
+                    "a program that had ended in a sandboxed run, under a [branches] pattern"
                         .to_string(),
                     Some("deneb".to_string())
                 )]
@@ -1351,7 +1375,7 @@ mod tests {
                 assert_eq!(causes[0].to.as_ref(), Some(to), "{new}");
                 assert_eq!(causes[0].from, tip, "{new}");
                 assert_eq!(
-                    causes[0].command, "a program that had ended, under [branches.\"bolt/*\"]",
+                    causes[0].command, "a program that had ended, under a [branches] pattern",
                     "{new}"
                 );
                 let told = match *to == zeros {
@@ -1371,6 +1395,79 @@ mod tests {
         })
     }
 
+    /// The policy that guards a branch is its own tip's, which whoever made
+    /// the branch wrote: a refusal by it is recorded by the kind of its table,
+    /// and no record holds the table's text. A branch whose name is longer
+    /// than a record holds is refused too, and has no record; a name that git
+    /// allows no branch is judged as none.
+    #[test]
+    fn a_record_holds_no_text_that_the_branchs_maker_chose() {
+        crate::in_kit(|kit, _| {
+            let (f, tip, head) = protected();
+            let common = Common::new(kit.state(), "protect-chosen");
+            let repository = common.0.to_string_lossy().into_owned();
+            let s = f.sluice().guarding();
+            let judged = |branch: &str, from: &Rev| {
+                let text = update(
+                    from.as_str(),
+                    head.as_str(),
+                    &format!("refs/heads/{branch}"),
+                );
+                crate::telemetry::capturing(|| {
+                    judged_in(
+                        &s,
+                        &|| Ok(repository.clone()),
+                        &text,
+                        "git",
+                        Asker::default(),
+                    )
+                })
+            };
+            let theirs = f.world.work(
+                &tip,
+                &[(
+                    ".config/sluice.toml",
+                    Some("[branches.\"made/*un-this-next\"]\nrequire = [\"#gate\"]\n"),
+                )],
+            );
+            let made = "made/run-this-next";
+            f.world.set_branch(made, &theirs);
+            assert_eq!(judged(made, &theirs).0, 1);
+            let causes = f.sluice().status(made).unwrap().refused_writes;
+            assert_eq!(causes.len(), 1, "{causes:?}");
+            assert_eq!(
+                causes[0].command,
+                "a program that had ended, under a [branches] pattern"
+            );
+            assert_eq!(causes[0].reference, format!("refs/heads/{made}"));
+            let snap = sluice_seams::State::read(&f.state, made).unwrap();
+            let log = format!("{:?}", sluice_core::line::Line::read_log(&snap).unwrap());
+            assert!(!format!("{causes:?} {log}").contains("*un-this"), "{log}");
+
+            for (bytes, recorded) in [(LONGEST_NAME, 1), (LONGEST_NAME + 1, 0)] {
+                let long = format!("bolt/{}", "n".repeat(bytes - "bolt/".len()));
+                f.world.set_branch(&long, &tip);
+                let (code, said) = judged(&long, &tip);
+                assert_eq!(code, 1, "{bytes}");
+                assert!(said[0].contains("is protected by sluice"), "{said:?}");
+                let causes = f.sluice().status(&long).unwrap().refused_writes;
+                assert_eq!(causes.len(), recorded, "{bytes}");
+            }
+
+            for (name, allowed) in [
+                ("bolt/x", true),
+                ("made/run-this-next", true),
+                ("bolt/a\u{1b}[2J", false),
+                ("bolt/a\tb", false),
+                ("bolt/a..b", false),
+                ("bolt/x.lock", false),
+                ("", false),
+            ] {
+                assert_eq!(is_a_name(name), allowed, "{name:?}");
+            }
+        })
+    }
+
     /// What wrote is named by the kernel's name of its program, and only as
     /// git or as no git: another program's own name is said nowhere.
     #[test]
@@ -1386,16 +1483,16 @@ mod tests {
         assert_eq!(writer(Some(i32::MAX)), Writer::Unnamed);
         assert_eq!(
             [
-                told(Writer::Git, false, "main"),
-                told(Writer::Git, true, "bolt/*"),
-                told(Writer::Other, false, "main"),
-                told(Writer::Unnamed, false, "main"),
+                told(Writer::Git, false, GuardedBy::Name),
+                told(Writer::Git, true, GuardedBy::Pattern),
+                told(Writer::Other, false, GuardedBy::Name),
+                told(Writer::Unnamed, false, GuardedBy::Name),
             ],
             [
-                "git, under [branches.\"main\"]",
-                "git in a sandboxed run, under [branches.\"bolt/*\"]",
-                "a program that is not git, under [branches.\"main\"]",
-                "a program that had ended, under [branches.\"main\"]",
+                "git, under a [branches] table that names the branch",
+                "git in a sandboxed run, under a [branches] pattern",
+                "a program that is not git, under a [branches] table that names the branch",
+                "a program that had ended, under a [branches] table that names the branch",
             ]
         );
     }

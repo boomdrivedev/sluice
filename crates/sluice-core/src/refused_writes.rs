@@ -24,6 +24,28 @@ pub const SHOWN: chrono::Duration = chrono::Duration::seconds(86_400);
 /// them ends the one whose last refusal is oldest.
 pub const STANDING: usize = 20;
 
+/// Which kind of `[branches]` table guards a branch. The policy that guards a
+/// branch is the one at its own tip, which a check can write before the branch
+/// is guarded, so a record says the kind and never the pattern's text
+/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuardedBy {
+    /// One whose pattern is the branch's whole name.
+    Name,
+    /// One whose pattern matches it.
+    Pattern,
+}
+
+impl GuardedBy {
+    /// The kind, as a record says it.
+    pub fn words(self) -> &'static str {
+        match self {
+            GuardedBy::Name => "a [branches] table that names the branch",
+            GuardedBy::Pattern => "a [branches] pattern",
+        }
+    }
+}
+
 /// `by`, the command git ran, with each whole word of 40 or 64
 /// hexadecimal digits, no letter, digit or underscore on either side,
 /// written as `<revision>`. Nothing else of it changes.
