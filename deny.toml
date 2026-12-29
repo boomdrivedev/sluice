@@ -8,7 +8,7 @@
 # GPL-3.0 or LGPL-2.1, fails the check. Each license on the list leaves
 # sluice free to be MIT OR Apache-2.0
 # (`each-tool-is-licensed-mit-or-apache-2-0`). The list is boom's, with
-# CC0-1.0, which flume's list holds too.
+# BSL-1.0 and CC0-1.0, which flume's list holds too.
 
 # Every target and every feature, so a crate that only one platform, one
 # feature or a test takes is read too.
@@ -20,6 +20,9 @@ version = 2
 allow = [
   "Apache-2.0",
   "BSD-3-Clause",
+  # xxhash-rust, which notify takes: it asks for its notice in source alone,
+  # and nothing of a binary that links it.
+  "BSL-1.0",
   # notify, which notify-debouncer-full takes: a dedication to the public
   # domain, which asks nothing of a binary that links it.
   "CC0-1.0",

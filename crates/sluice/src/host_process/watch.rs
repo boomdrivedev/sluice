@@ -8,8 +8,10 @@
 //!   for `packed-refs`, and its own `HEAD` and `config`, which a followed
 //!   worktree's line reads; its `refs`; and each worktree's `HEAD` under
 //!   its `worktrees`. A change of a branch's records is news of the store;
-//! - the run folder of each run the host's registry counts, and the
-//!   registry itself, so the end of a run frees its part of the bound;
+//! - the host's registry of running checks, where a run's supervisor says
+//!   that it let go, so the end of a run frees its part of the bound. No
+//!   run's own folder is watched: a watch that came and went with each run
+//!   had macOS stop and start its stream twice a run;
 //! - the host process's own folder and the state folder that holds it;
 //! - the folder of the host's settings file.
 //!
@@ -19,24 +21,37 @@
 //! too. The minute's backstop makes up for either: it reads what moved in
 //! the files of a repository since its followers were last told ([`print`]).
 //!
-//! The run folders are watched by a debouncer of their own, as they change
-//! with each run's start and end, and on macOS each repository by one of
-//! its own. On macOS a debouncer's paths are one FSEvents stream, which
-//! each change of its paths starts afresh: what a stream that started
-//! afresh watches is read as if an event came for it, since no stream saw
-//! the time between the two; and a stream the system would not start is
-//! started again a second later, then read so too.
+//! On macOS each start and stop of an FSEvents stream is work for the
+//! system's one file service, fseventsd, which every tool that watches
+//! files shares. notify keeps one stream for all of a watcher's paths, and
+//! stops it and starts another at a change of its roots. [`Roots`] so gives
+//! each root a stream of its own, which stays as it started until its root
+//! is watched no longer; a path under a root needs none. A stream starts
+//! when a repository comes and stops when it goes, and nothing else the
+//! host does makes one. notify before 9 also purged the service's events
+//! at each stop, which the service answers slowest of all.
 //!
-//! The watch is synchronous: a change of a stream's paths waits for the
-//! system, which on macOS under load takes seconds for each start afresh.
-//! The host process's upkeep ([`super::upkeep`]) makes each change on the
-//! blocking pool, so the edge never waits on one.
+//! What a path newly watched may have missed before is read as if an event
+//! came for it; and a stream the system would not start is started again a
+//! second later, then after twice as long each time, and read so too.
+//!
+//! The watch is synchronous: a change of its paths waits for the system,
+//! which on macOS can take minutes where fseventsd is in trouble. The host
+//! process's upkeep ([`super::upkeep`]) makes each change on a thread that
+//! nothing waits for as the process ends. A watch let go asks the system
+//! nothing: it leaves its streams, which the system closes with the process.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "macos", test))]
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use notify_debouncer_full::notify::{RecommendedWatcher, RecursiveMode};
+use notify_debouncer_full::notify::{
+    self, Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher,
+};
+#[cfg(any(target_os = "macos", test))]
+use notify_debouncer_full::notify::{Event, EventHandler, WatcherKind};
 use notify_debouncer_full::{new_debouncer_opt, DebounceEventResult, Debouncer, NoCache};
 use tokio::sync::mpsc;
 
@@ -237,21 +252,32 @@ fn under(path: &Path, at: &[PathBuf]) -> bool {
     at.iter().any(|a| path.starts_with(a))
 }
 
-/// Whether a change of a stream's paths starts the stream afresh: macOS's
-/// FSEvents watches every path of a stream in one stream, which notify
-/// stops and starts again at each change of its paths. The new stream sees
-/// no event that came between the old one's end and its own start.
-const RESTARTS: bool = cfg!(target_os = "macos");
+/// Whether what a path newly watched may have missed is read: on macOS, a
+/// stream sees nothing from before its start, nor of a path under its root
+/// from before the path was wanted.
+const MISSES: bool = cfg!(target_os = "macos");
 
-/// How long a stream the system would not start waits before it is
+/// How long a stream the system would not start waits before it is first
 /// started again.
 pub const STALLED_FOR: Duration = Duration::from_secs(1);
 
-/// Whether `e` says the system would not start the stream: notify's
-/// FSEvents watcher then has no stream at all, for any of its paths, until
-/// its paths next change.
-fn stalls(e: &notify_debouncer_full::notify::Error) -> bool {
-    matches!(e.kind, notify_debouncer_full::notify::ErrorKind::Generic(_))
+/// The longest it waits: the minute's backstop reads what it would tell.
+const STALLED_AT_MOST: Duration = Duration::from_secs(60);
+
+/// How long a stream waits that the system would not start `tries` times
+/// since it was first started again: twice as long each time, so a file
+/// service in trouble is asked less and less.
+pub fn stalled_for(tries: u32) -> Duration {
+    STALLED_FOR
+        .saturating_mul(2u32.saturating_pow(tries))
+        .min(STALLED_AT_MOST)
+}
+
+/// Whether `e` says the system would not start a stream: what it would
+/// watch is not seen until [`Watch::revive`] starts it.
+fn stalls(e: &notify::Error) -> bool {
+    use notify::ErrorKind::{Generic, WatchStartFailed};
+    matches!(e.kind, Generic(_) | WatchStartFailed)
 }
 
 /// Whether an event of `kind` only says that a file was opened, read or
@@ -260,130 +286,224 @@ fn stalls(e: &notify_debouncer_full::notify::Error) -> bool {
 /// its refs: such an event read as a change has the host read
 /// the repository again, which opens them again, with no end (macOS's
 /// FSEvents reports no read). A close after a write is a change.
-fn reads_only(kind: &notify_debouncer_full::notify::EventKind) -> bool {
+fn reads_only(kind: &notify::EventKind) -> bool {
     use notify_debouncer_full::notify::event::{AccessKind, AccessMode, EventKind};
     matches!(kind, EventKind::Access(a) if *a != AccessKind::Close(AccessMode::Write))
 }
 
-/// One debouncer and the paths it watches.
-struct Stream {
-    debouncer: Debouncer<RecommendedWatcher, NoCache>,
-    /// Each path it watches, and how.
-    paths: BTreeMap<PathBuf, RecursiveMode>,
-    /// The system would not start its stream: none of its paths is seen
-    /// until [`Stream::revive`] starts it again.
-    stalled: bool,
-    /// It started its stream afresh since [`Watch::missed`] last asked.
-    restarted: bool,
+/// The system's watcher of files: on macOS, a stream for each root.
+#[cfg(target_os = "macos")]
+type System = Roots<RecommendedWatcher>;
+#[cfg(not(target_os = "macos"))]
+type System = RecommendedWatcher;
+
+/// A path [`Roots`] watches.
+#[cfg(any(target_os = "macos", test))]
+struct Wanted {
+    /// Its real path, which FSEvents names.
+    real: PathBuf,
+    /// Whether it is watched at any depth, or it and its entries alone.
+    deep: bool,
 }
 
-impl Stream {
-    fn new(seen: mpsc::UnboundedSender<DebounceEventResult>) -> anyhow::Result<Stream> {
-        let debouncer = new_debouncer_opt::<_, RecommendedWatcher, NoCache>(
-            DEBOUNCE,
-            None,
-            move |result: DebounceEventResult| {
-                let result = result.map(|events| {
-                    events
-                        .into_iter()
-                        .filter(|e| !reads_only(&e.event.kind))
-                        .collect::<Vec<_>>()
-                });
-                if result.as_ref().is_ok_and(Vec::is_empty) {
-                    return;
+#[cfg(any(target_os = "macos", test))]
+impl Wanted {
+    fn takes(&self, path: &Path) -> bool {
+        match path.strip_prefix(&self.real) {
+            Ok(rest) => self.deep || rest.components().count() <= 1,
+            Err(_) => false,
+        }
+    }
+}
+
+/// The paths wanted, each by the name it was asked by.
+#[cfg(any(target_os = "macos", test))]
+type AllWanted = Arc<Mutex<BTreeMap<PathBuf, Wanted>>>;
+
+/// Watchers of `W`, one for each root, for a system whose stream takes in
+/// everything under its path, as FSEvents does. A path under a root needs
+/// no stream, only its events let through; and each root's watcher has the
+/// one path from its start to its stop, so notify never starts its stream
+/// afresh.
+///
+/// Dropped, it asks the system nothing and leaves its streams running: a
+/// stop waits for the file service, with no bound, and the system closes
+/// the streams of a process that ended.
+#[cfg(any(target_os = "macos", test))]
+struct Roots<W: Watcher> {
+    told: Arc<Mutex<dyn EventHandler>>,
+    config: Config,
+    /// Never held across a call of the system, whose events' thread takes
+    /// it.
+    wanted: AllWanted,
+    streams: BTreeMap<PathBuf, W>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<W: Watcher> Roots<W> {
+    /// A stream for each path wanted that is under no root. A path the
+    /// system refuses is wanted no more. Each real path that failed.
+    fn open(&mut self) -> Vec<(PathBuf, notify::Error)> {
+        // In order, so a folder comes before what is under it.
+        let reals: BTreeSet<PathBuf> = held(&self.wanted)
+            .values()
+            .map(|w| w.real.clone())
+            .collect();
+        let mut failed = Vec::new();
+        for real in reals {
+            if self.streams.keys().any(|root| real.starts_with(root)) {
+                continue;
+            }
+            match self.stream(&real) {
+                Ok(stream) => {
+                    self.streams.insert(real, stream);
                 }
-                let _ = seen.send(result);
+                Err(e) => {
+                    if !stalls(&e) {
+                        held(&self.wanted).retain(|_, w| w.real != real);
+                    }
+                    failed.push((real, e));
+                }
+            }
+        }
+        failed
+    }
+
+    fn stream(&self, root: &Path) -> notify::Result<W> {
+        let (told, wanted) = (self.told.clone(), self.wanted.clone());
+        let mut stream = W::new(
+            move |event: notify::Result<Event>| {
+                if let Ok(e) = &event {
+                    let wanted = held(&wanted);
+                    let takes = |p: &PathBuf| wanted.values().any(|w| w.takes(p));
+                    if !e.paths.iter().any(takes) {
+                        return;
+                    }
+                }
+                held(&told).handle_event(event);
             },
-            NoCache,
-            Default::default(),
+            self.config.clone(),
         )?;
-        Ok(Stream {
-            debouncer,
-            paths: BTreeMap::new(),
-            stalled: false,
-            restarted: false,
+        stream.watch(root, RecursiveMode::Recursive)?;
+        Ok(stream)
+    }
+}
+
+/// `mutex` held, though a thread panicked holding it.
+#[cfg(any(target_os = "macos", test))]
+fn held<T: ?Sized>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<W: Watcher> Watcher for Roots<W> {
+    fn new<F: EventHandler>(told: F, config: Config) -> notify::Result<Self> {
+        Ok(Roots {
+            told: Arc::new(Mutex::new(told)),
+            config,
+            wanted: Arc::default(),
+            streams: BTreeMap::new(),
         })
     }
 
-    /// What a change of its paths answered: its stream started afresh, or
-    /// the system would not start it.
-    fn answered(&mut self, answer: &notify_debouncer_full::notify::Result<()>) {
-        match answer {
-            Err(e) if stalls(e) => {
-                if !self.stalled {
-                    log(&format!(
-                        "sluice host: the system would not start its watch of files ({e}); \
-                         it starts it again in a second"
-                    ));
-                }
-                self.stalled = true;
-            }
-            _ => {
-                if self.stalled {
-                    log("sluice host: its watch of files runs again; it reads what it may have missed");
-                    self.restarted = true;
-                }
-                self.stalled = false;
-                self.restarted |= RESTARTS;
-            }
+    /// An error of `path`'s own, or one that says a stream of any path
+    /// would not start: each call tries every such stream again.
+    fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
+        let real = path
+            .canonicalize()
+            .map_err(|e| notify::Error::io(e).add_path(path.to_path_buf()))?;
+        held(&self.wanted).insert(
+            path.to_path_buf(),
+            Wanted {
+                real: real.clone(),
+                deep: mode == RecursiveMode::Recursive,
+            },
+        );
+        let mut failed = self.open();
+        match failed
+            .iter()
+            .position(|(p, _)| *p == real)
+            .or_else(|| failed.iter().position(|(_, e)| stalls(e)))
+        {
+            Some(i) => Err(failed.swap_remove(i).1),
+            None => Ok(()),
         }
     }
 
-    /// Watch `path`: an error where the system refused the path itself. A
-    /// path a stalled stream holds is watched once the stream starts.
-    fn add(&mut self, path: &Path, mode: RecursiveMode) -> Result<(), String> {
-        let answer = self.debouncer.watch(path, mode);
-        self.answered(&answer);
-        match answer {
-            Err(e) if !stalls(&e) => Err(e.to_string()),
-            _ => {
-                self.paths.insert(path.to_path_buf(), mode);
-                Ok(())
+    /// The stream of a root stops, once each path under it that is still
+    /// wanted has one of its own, so those miss nothing.
+    fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+        let real = {
+            let mut wanted = held(&self.wanted);
+            let Some(gone) = wanted.remove(path) else {
+                return Err(notify::Error::watch_not_found().add_path(path.to_path_buf()));
+            };
+            if wanted.values().any(|w| w.real == gone.real) {
+                return Ok(());
             }
-        }
-    }
-
-    fn remove(&mut self, path: &Path) {
-        let answer = self.debouncer.unwatch(path);
-        self.paths.remove(path);
-        self.answered(&answer);
-    }
-
-    /// Start its stream again, where the system would not start it: by
-    /// one of its paths watched afresh.
-    fn revive(&mut self) {
-        let Some((path, mode)) = self.paths.iter().next().map(|(p, m)| (p.clone(), *m)) else {
-            self.stalled = false;
-            return;
+            gone.real
         };
-        let _ = self.debouncer.unwatch(&path);
-        let answer = self.debouncer.watch(&path, mode);
-        if answer.as_ref().is_err_and(|e| !stalls(e)) {
-            self.paths.remove(&path);
+        let Some(stream) = self.streams.remove(&real) else {
+            return Ok(());
+        };
+        let failed = self.open();
+        drop(stream);
+        match failed.into_iter().find(|(_, e)| stalls(e)) {
+            Some((_, e)) => Err(e),
+            None => Ok(()),
         }
-        self.answered(&answer);
+    }
+
+    fn kind() -> WatcherKind {
+        W::kind()
     }
 }
 
-/// The host process's watch of its files, in streams kept apart so a
-/// change of one's paths starts none of the others afresh: the state
-/// folder and the settings in one; the run folders, which change as runs
-/// begin and end, in another; and on macOS each repository in one of its
-/// own, so a repository that a command names, or its first worktree, starts
-/// afresh no stream of another repository.
+#[cfg(any(target_os = "macos", test))]
+impl<W: Watcher> Drop for Roots<W> {
+    fn drop(&mut self) {
+        // What still comes is let through to no one.
+        held(&self.wanted).clear();
+        for stream in std::mem::take(&mut self.streams).into_values() {
+            std::mem::forget(stream);
+        }
+    }
+}
+
+/// A debouncer over a watcher of any kind: the system's, or a test's.
+trait Files: Send {
+    fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()>;
+    fn unwatch(&mut self, path: &Path) -> notify::Result<()>;
+}
+
+impl<W: Watcher + Send> Files for Debouncer<W, NoCache> {
+    fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
+        Debouncer::watch(self, path, mode)
+    }
+
+    fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+        Debouncer::unwatch(self, path)
+    }
+}
+
+/// The host process's watch of its files. Dropped, it waits for nothing.
 pub struct Watch {
-    seen: mpsc::UnboundedSender<DebounceEventResult>,
-    steady: Stream,
-    runs_stream: Stream,
-    /// Each repository's own stream, on macOS.
-    repository_streams: BTreeMap<PathBuf, Stream>,
+    files: Box<dyn Files>,
+    /// Each path watched, and how.
+    paths: BTreeMap<PathBuf, RecursiveMode>,
+    /// The system would not start a stream: what it would tell is
+    /// `unseen` until [`Watch::revive`] starts it.
+    stalled: bool,
+    unseen: Seen,
+    /// What it may have missed since [`Watch::missed`] last asked.
+    missed: Seen,
     /// Each repository watched, and the paths it is watched by.
     repositories: BTreeMap<PathBuf, Vec<PathBuf>>,
     /// Each repository's names, its own and its real path.
     names: BTreeMap<PathBuf, Vec<PathBuf>>,
-    /// The run folders watched, and the registry, by each of their names.
-    runs: BTreeSet<PathBuf>,
-    run_names: Vec<PathBuf>,
+    /// The registry of running checks, and each of its names.
     registry: Option<PathBuf>,
     registry_names: Vec<PathBuf>,
     /// The state folder and the host process's folder, by each of their
@@ -402,32 +522,50 @@ pub struct Watch {
     refused: BTreeSet<PathBuf>,
 }
 
-/// Which of [`Watch`]'s streams.
-#[derive(Clone, Copy)]
-enum Which<'a> {
-    Steady,
-    Runs,
-    Repository(&'a Path),
-}
-
 impl Watch {
     /// A watch, and its bursts of events.
     pub fn new() -> anyhow::Result<(Watch, Bursts)> {
+        Watch::over::<System>()
+    }
+
+    /// A watch over watchers of `W`, and its bursts of events.
+    fn over<W: Watcher + Send + 'static>() -> anyhow::Result<(Watch, Bursts)> {
         let (seen, flushes) = mpsc::unbounded_channel();
         let bursts = Bursts {
             flushes,
             joined: None,
         };
+        let debouncer = new_debouncer_opt::<_, W, NoCache>(
+            // No event of an open or a read, which changes nothing.
+            notify_debouncer_full::Config::default()
+                .with_timeout(DEBOUNCE)
+                .with_notify_config(
+                    Config::default()
+                        .with_event_kinds(EventKindMask::CORE | EventKindMask::ACCESS_CLOSE),
+                ),
+            move |result: DebounceEventResult| {
+                let result = result.map(|events| {
+                    events
+                        .into_iter()
+                        .filter(|e| !reads_only(&e.event.kind))
+                        .collect::<Vec<_>>()
+                });
+                if result.as_ref().is_ok_and(Vec::is_empty) {
+                    return;
+                }
+                let _ = seen.send(result);
+            },
+            NoCache,
+        )?;
         Ok((
             Watch {
-                steady: Stream::new(seen.clone())?,
-                runs_stream: Stream::new(seen.clone())?,
-                repository_streams: BTreeMap::new(),
-                seen,
+                files: Box::new(debouncer),
+                paths: BTreeMap::new(),
+                stalled: false,
+                unseen: Seen::default(),
+                missed: Seen::default(),
                 repositories: BTreeMap::new(),
                 names: BTreeMap::new(),
-                runs: BTreeSet::new(),
-                run_names: Vec::new(),
                 registry: None,
                 registry_names: Vec::new(),
                 state: Vec::new(),
@@ -441,44 +579,20 @@ impl Watch {
         ))
     }
 
-    /// The stream of `which`, a repository's made on macOS where it has
-    /// none. A repository whose stream could not be made is watched in the
-    /// steady stream.
-    fn stream(&mut self, which: Which) -> &mut Stream {
-        match which {
-            Which::Steady => &mut self.steady,
-            Which::Runs => &mut self.runs_stream,
-            Which::Repository(r) => {
-                if RESTARTS && !self.repository_streams.contains_key(r) {
-                    match Stream::new(self.seen.clone()) {
-                        Ok(s) => {
-                            self.repository_streams.insert(r.to_path_buf(), s);
-                        }
-                        Err(e) => log(&format!(
-                            "sluice host: watching {} apart: {e:#}; it is watched with the state folder",
-                            r.display()
-                        )),
-                    }
-                }
-                match self.repository_streams.get_mut(r) {
-                    Some(s) => s,
-                    None => &mut self.steady,
+    /// Watch `path`, whose events tell of `tells`: whether the system did
+    /// not refuse the path itself. A path whose stream would not start is
+    /// watched once the stream starts.
+    fn add(&mut self, path: &Path, mode: RecursiveMode, tells: Seen) -> bool {
+        match self.files.watch(path, mode) {
+            Ok(()) => {
+                self.runs_again();
+                if MISSES {
+                    self.missed.join(tells);
                 }
             }
-        }
-    }
-
-    fn streams(&mut self) -> impl Iterator<Item = &mut Stream> {
-        [&mut self.steady, &mut self.runs_stream]
-            .into_iter()
-            .chain(self.repository_streams.values_mut())
-    }
-
-    fn add(&mut self, which: Which, path: &Path, mode: RecursiveMode) -> bool {
-        match self.stream(which).add(path, mode) {
-            Ok(()) => {
-                self.refused.remove(path);
-                true
+            Err(e) if stalls(&e) => {
+                self.stalls(&e);
+                self.unseen.join(tells);
             }
             Err(e) => {
                 if self.refused.insert(path.to_path_buf()) {
@@ -487,68 +601,101 @@ impl Watch {
                         path.display()
                     ));
                 }
-                false
+                return false;
+            }
+        }
+        self.refused.remove(path);
+        self.paths.insert(path.to_path_buf(), mode);
+        true
+    }
+
+    fn remove(&mut self, path: &Path) {
+        self.paths.remove(path);
+        if let Err(e) = self.files.unwatch(path) {
+            if stalls(&e) {
+                self.stalls(&e);
+                let all = self.all();
+                self.unseen.join(all);
             }
         }
     }
 
-    fn remove(&mut self, which: Which, path: &Path) {
-        self.stream(which).remove(path);
+    /// The system would not start a stream, said once until each runs.
+    fn stalls(&mut self, e: &notify::Error) {
+        if !self.stalled {
+            log(&format!(
+                "sluice host: the system would not start its watch of files ({e}); \
+                 it starts it again in a second, then after twice as long each time"
+            ));
+        }
+        self.stalled = true;
+    }
+
+    /// Every stream runs.
+    fn runs_again(&mut self) {
+        if self.stalled {
+            log("sluice host: its watch of files runs again; it reads what it may have missed");
+            self.stalled = false;
+            let unseen = std::mem::take(&mut self.unseen);
+            self.missed.join(unseen);
+        }
     }
 
     /// Whether the system would not start a stream of the watch, which
-    /// [`Watch::revive`] starts again after [`STALLED_FOR`].
+    /// [`Watch::revive`] starts again after [`stalled_for`].
     pub fn stalled(&self) -> bool {
-        self.steady.stalled
-            || self.runs_stream.stalled
-            || self.repository_streams.values().any(|s| s.stalled)
+        self.stalled
     }
 
-    /// Start again each stream the system would not start.
+    /// Start again each stream the system would not start: a path watched
+    /// again tries each.
     pub fn revive(&mut self) {
-        for s in self.streams() {
-            if s.stalled {
-                s.revive();
+        if !self.stalled {
+            return;
+        }
+        let Some((path, mode)) = self.paths.iter().next().map(|(p, m)| (p.clone(), *m)) else {
+            self.stalled = false;
+            return;
+        };
+        match self.files.watch(&path, mode) {
+            Ok(()) => self.runs_again(),
+            Err(e) if stalls(&e) => {}
+            // It is gone: the next try is by another.
+            Err(_) => {
+                self.paths.remove(&path);
             }
         }
     }
 
-    /// What the watch may have missed since it was last asked: what its
-    /// streams watch, for each that started afresh, as a restart sees no
-    /// event of the time between two streams, and a stalled stream sees
-    /// none at all.
+    /// What the watch may have missed since it was last asked: what each
+    /// path it took in since tells of, and what a stream that would not
+    /// start did not see.
     pub fn missed(&mut self) -> Seen {
-        let mut seen = Seen::default();
-        if std::mem::take(&mut self.steady.restarted) {
-            seen.state = !self.state.is_empty();
-            seen.settings = self.settings.is_some();
-            seen.accounts = self.accounts.is_some();
-            seen.repositories = self
-                .repositories
-                .keys()
-                .filter(|r| !self.repository_streams.contains_key(*r))
-                .cloned()
-                .collect();
+        std::mem::take(&mut self.missed)
+    }
+
+    /// Everything the watch tells of.
+    fn all(&self) -> Seen {
+        let repositories: BTreeSet<PathBuf> = self.repositories.keys().cloned().collect();
+        Seen {
+            worktrees: repositories.clone(),
+            repositories,
+            runs: self.registry.is_some(),
+            state: !self.state.is_empty(),
+            settings: self.settings.is_some(),
+            accounts: self.accounts.is_some(),
         }
-        if std::mem::take(&mut self.runs_stream.restarted) {
-            seen.runs = true;
-        }
-        for (r, s) in &mut self.repository_streams {
-            if std::mem::take(&mut s.restarted) {
-                seen.repositories.insert(r.clone());
-            }
-        }
-        // What a repository's stream may have missed, a followed
-        // worktree's line may have too.
-        seen.worktrees = seen.repositories.clone();
-        seen
     }
 
     /// Watch `state`, the state folder, and `dir`, the host process's
     /// folder in it.
     pub fn state(&mut self, state: &Path, dir: &Path) {
         for p in [state, dir] {
-            if self.add(Which::Steady, p, RecursiveMode::NonRecursive) {
+            let tells = Seen {
+                state: true,
+                ..Seen::default()
+            };
+            if self.add(p, RecursiveMode::NonRecursive, tells) {
                 self.state.extend(aliases(p));
             }
         }
@@ -573,9 +720,13 @@ impl Watch {
                 return;
             }
             let watched = watched.clone();
-            self.remove(Which::Steady, &watched);
+            self.remove(&watched);
         }
-        if self.add(Which::Steady, &folder, RecursiveMode::NonRecursive) {
+        let tells = Seen {
+            settings: true,
+            ..Seen::default()
+        };
+        if self.add(&folder, RecursiveMode::NonRecursive, tells) {
             self.settings_names = aliases(&folder);
             self.settings_names.extend(aliases(file));
             if let Some(name) = file.file_name() {
@@ -605,9 +756,13 @@ impl Watch {
                 return;
             }
             let held = held.clone();
-            self.remove(Which::Steady, &held);
+            self.remove(&held);
         }
-        if self.add(Which::Steady, &watched, mode) {
+        let tells = Seen {
+            accounts: true,
+            ..Seen::default()
+        };
+        if self.add(&watched, mode, tells) {
             self.accounts_names = aliases(folder);
             self.accounts = Some((folder.to_path_buf(), watched));
         }
@@ -626,12 +781,11 @@ impl Watch {
             .cloned()
             .collect();
         for r in gone {
-            for p in self.repositories.remove(&r).unwrap_or_default() {
-                if !self.repository_streams.contains_key(&r) {
-                    self.remove(Which::Steady, &p);
-                }
+            // The common folder last: what is under it needs its stream.
+            let paths = self.repositories.remove(&r).unwrap_or_default();
+            for p in paths.iter().rev() {
+                self.remove(p);
             }
-            self.repository_streams.remove(&r);
             self.names.remove(&r);
         }
         repositories
@@ -652,50 +806,44 @@ impl Watch {
             return false;
         }
         for p in had.iter().filter(|p| !wanted_paths.contains(p)) {
-            self.remove(Which::Repository(common), p);
+            self.remove(p);
         }
+        let one = BTreeSet::from([common.to_path_buf()]);
+        let tells = Seen {
+            repositories: one.clone(),
+            worktrees: one,
+            ..Seen::default()
+        };
         let mut watched = Vec::new();
         for (p, mode) in wanted {
-            if had.contains(&p) || self.add(Which::Repository(common), &p, mode) {
+            if had.contains(&p) || self.add(&p, mode, tells.clone()) {
                 watched.push(p);
             }
         }
-        // A repository watched afresh is read by whatever named it: its own
-        // stream's starts missed nothing of it.
+        // A repository watched afresh is read by whatever asked for it: it is
+        // no part of what the watch missed.
         if new {
-            if let Some(s) = self.repository_streams.get_mut(common) {
-                s.restarted = false;
-            }
+            self.missed.repositories.remove(common);
+            self.missed.worktrees.remove(common);
         }
         self.repositories.insert(common.to_path_buf(), watched);
         self.names.insert(common.to_path_buf(), aliases(common));
         new
     }
 
-    /// Watch `registry`, the host's registry of running checks, and each
-    /// of `runs`, the run folders it counts now, and no other.
-    pub fn runs(&mut self, registry: &Path, runs: &BTreeSet<PathBuf>) {
+    /// Watch `registry`, the host's registry of running checks.
+    pub fn runs(&mut self, registry: &Path) {
+        let tells = Seen {
+            runs: true,
+            ..Seen::default()
+        };
         if self.registry.as_deref() != Some(registry)
             && std::fs::create_dir_all(registry).is_ok()
-            && self.add(Which::Runs, registry, RecursiveMode::NonRecursive)
+            && self.add(registry, RecursiveMode::NonRecursive, tells)
         {
             self.registry = Some(registry.to_path_buf());
             self.registry_names = aliases(registry);
         }
-        let gone: Vec<PathBuf> = self.runs.difference(runs).cloned().collect();
-        for p in gone {
-            self.remove(Which::Runs, &p);
-            self.runs.remove(&p);
-        }
-        for p in runs {
-            if !self.runs.contains(p)
-                && p.is_dir()
-                && self.add(Which::Runs, p, RecursiveMode::NonRecursive)
-            {
-                self.runs.insert(p.clone());
-            }
-        }
-        self.run_names = self.runs.iter().flat_map(|r| aliases(r)).collect();
     }
 
     /// What a burst of events at `paths` touched.
@@ -721,7 +869,7 @@ impl Watch {
             {
                 seen.accounts = true;
             }
-            if under(path, &self.registry_names) || under(path, &self.run_names) {
+            if under(path, &self.registry_names) {
                 seen.runs = true;
             }
             for (common, names) in &self.names {
@@ -831,18 +979,16 @@ pub(crate) mod tests {
         }
     }
 
-    /// A stream started afresh sees no event of the time between the two
-    /// streams: what it watches is read as missed on macOS, once. A
-    /// repository watched again starts only its own stream afresh, and a
-    /// run's folder watched only the runs' stream.
+    /// What a path newly watched tells of is read as missed on macOS, once,
+    /// and nothing of the paths watched before it.
     #[test]
-    fn a_streams_start_afresh_is_read_as_missed() {
+    fn a_path_newly_watched_is_read_as_missed() {
         crate::in_kit(|kit, _| {
             let scratch = Scratch::new(kit.state(), "missed");
             let (state, dir) = (scratch.0.join("state"), scratch.0.join("state/host"));
             let common = scratch.0.join("repo.git");
-            let (registry, run) = (scratch.0.join("runs"), scratch.0.join("runs/1"));
-            for p in [&dir, &common.join("refs"), &run] {
+            let registry = scratch.0.join("runs");
+            for p in [&dir, &common.join("refs")] {
                 std::fs::create_dir_all(p).unwrap();
             }
             let (mut watch, _bursts) = Watch::new().unwrap();
@@ -850,25 +996,240 @@ pub(crate) mod tests {
             watch.repositories(std::slice::from_ref(&common));
             running(&mut watch);
             let missed = watch.missed();
-            assert_eq!(missed.state, RESTARTS);
+            assert_eq!(missed.state, MISSES);
             assert!(!missed.runs);
             assert!(watch.missed().is_empty(), "read as missed once");
 
-            // Its first worktree made: the repository is watched again, by its
-            // own stream on macOS, which misses nothing of the state folder.
+            // Its first worktree made: the repository is read again, and
+            // nothing else is.
             std::fs::create_dir_all(common.join("worktrees/a")).unwrap();
             assert!(!watch.repository(&common), "watched already");
             running(&mut watch);
             let missed = watch.missed();
-            assert_eq!(missed.repositories.contains(&common), RESTARTS);
+            assert_eq!(missed.repositories.contains(&common), MISSES);
             assert!(!missed.state && !missed.settings && !missed.runs);
 
-            watch.runs(&registry, &BTreeSet::from([run]));
+            watch.runs(&registry);
             running(&mut watch);
             let missed = watch.missed();
-            assert_eq!(missed.runs, RESTARTS);
+            assert_eq!(missed.runs, MISSES);
             assert!(!missed.state && !missed.settings && missed.repositories.is_empty());
         })
+    }
+
+    /// Stand-ins for the system's file service, which count what they are
+    /// asked by the real path of each stream, as tests of one process share
+    /// them.
+    pub(crate) mod service {
+        use super::*;
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Asked {
+            Start,
+            Stop,
+        }
+
+        static ASKED: Mutex<Vec<(Asked, PathBuf)>> = Mutex::new(Vec::new());
+
+        fn ask(what: Asked, root: &Path) {
+            held(&ASKED).push((what, root.to_path_buf()));
+        }
+
+        /// How often the service was asked `what` of a stream under `under`.
+        pub(crate) fn asked(what: Asked, under: &Path) -> usize {
+            held(&ASKED)
+                .iter()
+                .filter(|(w, root)| *w == what && root.starts_with(under))
+                .count()
+        }
+
+        /// A watcher as notify's FSEvents one is at its worst: each change of its paths
+        /// stops its stream, where one runs, and starts another, and its
+        /// drop stops it.
+        pub(crate) struct Counted {
+            paths: Vec<PathBuf>,
+        }
+
+        impl Counted {
+            fn stop(&self) {
+                if let Some(root) = self.paths.first() {
+                    ask(Asked::Stop, root);
+                }
+            }
+
+            fn start(&self) {
+                if let Some(root) = self.paths.first() {
+                    ask(Asked::Start, root);
+                }
+            }
+        }
+
+        impl Watcher for Counted {
+            fn new<F: EventHandler>(_: F, _: Config) -> notify::Result<Self> {
+                Ok(Counted { paths: Vec::new() })
+            }
+
+            fn watch(&mut self, path: &Path, _: RecursiveMode) -> notify::Result<()> {
+                self.stop();
+                self.paths.push(path.to_path_buf());
+                self.start();
+                Ok(())
+            }
+
+            fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+                self.stop();
+                self.paths.retain(|p| p != path);
+                self.start();
+                Ok(())
+            }
+
+            fn kind() -> WatcherKind {
+                WatcherKind::NullWatcher
+            }
+        }
+
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                self.stop();
+            }
+        }
+
+        /// A watcher whose service takes each question and never answers.
+        pub(crate) struct Silent;
+
+        /// The thread that asks waits for as long as the process runs.
+        fn never(what: Asked, root: &Path) -> ! {
+            ask(what, root);
+            loop {
+                std::thread::park();
+            }
+        }
+
+        impl Watcher for Silent {
+            fn new<F: EventHandler>(_: F, _: Config) -> notify::Result<Self> {
+                Ok(Silent)
+            }
+
+            fn watch(&mut self, path: &Path, _: RecursiveMode) -> notify::Result<()> {
+                never(Asked::Start, path)
+            }
+
+            fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+                never(Asked::Stop, path)
+            }
+
+            fn kind() -> WatcherKind {
+                WatcherKind::NullWatcher
+            }
+        }
+
+        /// A watch over a stream of `W` for each root, on any system.
+        pub(crate) fn watch<W: Watcher + Send + 'static>() -> (Watch, Bursts) {
+            Watch::over::<Roots<W>>().unwrap()
+        }
+    }
+
+    /// A host of 15 repositories asks the file service for one stream for
+    /// each and one for its state folder, whatever its polls, its runs and
+    /// its worktrees do; a repository that comes starts one more, one that
+    /// goes stops its own, and the watch's end asks nothing.
+    #[test]
+    fn only_a_repository_that_comes_or_goes_asks_the_file_service() {
+        use service::{asked, Asked};
+        let folder = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(folder.path()).unwrap();
+        let (state, dir) = (root.join("state"), root.join("state/host"));
+        let registry = state.join("running");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut repositories: Vec<PathBuf> =
+            (0..15).map(|n| root.join(format!("{n}.git"))).collect();
+        for r in &repositories {
+            std::fs::create_dir_all(r.join("refs/heads")).unwrap();
+        }
+        let count = || (asked(Asked::Start, &root), asked(Asked::Stop, &root));
+        let (mut watch, _bursts) = service::watch::<service::Counted>();
+        watch.state(&state, &dir);
+        watch.repositories(&repositories);
+        watch.runs(&registry);
+        assert_eq!(count(), (16, 0));
+
+        // An hour of polls, in which 60 worktrees come and go twice, each
+        // repository's first and last among them, and each poll finds
+        // another run.
+        for minute in 0..60 {
+            let r = &repositories[minute % 15];
+            let worktrees = r.join("worktrees");
+            match minute / 15 % 2 {
+                0 => {
+                    for w in 0..4 {
+                        std::fs::create_dir_all(worktrees.join(w.to_string())).unwrap();
+                    }
+                }
+                _ => std::fs::remove_dir_all(&worktrees).unwrap(),
+            }
+            std::fs::create_dir_all(r.join(format!("sluice/.runs/{minute}"))).unwrap();
+            watch.repository(r);
+            watch.repositories(&repositories);
+            watch.runs(&registry);
+        }
+        assert_eq!(count(), (16, 0));
+
+        let gone = repositories.pop().unwrap();
+        watch.repositories(&repositories);
+        assert_eq!(count(), (16, 1));
+        assert_eq!(asked(Asked::Stop, &gone), 1);
+        repositories.push(gone);
+        watch.repositories(&repositories);
+        assert_eq!(count(), (17, 1));
+
+        drop(watch);
+        assert_eq!(count(), (17, 1), "its end asks nothing");
+    }
+
+    /// A folder still wanted under a root no longer watched gets a stream of
+    /// its own, and the root's stops.
+    #[test]
+    fn a_folder_under_one_let_go_keeps_a_stream() {
+        use service::{asked, Asked, Counted};
+        let folder = tempfile::tempdir().unwrap();
+        let outer = std::fs::canonicalize(folder.path()).unwrap();
+        let inner = outer.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let mut roots = Roots::<Counted>::new(|_| {}, Config::default()).unwrap();
+        roots.watch(&outer, RecursiveMode::NonRecursive).unwrap();
+        roots.watch(&inner, RecursiveMode::Recursive).unwrap();
+        assert_eq!(asked(Asked::Start, &outer), 1);
+        roots.unwatch(&outer).unwrap();
+        assert_eq!(asked(Asked::Start, &inner), 1);
+        assert_eq!(asked(Asked::Stop, &outer), 1);
+        assert_eq!(roots.streams.keys().collect::<Vec<_>>(), [&inner]);
+    }
+
+    /// Of what a root's stream reports, a folder watched alone takes itself
+    /// and its entries, and one watched at any depth all that is under it.
+    #[test]
+    fn a_folder_watched_alone_takes_its_entries_alone() {
+        let wanted = |deep| Wanted {
+            real: PathBuf::from("/r"),
+            deep,
+        };
+        for (path, alone, deep) in [
+            ("/r", true, true),
+            ("/r/a", true, true),
+            ("/r/a/b", false, true),
+            ("/other", false, false),
+        ] {
+            assert_eq!(wanted(false).takes(Path::new(path)), alone, "{path}");
+            assert_eq!(wanted(true).takes(Path::new(path)), deep, "{path}");
+        }
+    }
+
+    /// A stream the system will not start is asked for less and less, and
+    /// once a minute at the least.
+    #[test]
+    fn a_stalled_stream_is_asked_for_less_and_less() {
+        let waits = [0, 1, 2, 5, 6, 40].map(|n| stalled_for(n).as_secs());
+        assert_eq!(waits, [1, 2, 4, 32, 60, 60]);
     }
 
     /// A write to a repository's refs that another process makes, with
