@@ -228,10 +228,12 @@ fn said_since(log: &Path, from: u64) -> String {
 
 /// Whether `e`, of a connect to `socket`, is a sandbox's refusal, as inside a
 /// run of sluice's: macOS says it is not permitted, and on Linux what lies at
-/// the path is no socket ([`crate::credentials`]).
+/// the path is no socket ([`crate::credentials`]). Of a path that is no socket
+/// Linux says that the connection is refused, and macOS that it is no socket.
 fn kept_from(socket: &Path, e: &std::io::Error) -> bool {
     use std::os::unix::fs::FileTypeExt as _;
     e.kind() == ErrorKind::PermissionDenied
+        || e.raw_os_error() == Some(nix::errno::Errno::ENOTSOCK as i32)
         || e.kind() == ErrorKind::ConnectionRefused
             && std::fs::metadata(socket).is_ok_and(|m| !m.file_type().is_socket())
 }
@@ -2049,10 +2051,16 @@ mod tests {
                 assert!(said.contains("run the command outside the run"), "{said}");
             }
             assert!(!c.paths.log().exists(), "it started a host process");
-            let refused = std::io::Error::from_raw_os_error(nix::errno::Errno::EPERM as i32);
-            assert!(kept_from(&c.paths.socket, &refused));
-            let none = std::io::Error::from_raw_os_error(nix::errno::Errno::ENOENT as i32);
-            assert!(!kept_from(&c.paths.socket, &none));
+            // Each system's word for it, on every system.
+            use nix::errno::Errno;
+            let kept = |e: Errno| {
+                let e = std::io::Error::from_raw_os_error(e as i32);
+                kept_from(&c.paths.socket, &e)
+            };
+            for word in [Errno::EPERM, Errno::ECONNREFUSED, Errno::ENOTSOCK] {
+                assert!(kept(word), "{word}");
+            }
+            assert!(!kept(Errno::ENOENT));
         })
     }
 
