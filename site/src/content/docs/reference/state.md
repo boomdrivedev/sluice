@@ -570,7 +570,17 @@ A test answered from the cache is in neither list: its subject has the
 annotation `replayed`. A subject's annotations also hold how long the test
 took, how often it was tried, and which of its own tests failed.
 
-The executor's annotations name the `platform` by Nix's name, such as
+The executor's annotations name the `repository` by its address, such as
+`https://github.com/acme/shop`, since one key can sign for many repositories.
+It is made from the branch's remote, and is `null` where the remote gives no
+address, such as a path. sluice counts a signed result only in the repository
+it names, so every host of a repository needs a remote with the same host and
+path: an alias from your SSH configuration in place of the host names another
+repository. A result that names no repository, as each one signed before the
+field came does, counts for nothing. After that update every test runs once
+more.
+
+They name the `platform` by Nix's name, such as
 `aarch64-darwin`, and the `system` by the policy's. They say whether the run
 was `confined`, when it ended (`at`), and what the executor held it to:
 `memory_bytes`, `network`, `docker` and `grant`, each left out where it held

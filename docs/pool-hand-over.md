@@ -309,6 +309,7 @@ and the job fails.
         "name": "executor",
         "content": "b3Blbg==",
         "annotations": {
+          "repository": "https://github.com/acme/shop",
           "platform": "x86_64-linux",
           "system": "linux-x64",
           "confined": false,
@@ -343,9 +344,25 @@ and the job fails.
 
 `configuration` has the two entries `combination`, the revision under test, and
 `executor`, whose `content` is the executor's kind in base64. The annotations of
-`executor` say what the signer claims of the run: its `platform` by Nix's name,
+`executor` name the `repository` that the run is of, and say what the signer
+claims of the run: its `platform` by Nix's name,
 its `system` by the policy's, `confined`, what the executor held it to
 (`memory_bytes`, `network`, `docker` and `grant`), its `claim` and `at`.
+
+`repository` is the repository's address, since one key can sign for many
+repositories. It is the text that Timber writes in each record that it signs,
+by Timber's rule: `https://<host>/<path>`, the host in lowercase, with no user,
+password, query, end `/` or end `.git`. The sign job makes it of
+`GITHUB_SERVER_URL` and `GITHUB_REPOSITORY`, and never of its inputs. A host
+that signs with its own key makes it of the branch's remote, as git's
+configuration writes it. A repository whose remote gives no address, such as a
+path, has `null` there, and no signer leaves the field out.
+
+sluice counts a signed result only for the repository that it names. It refuses
+one that names another, one that has `null` where the reader's repository has
+an address, and one without the field, however true its signature is. No older
+form is read, so after an update to the version that brings the field, every
+check runs once more. Nobody is blamed for it.
 
 Beside those, the annotations of `executor` hold what the leading host needs of
 the run, so that it reads no report:
@@ -402,6 +419,7 @@ claim's text:
         "name": "executor",
         "content": "b3Blbg==",
         "annotations": {
+          "repository": "https://github.com/acme/shop",
           "platform": "x86_64-linux",
           "system": "linux-x64",
           "confined": false,
@@ -468,7 +486,8 @@ job done. It reads the artifacts of that name as sluice's app, with the right
 `actions: read`, the newest first, and takes the first bundle of which all of
 this holds:
 
-1. its signature is that of the pool's signer in the policy;
+1. its signature is that of the pool's signer in the policy, and its
+   `repository` is the one that the branch's remote names;
 2. its claim, branch, revision and system are those of the run that its own
    store holds under that claim;
 3. its `checks` hold each check that the leading host gives that run;

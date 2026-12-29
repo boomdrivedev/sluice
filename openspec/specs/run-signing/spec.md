@@ -719,6 +719,51 @@ name in `system`.
 - **THEN** the executor has `platform` `aarch64-darwin` and `system`
   `macos-arm64`
 
+### Requirement: A signed run names its repository's address
+
+The annotations of a signed run's `executor` SHALL name in `repository` the
+address of the repository that the run is of, as its signer read it itself: a
+host from the branch's remote, a sign job from what GitHub says of its job. It
+SHALL be the text of Timber's rule
+(`each-claim-that-timber-signs-names-its-repository-and-its-component@073e6f40211d`),
+and null, never left out, where the remote gives no address.
+
+#### Scenario: A remote written in SSH's form
+
+- **WHEN** a host whose remote is `git@github.com:acme/shop.git` signs a run
+- **THEN** the executor has `repository` `https://github.com/acme/shop`
+
+### Requirement: A signed run counts only in the repository that it names
+
+One key can sign for many repositories. A signed run SHALL count only where
+its `repository` is the address of the reader's own repository, compared
+without case, whoever signed it. One that names another repository, one that
+names none where the reader's has an address, and one without the field SHALL
+count for nothing, with why in the reading process's warning. A check whose
+pass is refused so SHALL run again, and blame nobody.
+
+#### Scenario: A true signature of another repository's run
+
+- **WHEN** `acme/shop` and `acme/site` list one key for `box`, and `acme/shop`
+  reads a pass that `box` signed for `acme/site`
+- **THEN** the pass counts for nothing, and the warning names
+  `https://github.com/acme/site`
+  (`a_run_of_another_repository_is_refused_though_its_signature_holds` in
+  `crates/sluice/src/signing/runs.rs`)
+
+#### Scenario: A pass with no repository
+
+- **WHEN** the only signed pass of `cli:build` has no `repository`
+- **THEN** the pass counts for nothing, and `cli:build` runs once more
+
+#### Scenario: A repository with no address
+
+- **WHEN** a repository's remote is a path, and its host signs a run
+- **THEN** the run's `repository` is null, and it counts there and in no
+  repository that has an address
+  (`a_hosts_result_counts_only_in_the_repository_that_it_names` in
+  `crates/sluice/src/profiles/branch_git/tests.rs`)
+
 ### Requirement: sluice reads one form of a signed run
 
 sluice SHALL read a signed run in the form that it writes and in no other

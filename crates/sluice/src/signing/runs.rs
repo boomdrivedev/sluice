@@ -12,6 +12,7 @@ use sluice_core::machine::report::PROOF_TOO_LARGE;
 use sluice_core::records::{Made, ResultKind, ResultLine, RESULT_SCHEMA};
 use sluice_seams::{Enforced, Rev, SignedRun};
 
+use super::address::Address;
 use super::dsse::{Envelope, Signature};
 use super::ssh;
 use super::statement::{Claims, Held, Run, RunResult, Statement};
@@ -94,9 +95,18 @@ impl SignerKey {
 /// A key's signature and a workflow's are of one envelope. What proves a
 /// workflow's is the material beside it.
 ///
+/// A run counts for the repository that it names and for no other, since one
+/// key can sign for many: `repository` is the address of the reader's own,
+/// `None` where it has none.
+///
 /// A result that names files has them, with the [`name`] of the signed result.
 /// Whether they were pushed is on the record of the run's end, and never here.
-pub fn verify(signer: &str, key: &SignerKey, run: &SignedRun) -> Result<Vec<ResultLine>> {
+pub fn verify(
+    signer: &str,
+    key: &SignerKey,
+    repository: Option<&Address>,
+    run: &SignedRun,
+) -> Result<Vec<ResultLine>> {
     let envelope = envelope(run);
     let principal = match key {
         SignerKey::Ssh { allowed, .. } => {
@@ -118,6 +128,7 @@ pub fn verify(signer: &str, key: &SignerKey, run: &SignedRun) -> Result<Vec<Resu
     let run = Statement::from_envelope(&envelope)
         .and_then(|s| s.run())
         .context("the signed statement is no run's")?;
+    run.is_of_repository(repository)?;
     let who = match principal {
         Some(allowed) => allowed.principal.clone(),
         None => run.claim.clone().unwrap_or_else(|| signer.to_string()),
@@ -167,7 +178,8 @@ pub fn verify(signer: &str, key: &SignerKey, run: &SignedRun) -> Result<Vec<Resu
         .collect())
 }
 
-/// `lines` signed with `key` as `signer`, a statement for each run, and
+/// `lines`, of the repository at `repository`, signed with `key` as `signer`,
+/// a statement for each run, and
 /// several where one would be past its most bytes. A replay
 /// is signed with the run it came in, as a replay: the signer saw it answered
 /// from the cache, and it counts only through a pass signed for its key
@@ -177,14 +189,18 @@ pub fn verify(signer: &str, key: &SignerKey, run: &SignedRun) -> Result<Vec<Resu
 /// [`ResultTooLarge`](sluice_seams::too_large::ResultTooLarge).
 pub fn sign(
     signer: &str,
+    repository: Option<&Address>,
     lines: Vec<ResultLine>,
     key: &ssh_key::PrivateKey,
 ) -> Result<Vec<SignedRun>> {
-    sign_each(lines, |envelope| ssh::sign(envelope, signer, key))
+    sign_each(repository, lines, |envelope| {
+        ssh::sign(envelope, signer, key)
+    })
 }
 
 /// [`sign`], each envelope signed by `sign`.
 fn sign_each(
+    repository: Option<&Address>,
     lines: Vec<ResultLine>,
     mut sign: impl FnMut(&mut Envelope) -> Result<()>,
 ) -> Result<Vec<SignedRun>> {
@@ -198,7 +214,7 @@ fn sign_each(
             l
         })
         .collect();
-    let of_each = statements(&ran)?.into_iter();
+    let of_each = statements(repository, &ran)?.into_iter();
     let unsigned: Vec<Envelope> = of_each.map(|s| s.envelope()).collect::<Result<_>>()?;
     let mut runs = Vec::new();
     for mut envelope in unsigned {
@@ -322,7 +338,7 @@ type HeldKey = (Option<u64>, Option<String>, bool, Option<String>);
 /// (`a-keys-results-are-weighed-only-under-one-grant`). Of a check that a run
 /// reported twice, the result that names files is in the first, which is the
 /// one that a push holds.
-fn statements(lines: &[ResultLine]) -> Result<Vec<Statement>> {
+fn statements(repository: Option<&Address>, lines: &[ResultLine]) -> Result<Vec<Statement>> {
     let mut by: BTreeMap<RunOf, Vec<&ResultLine>> = BTreeMap::new();
     let (made, rest): (Vec<_>, Vec<_>) = lines.iter().partition(|l| l.made.is_some());
     for l in made.into_iter().chain(rest) {
@@ -346,7 +362,7 @@ fn statements(lines: &[ResultLine]) -> Result<Vec<Statement>> {
     }
     let mut all = Vec::new();
     for (of, ls) in &by {
-        all.extend(split(of, ls)?);
+        all.extend(split(repository, of, ls)?);
     }
     Ok(all)
 }
@@ -356,8 +372,8 @@ fn statements(lines: &[ResultLine]) -> Result<Vec<Statement>> {
 /// result, and where they do not fit in it its envelope refuses it. The others
 /// follow in their order, halved until each is within its bytes, or holds one
 /// result.
-fn split(of: &RunOf, ls: &[&ResultLine]) -> Result<Vec<Statement>> {
-    let whole = statement(of, ls)?;
+fn split(repository: Option<&Address>, of: &RunOf, ls: &[&ResultLine]) -> Result<Vec<Statement>> {
+    let whole = statement(repository, of, ls)?;
     if ls.len() < 2 || whole.fits() {
         return Ok(vec![whole]);
     }
@@ -365,32 +381,33 @@ fn split(of: &RunOf, ls: &[&ResultLine]) -> Result<Vec<Statement>> {
         ls.iter().partition(|l| l.made.is_some());
     let mut all = Vec::new();
     if !made.is_empty() {
-        all.push(statement(of, &made)?);
+        all.push(statement(repository, of, &made)?);
     }
     if !rest.is_empty() {
-        all.extend(halved(of, &rest)?);
+        all.extend(halved(repository, of, &rest)?);
     }
     Ok(all)
 }
 
 /// The statements of `ls`, of which none names a file, in their order: halved
 /// until each is within its bytes, or holds one result.
-fn halved(of: &RunOf, ls: &[&ResultLine]) -> Result<Vec<Statement>> {
-    let s = statement(of, ls)?;
+fn halved(repository: Option<&Address>, of: &RunOf, ls: &[&ResultLine]) -> Result<Vec<Statement>> {
+    let s = statement(repository, of, ls)?;
     if ls.len() < 2 || s.fits() {
         return Ok(vec![s]);
     }
     let (first, rest) = ls.split_at(ls.len() / 2);
-    let mut both = halved(of, first)?;
-    both.extend(halved(of, rest)?);
+    let mut both = halved(repository, of, first)?;
+    both.extend(halved(repository, of, rest)?);
     Ok(both)
 }
 
 /// The statement of `ls`, at least one line, of the run `of`, on this host's
 /// own platform: a host signs what it ran itself.
-fn statement(of: &RunOf, ls: &[&ResultLine]) -> Result<Statement> {
+fn statement(repository: Option<&Address>, of: &RunOf, ls: &[&ResultLine]) -> Result<Statement> {
     let (branch, combination, executor, confined, system, _, _) = of.clone();
     Statement::of(&Run {
+        repository: repository.cloned(),
         results: ls.iter().map(|l| result(l)).collect(),
         claims: Claims {
             executor,
@@ -458,7 +475,22 @@ mod tests {
     use sluice_seams::too_large::result_too_large;
     use sluice_seams::Outcome;
 
+    use crate::signing::statement::tests::shop;
     use crate::signing::statement::MOST_BYTES;
+
+    /// [`super::sign`] for the repository of these tests.
+    fn sign(
+        signer: &str,
+        lines: Vec<ResultLine>,
+        key: &ssh_key::PrivateKey,
+    ) -> Result<Vec<SignedRun>> {
+        super::sign(signer, Some(&shop()), lines, key)
+    }
+
+    /// [`super::verify`] in the repository of these tests.
+    fn verify(signer: &str, key: &SignerKey, run: &SignedRun) -> Result<Vec<ResultLine>> {
+        super::verify(signer, key, Some(&shop()), run)
+    }
 
     /// The results of `envelope`, whose one signature is of `key`'s signer.
     fn verified(key: &SignerKey, envelope: Envelope) -> Vec<ResultLine> {
@@ -530,7 +562,7 @@ mod tests {
     fn read(runs: &[SignedRun], key: &SignerKey) -> Result<Vec<ResultLine>> {
         let mut out = Vec::new();
         for run in runs {
-            out.extend(super::verify("box", key, run)?);
+            out.extend(verify("box", key, run)?);
         }
         out.sort_by(|a, b| a.task.cmp(&b.task));
         Ok(out)
@@ -581,6 +613,42 @@ mod tests {
         assert!(read(&runs, &listed("other", &stranger)).is_err());
     }
 
+    /// `each-claim-that-timber-signs-names-its-repository-and-its-component@073e6f40211d`,
+    /// for sluice's own records: a key's signature over another repository's
+    /// run is true, and the run is refused by that repository's name. One that
+    /// names none is refused by the field.
+    #[test]
+    fn a_run_of_another_repository_is_refused_though_its_signature_holds() {
+        let key = ssh_key();
+        let listed = listed("box", &key);
+        let site = Address::parse("https://github.com/acme/site").unwrap();
+        let line = || vec![ran("a:test", Outcome::Pass)];
+        let own = sign("box", line(), &key).unwrap().remove(0);
+        assert_eq!(verify("box", &listed, &own).unwrap().len(), 1);
+        let theirs = super::sign("box", Some(&site), line(), &key).unwrap();
+        assert_eq!(
+            super::verify("box", &listed, Some(&site), &theirs[0])
+                .unwrap()
+                .len(),
+            1,
+            "its own repository counts it"
+        );
+        let said = format!("{:#}", verify("box", &listed, &theirs[0]).unwrap_err());
+        assert!(said.contains("https://github.com/acme/site"), "{said}");
+
+        let body = envelope(&own).body().unwrap();
+        let mut said: Value = serde_json::from_slice(&body).unwrap();
+        let executor = &mut said["predicate"]["configuration"][1]["annotations"];
+        assert_eq!(executor["repository"], "https://github.com/acme/shop");
+        executor.as_object_mut().unwrap().remove("repository");
+        let body = serde_json::to_vec(&said).unwrap();
+        let mut unnamed = Envelope::new(super::super::dsse::IN_TOTO, &body);
+        ssh::sign(&mut unnamed, "box", &key).unwrap();
+        let unnamed = signed_runs(unnamed).remove(0);
+        let said = format!("{:#}", verify("box", &listed, &unnamed).unwrap_err());
+        assert!(said.contains("missing field `repository`"), "{said}");
+    }
+
     /// run-signing's "A run that names its files counts as the same run
     /// without them": a signed run that names a file reads line for line as
     /// the same run signed with none, but for the file.
@@ -589,7 +657,7 @@ mod tests {
         // The key that signed the example alone, as a policy lists it.
         let example = SignerKey::ssh(
             "exec@build-1 ssh-ed25519 \
-             AAAAC3NzaC1lZDI1NTE5AAAAIJHqJlnFFbKWWCqYg1FulkSAPqLgdHdT197LSMHhB3Wz",
+             AAAAC3NzaC1lZDI1NTE5AAAAIGKGSYkJgfajyKcE7coKhy6s1odEih8LGO/BEXZURwrB",
         )
         .unwrap();
         let signed: Envelope =
@@ -768,7 +836,7 @@ mod tests {
         large.system = Some("macos-arm64".into());
         let lines = |large: &ResultLine| vec![ran("a:test", Outcome::Pass), large.clone()];
         let mut asked = 0;
-        let refused = sign_each(lines(&large), |_| {
+        let refused = sign_each(Some(&shop()), lines(&large), |_| {
             asked += 1;
             Ok(())
         });
@@ -778,7 +846,7 @@ mod tests {
         assert!(why.0.contains("b:test alone takes"), "{why}");
 
         large.tests = None;
-        let signed = sign_each(lines(&large), |envelope| {
+        let signed = sign_each(Some(&shop()), lines(&large), |envelope| {
             asked += 1;
             envelope.sign_with("box", "", b"sig");
             Ok(())

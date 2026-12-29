@@ -13260,7 +13260,11 @@ fn job_sign(
         "--out",
         sign.to_str().unwrap(),
     ];
-    let vars = [("GITHUB_SHA".to_string(), f.world.tip("main").to_string())];
+    let vars = [
+        ("GITHUB_SHA".to_string(), f.world.tip("main").to_string()),
+        ("GITHUB_SERVER_URL".to_string(), "https://github.com".into()),
+        ("GITHUB_REPOSITORY".to_string(), "acme/shop".into()),
+    ];
     let (code, said) = sluice::caller::as_caller(vars.into(), || sluice(f, &args));
     assert_eq!(code, 0, "{said}");
     let statement = std::fs::read(sign.join("statement.json")).unwrap();

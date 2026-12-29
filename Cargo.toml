@@ -290,6 +290,9 @@ futures-util = { version = "0.3", default-features = false, features = [
 ] }
 notify-debouncer-full = "=0.6.0"
 
+# Reads a git remote as the repository's address, by Timber's rule and with
+# the crate that Timber reads it with.
+url = "2"
 # A pool's run job's artifact, a zip that GitHub makes, read and never
 # written by sluice. Pinned exactly, two weeks old at the least.
 zip = { version = "=9.2.1", default-features = false, features = [
