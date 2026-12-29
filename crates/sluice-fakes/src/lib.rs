@@ -5928,12 +5928,14 @@ impl Tests for FakeTests {
 
     /// The first ask starts the push, and a later one reads it as ended.
     fn end(&self, run: &RunHandle, of: &sluice_seams::RunEnding<'_>) -> Result<Ending> {
-        if let Some(ending) = self.0 .0.locked().ending.get(&run.0).cloned() {
-            let waits = self.0 .0.locked().push_waits;
-            return Ok(match waits {
-                true => Ending::Going,
-                false => ending,
-            });
+        {
+            let inner = self.0 .0.locked();
+            if let Some(ending) = inner.ending.get(&run.0) {
+                return Ok(match inner.push_waits {
+                    true => Ending::Going,
+                    false => ending.clone(),
+                });
+            }
         }
         let checkout = (of.checkout)()?;
         let files = self.files(run, of.report)?;
