@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context as _, Result};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use super::index::{identity, Identity};
@@ -47,9 +48,17 @@ impl Own {
     }
 }
 
-/// What answers a connection that came by a door: the connection, and the
-/// repository that the door is bound to.
-type Serve = Box<dyn Fn(UnixStream, Arc<Own>) + Send + Sync>;
+/// How many connections one door has open at once. Each holds a descriptor of
+/// the host process, which has a bound on them for all that it does. A
+/// connection past them waits in the system's queue, at no cost to the host
+/// process, and its hook refuses the write where its turn does not come in
+/// time.
+const AT_ONCE: usize = 16;
+
+/// What answers a connection that came by a door: the connection, the
+/// repository that the door is bound to, and the connection's turn, one of
+/// [`AT_ONCE`], held until it is closed.
+type Serve = Box<dyn Fn(UnixStream, Arc<Own>, OwnedSemaphorePermit) + Send + Sync>;
 
 /// The doors that are open, each by its path, with the number of the
 /// opening that holds the path now.
@@ -138,7 +147,10 @@ impl Doors {
 
     /// Answer each connection with `serve`. One that comes before is closed,
     /// and its hook asks again.
-    pub fn served_by(&self, serve: impl Fn(UnixStream, Arc<Own>) + Send + Sync + 'static) {
+    pub fn served_by(
+        &self,
+        serve: impl Fn(UnixStream, Arc<Own>, OwnedSemaphorePermit) + Send + Sync + 'static,
+    ) {
         let _ = self.serve.set(Box::new(serve));
     }
 
@@ -200,7 +212,17 @@ impl Doors {
                 Ok(listener) => listener,
                 Err(e) => return super::log(&format!("sluice host: serving a run's door: {e}")),
             };
+            let turns = Arc::new(Semaphore::new(AT_ONCE));
             loop {
+                // Its turn first, so a connection is taken only to be answered.
+                let turn = tokio::select! {
+                    () = stop.cancelled() => return,
+                    () = closing.cancelled() => return,
+                    turn = turns.clone().acquire_owned() => match turn {
+                        Ok(turn) => turn,
+                        Err(_) => return,
+                    },
+                };
                 let accepted = tokio::select! {
                     () = stop.cancelled() => return,
                     () = closing.cancelled() => return,
@@ -209,7 +231,7 @@ impl Doors {
                 match accepted {
                     Ok((stream, _)) => {
                         if let Some(serve) = serve.get() {
-                            serve(stream, own.clone());
+                            serve(stream, own.clone(), turn);
                         }
                     }
                     Err(e) => {
@@ -306,7 +328,7 @@ mod tests {
         let hook = kit.state().join("u/0123456789.sock");
         let doors = Doors::new(&hook, kit.tasks().scope());
         let (tell, told) = tokio::sync::mpsc::unbounded_channel();
-        doors.served_by(move |_, own| {
+        doors.served_by(move |_, own, _| {
             let _ = tell.send(own.common.clone());
         });
         (doors, told)
@@ -338,6 +360,41 @@ mod tests {
             assert!(!at[0].exists(), "closed with its run");
             assert!(UnixStream::connect(&at[0]).await.is_err());
             UnixStream::connect(&at[1]).await.unwrap();
+        });
+    }
+
+    /// A door takes no more connections at once than its bound, whatever comes
+    /// by it, and takes the next as one is closed. Another run's door is open
+    /// meanwhile.
+    #[test]
+    fn a_door_takes_so_many_connections_at_once_and_no_more() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let hook = kit.state().join("u/0123456789.sock");
+            let doors = Doors::new(&hook, kit.tasks().scope());
+            let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+            doors.served_by(move |stream, own, turn| {
+                let _ = tell.send((own.common.clone(), stream, turn));
+            });
+            let full = run(kit.state(), "a.git", "1", Some(&doors));
+            let free = run(kit.state(), "b.git", "1", Some(&doors));
+            let _full = doors.open(&full).unwrap().expect("a door");
+            let _free = doors.open(&free).unwrap().expect("a door");
+            let mut asks = Vec::new();
+            let mut taken = Vec::new();
+            for _ in 0..AT_ONCE {
+                asks.push(UnixStream::connect(doors.at(&full)).await.unwrap());
+                taken.push(told.recv().await.unwrap());
+            }
+            asks.push(UnixStream::connect(doors.at(&full)).await.unwrap());
+            // The other door's is told, and this one's is not.
+            asks.push(UnixStream::connect(doors.at(&free)).await.unwrap());
+            let (own, ..) = told.recv().await.unwrap();
+            assert_eq!(own, bound_to(kit.state(), "b.git"));
+            let next = tokio::time::timeout(Duration::from_secs(1), told.recv());
+            assert!(next.await.is_err(), "taken past the bound");
+            taken.pop();
+            let (own, ..) = told.recv().await.unwrap();
+            assert_eq!(own, bound_to(kit.state(), "a.git"));
         });
     }
 

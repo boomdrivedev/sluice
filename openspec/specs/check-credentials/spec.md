@@ -220,8 +220,9 @@ here: the write passes, unjudged and unrecorded.
 
 #### Scenario: A repository that cannot be read
 
-- **WHEN** the host process cannot read the repository that a transaction at
-  a door is of, or cannot read its own list of those it has a queue for
+- **WHEN** the host process, with files to open, cannot read the repository
+  that a transaction at a door is of, or its own list of those it has a queue
+  for
 - **THEN** the write passes with one warning saying why, and the run's own
   repository is judged without that list
   (`a_runs_door_judges_its_own_repository_and_each_that_the_host_lands_on`)
@@ -235,6 +236,39 @@ here: the write passes, unjudged and unrecorded.
   lock, before sluice's hook asks, each ref stays where it was, and no record
   says anything of it; the open run's is judged, refused and recorded
   (`a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own`)
+
+### Requirement: A door has a bound on its connections
+
+A door SHALL have at most sixteen connections open at once. One past them
+SHALL wait and take no descriptor of the host process, and the hook SHALL
+refuse its write where it is not answered in ten seconds.
+
+#### Scenario: More connections than the bound
+
+- **WHEN** a run holds sixteen connections open at its door and makes one more
+- **THEN** the host process takes the last only once another is closed, and
+  another run's door answers meanwhile
+  (`a_door_takes_so_many_connections_at_once_and_no_more` in
+  `crates/sluice/src/host_process/doors.rs`)
+
+### Requirement: A write that the host has no descriptor to judge is refused
+
+Where the host process may open no more files and so cannot read which
+repository a transaction is of, its own list, or the repository, the write
+SHALL be refused, on each socket, and whoever ran it told why. It is no
+transaction that the protection cannot read for a reason of its own, which
+passes (`the-protection-passes-what-it-cannot-read-said-once`): the host
+process gave no answer (`the-git-hook-asks-sluice-host@33bf194a52c8`).
+
+#### Scenario: No descriptor left
+
+- **WHEN** the host process may open no more files, and a transaction of the
+  run's own repository, or of another, comes to a door
+- **THEN** each is refused, and once files open again the first is judged
+  (`a_door_lets_no_write_go_for_want_of_a_descriptor` in
+  `crates/sluice/src/host_process/transaction.rs`, and
+  `a_transaction_with_no_descriptor_to_read_it_is_refused` in
+  `crates/sluice/src/protect.rs`)
 
 ### Requirement: The host knows a repository by what it is, never by its path
 

@@ -80,12 +80,15 @@ fn at_its_path(id: Identity, known: PathBuf, found: &Path) -> Found {
     }
 }
 
-/// A transaction let go for `why`, which the hook is told.
-fn let_go_unread(why: &anyhow::Error) -> Output {
+/// The answer for a transaction that was not judged for `why`: let go, or
+/// refused where the host process had no descriptor to read it with
+/// ([`crate::protect::unjudged`]).
+fn unjudged(why: &anyhow::Error) -> Output {
+    let (said, code) = crate::protect::unjudged(why);
     Output {
         stdout: String::new(),
-        stderr: vec![crate::protect::unread(why)],
-        code: 0,
+        stderr: vec![said],
+        code,
         pass: None,
     }
 }
@@ -126,7 +129,8 @@ pub(crate) async fn answer(
 /// `judge` as a core call of `tasks`, with no wait for a round or a reading.
 /// `served` gives the path at which this host serves a repository, by what its
 /// common git directory is, `None` for one that it has no queue for, and is
-/// asked at a door alone. Where it cannot say, the transaction goes with one warning. A
+/// asked at a door alone. Where it cannot say for any reason but the want of a
+/// descriptor, the transaction goes with one warning. A
 /// panic of the judgment is said to the hook, which lets the transaction go,
 /// as a transaction it cannot read is
 /// (`the-protection-passes-what-it-cannot-read-said-once`). The line names the
@@ -172,20 +176,20 @@ async fn answered(
                             Ok(None) => return (Output::default(), None),
                             Err(e) => {
                                 let of = "one whose repository the host cannot look up";
-                                return (let_go_unread(&e), Some(of.to_string()));
+                                return (unjudged(&e), Some(of.to_string()));
                             }
                         }
                     }
                     (Some(_), Err(e)) => {
                         let of = "one of a repository that cannot be read".to_string();
-                        return (let_go_unread(e), Some(of));
+                        return (unjudged(e), Some(of));
                     }
                 };
                 (judge(&found, &asked.by, &asked.lines), Some(of))
             })
             .await
             .unwrap_or_else(|panicked| {
-                let output = let_go_unread(&anyhow::anyhow!("the judgment ended: {panicked}"));
+                let output = unjudged(&anyhow::anyhow!("the judgment ended: {panicked}"));
                 (output, Some("one whose judgment ended".to_string()))
             }),
     };
@@ -206,7 +210,8 @@ async fn answered(
 /// host holds it, judge `lines`, write each refusal, and give what it said
 /// and its exit. A repository it cannot bind is let go, said once, as a
 /// transaction it cannot read is
-/// (`the-protection-passes-what-it-cannot-read-said-once`).
+/// (`the-protection-passes-what-it-cannot-read-said-once`), but where it has no
+/// descriptor to read it with.
 fn judge(hosting: &Hosting, found: &Found, by: &str, lines: &str, asker: Asker) -> Output {
     let (code, stderr) = crate::telemetry::capturing(|| {
         let program = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sluice"));
@@ -221,8 +226,9 @@ fn judge(hosting: &Hosting, found: &Found, by: &str, lines: &str, asker: Asker) 
         ) {
             Ok(bound) => bound,
             Err(e) => {
-                crate::telemetry::say(&crate::protect::unread(&e));
-                return 0;
+                let (said, code) = crate::protect::unjudged(&e);
+                crate::telemetry::say(&said);
+                return code;
             }
         };
         let s = Sluice::new(bound.seams(), &SystemClock)
@@ -539,6 +545,62 @@ mod tests {
                     assert!(line.contains(&named), "{line}");
                 }
             }
+        });
+    }
+
+    /// A host process with no descriptor left refuses a write at a door in the
+    /// run's own repository, in one that it serves and in any other, since it
+    /// cannot tell which it is, and lets none of them go; with descriptors
+    /// again it judges the first. The bound is this process's, which runs this
+    /// test alone.
+    #[test]
+    fn a_door_lets_no_write_go_for_want_of_a_descriptor() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let state = std::fs::canonicalize(kit.state()).unwrap();
+            let own = repository(&state, "own.git");
+            let other = repository(&state, "other.git");
+            let door = Some(Arc::new(Own::at(&own).unwrap()));
+            let lines = format!("{} {} refs/heads/unit/s\n", "0".repeat(40), "1".repeat(40));
+            let ask = |folder: &Path| {
+                answered(
+                    kit.tasks(),
+                    asked(folder, None, &lines),
+                    door.clone(),
+                    |_| Ok(None),
+                    |_, _, _| Output {
+                        code: 7,
+                        ..Output::default()
+                    },
+                )
+            };
+            // Judged once first, so what the judgment starts is started.
+            assert_eq!(ask(&own).await.0.code, 7);
+            let (soft, hard) = rlimit::getrlimit(rlimit::Resource::NOFILE).unwrap();
+            // Each open file stays, and none past it opens.
+            rlimit::setrlimit(rlimit::Resource::NOFILE, 3, hard).unwrap();
+            let (of_own, of_other) = (ask(&own).await, ask(&other).await);
+            rlimit::setrlimit(rlimit::Resource::NOFILE, soft, hard).unwrap();
+            for (output, line) in [of_own, of_other] {
+                assert_eq!(output.code, 1, "{output:?}");
+                assert_eq!(output.stderr.len(), 1, "{output:?}");
+                assert!(
+                    output.stderr[0].contains("as many files open"),
+                    "{output:?}"
+                );
+                assert!(line.unwrap().contains("refused"));
+            }
+            // And where the host's own list is what it has no descriptor for.
+            let (output, _) = answered(
+                kit.tasks(),
+                asked(&other, None, &lines),
+                door.clone(),
+                |_| Err(std::io::Error::from_raw_os_error(libc::EMFILE).into()),
+                |_, _, _| panic!("judged"),
+            )
+            .await;
+            assert_eq!(output.code, 1, "{output:?}");
+            assert_eq!(ask(&own).await.0.code, 7);
+            assert_eq!(ask(&other).await.0, Output::default());
         });
     }
 

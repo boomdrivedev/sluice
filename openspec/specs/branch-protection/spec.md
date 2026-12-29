@@ -39,7 +39,9 @@ git names it, wherever the command was run from: the repository
 `GIT_DIR` names when git sets it, and otherwise the one holding the
 folder the command ran in. It SHALL refuse nothing of a ref it does not
 guard. A transaction it cannot read for a reason of its own SHALL pass,
-with one warning saying why, rather than aborting git's write (124).
+with one warning saying why, rather than aborting git's write (124). One
+that the host process may open no file to judge is refused
+(check-credentials).
 
 #### Scenario: A fetch into a bare repository run from outside it
 - **WHEN** sluice's protection is installed in the bare repository `x.git`, whose `bolt/x` sluice lands on, and from a folder that is no repository someone runs `git --git-dir=<path to x.git> fetch origin` that updates a remote-tracking ref and a branch sluice does not guard

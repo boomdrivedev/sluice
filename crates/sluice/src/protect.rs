@@ -327,6 +327,34 @@ pub fn unread(why: &anyhow::Error) -> String {
     format!("warning: sluice's branch protection let this through unread: {why:#}")
 }
 
+/// What the hook says where the host process has no descriptor left to read
+/// the repository with: the write is refused.
+const NO_DESCRIPTOR: &str = "error: sluice's host process has as many files open as the system \
+    lets it, so it cannot judge this write, and sluice's branch protection refuses it\n  \
+    try again once other runs on this computer have ended";
+
+/// Whether `why`, or the system now, says that this process may open no more
+/// files. A library may tell of that as of a file that is not there, so the
+/// system is asked too.
+fn out_of_descriptors(why: &anyhow::Error) -> bool {
+    let out = |e: &std::io::Error| matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE));
+    let said = |c: &(dyn std::error::Error + 'static)| c.downcast_ref().is_some_and(out);
+    why.chain().any(said) || std::fs::File::open("/dev/null").is_err_and(|e| out(&e))
+}
+
+/// What the hook is told of a transaction that the host process could not
+/// judge for `why`, and its exit. One that cannot be read passes, said once
+/// (`the-protection-passes-what-it-cannot-read-said-once`). One that the host
+/// process had no descriptor to read is refused, as one that it does not answer
+/// is (`the-git-hook-asks-sluice-host@33bf194a52c8`): that says nothing of the
+/// repository, and a run can bring it about.
+pub fn unjudged(why: &anyhow::Error) -> (String, i32) {
+    match out_of_descriptors(why) {
+        true => (NO_DESCRIPTOR.to_string(), 1),
+        false => (unread(why), 0),
+    }
+}
+
 /// The command that ran git: the hook is sluice's parent's child, and git
 /// the shim's parent. Read from the kernel through sysinfo, never by
 /// running `ps`, which a sandbox refuses to start (it is setuid on macOS).
@@ -649,7 +677,7 @@ fn asked_within(
 /// (`the-protection-refuses-a-change-of-a-guarded-refs-value`), as
 /// `sluice host` judges what the hook sends. Returns the exit: 0 allows, 1
 /// refuses. A transaction it cannot read for a reason of its own passes,
-/// said once. Each refusal is said, then recorded under the branch's lock,
+/// said once, but for want of a descriptor ([`unjudged`]). Each refusal is said, then recorded under the branch's lock,
 /// logged where its cause does not stand and otherwise counted with its
 /// cause, whose words are the host process's own ([`told`]): a refusal is
 /// logged once per cause
@@ -671,8 +699,9 @@ fn judged_in(
     let refused = match judge(s, repository, text) {
         Ok(refused) => refused,
         Err(e) => {
-            crate::telemetry::say(&unread(&e));
-            return 0;
+            let (said, code) = unjudged(&e);
+            crate::telemetry::say(&said);
+            return code;
         }
     };
     if refused.is_empty() {
@@ -1338,6 +1367,30 @@ mod tests {
             assert!(said[0]
                 .starts_with("warning: sluice's branch protection let this through unread: "));
         })
+    }
+
+    /// A transaction that the host process has no descriptor to read is refused,
+    /// in words that say why, whichever part of its reading ends so; any other
+    /// that it cannot read passes.
+    #[test]
+    fn a_transaction_with_no_descriptor_to_read_it_is_refused() {
+        for (errno, code) in [(libc::EMFILE, 1), (libc::ENFILE, 1), (libc::EACCES, 0)] {
+            let why = || {
+                anyhow::Error::from(std::io::Error::from_raw_os_error(errno))
+                    .context("reading the repository")
+            };
+            let (said, exit) = unjudged(&why());
+            assert_eq!(exit, code, "{said}");
+            assert_eq!(said == NO_DESCRIPTOR, code == 1, "{said}");
+            // In the judgment itself, as it looks for git's own packing.
+            let (f, tip, _) = protected();
+            let s = f.sluice().guarding();
+            let delete = update(tip.as_str(), ZERO, "refs/heads/bolt/x");
+            let (exit, told) = crate::telemetry::capturing(|| {
+                judged_in(&s, &|| Err(why()), &delete, "git", Asker::default())
+            });
+            assert_eq!((exit, &told[..]), (code, &[said][..]));
+        }
     }
 
     /// A refused write is recorded with the commits this host finds and with

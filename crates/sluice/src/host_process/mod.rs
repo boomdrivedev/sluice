@@ -1629,9 +1629,9 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         // run's own repository and each that the host has a queue for; the
         // door of each run that went on past the last image is opened again.
         let answering = Arc::downgrade(&hosting);
-        hosting.doors.served_by(move |stream, own| {
+        hosting.doors.served_by(move |stream, own, turn| {
             if let Some(hosting) = answering.upgrade() {
-                connect(&hosting, stream, By::Door(own));
+                connect(&hosting, stream, By::Door(own), Some(turn));
             }
         });
         // A run may rename a repository that it can write, so what each is
@@ -2371,7 +2371,7 @@ async fn serve(
             } => {
                 count(&EDGE.events);
                 match accepted {
-                    Ok((stream, _)) => connect(hosting, stream, by),
+                    Ok((stream, _)) => connect(hosting, stream, by, None),
                     Err(e) => log(&format!("sluice host: accepting: {e}")),
                 }
             }
@@ -2782,7 +2782,7 @@ fn accept_queued(hosting: &Arc<Hosting>, listeners: &Listeners) -> usize {
     let mut n = 0;
     for (listener, by) in [(&listeners.all, By::All), (&listeners.hook, By::Hook)] {
         while let std::task::Poll::Ready(Ok((stream, _))) = listener.poll_accept(&mut cx) {
-            connect(hosting, stream, by.clone());
+            connect(hosting, stream, by.clone(), None);
             n += 1;
         }
     }
@@ -2791,13 +2791,19 @@ fn accept_queued(hosting: &Arc<Hosting>, listeners: &Listeners) -> usize {
 
 /// Answer `stream`, which came `by` a socket, on a task of its own, counted
 /// open until the task ends, a panic too, and counted unanswered from its
-/// accept, before its task runs.
-fn connect(hosting: &Arc<Hosting>, stream: UnixStream, by: By) {
+/// accept, before its task runs. `turn` is its turn at a run's door, which it
+/// holds as long.
+fn connect(
+    hosting: &Arc<Hosting>,
+    stream: UnixStream,
+    by: By,
+    turn: Option<tokio::sync::OwnedSemaphorePermit>,
+) {
     let open = hosting.connections.open();
     let asking = hosting.unanswered.hold();
     let held = hosting.clone();
     hosting.connected.spawn(move |_| async move {
-        let _open = open;
+        let (_open, _turn) = (open, turn);
         if let Err(e) = answer(&held, stream, by, asking).await {
             log(&format!("sluice host: a connection: {e:#}"));
         }
