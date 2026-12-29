@@ -5,7 +5,7 @@ The change `a-branch-names-the-checks-that-run-after-each-merge`, on
 cut from `bolt/sluice-29-december` at `b2c09403e`. Verified 2026-12-29 by
 reading the code, the tests and the documents.
 
-The work falls short in one place, named below, so the change is not archived.
+The work falls short in two places, named below, so the change is not archived.
 Every other requirement and scenario is met as far as reading shows.
 
 ## The checks
@@ -14,7 +14,10 @@ The gate has no verdict here. `sluice exec bolt/sluice-29-december` was started
 once and ended by this stage (exit 143) while it waited for room, on
 boomdrive-ops' word that no tests run on this computer. It had started no check.
 
-Owed on the Mac Studio, on the bolt's newest head:
+The Mac Studio runs the unit's tests at `cada7a342`, by boomdrive-planner's word.
+This stage has seen no outcome of them.
+
+Owed there, on the bolt's newest head:
 
 - the whole gate, `#check-static` and `#check-fast`. The Rust code and its tests
   were not seen to compile, lint or pass here;
@@ -37,7 +40,9 @@ With the 1.14.3 that the repository pins:
 
 ## The faults of the last report
 
-Both are mended, by reading:
+The two cases that it named are mended, by reading. The cause under them, two
+readings of the list's newest answer, is not: see the second fault below.
+
 
 - An ask of the list with an answer on some systems alone takes the place of no
   older one (`AskedChecks::has_answer`, `failed_somewhere`), so a failure on one
@@ -79,6 +84,46 @@ This was read from the code and not run. No test holds it:
 `pruning_keeps_what_the_list_last_found` makes 205 asks with no failure among
 them.
 
+### A second ask at the failed commit hides the failure while it runs
+
+The same requirement: the status shows the failure "until the check passes". The
+planner passed this case on from the build stage, and it holds by reading.
+
+`#e2e` of the list fails at A, and somebody runs `sluice check A --check '#e2e'`,
+without `--again`. A failed check is wanted once more (`asks::ask`,
+`AskedCheck::asked_again`), and its new run is the last chain at A. `answer_from`
+then gives A as waiting, and as running once a machine takes it.
+`failed_after_merge` takes only an ask whose answer ended, so it passes A by:
+
+- with no older answer of the list, the status shows no failure;
+- with an older one, it shows what that one came to, a pass or an older failure.
+
+The status, the overview, the pane and the popup all lose the failure until the
+new run ends, though the check passed nowhere.
+
+**Pruning and the status still read the newest answer in two ways.**
+`failed_after_merge` reads each ask through `answer_from`, by the results and the
+policy. `BranchDoc::list_found` reads it by `has_answer` and `failed_somewhere`,
+from the runs' ends. The last mend made the second keep more, and left two
+readings. Both pass A by while its new run goes, so pruning errs there too: where
+a pass at a newer C had cleared the failure at A, and A is the list's one answer,
+`list_found` keeps nothing for the check. Once twenty later asks end during that
+run, C is pruned, and a new failure at A then stands though C passed.
+
+The mend is one function on the branch's records that both call. It names, for a
+check of the list, the asks that its newest answer is read from. An ask whose
+earlier runs judged the check counts while a later run of it goes. Pruning keeps
+those asks and what may have cleared them. The status reads the results of those
+alone, and shows the failure that ended while the new run goes. The records hold
+no policy, so whether an answer is a pass stays the status's to read.
+
+Two tests are owed with it: one asks again at the failed commit and reads the
+status before the new run is opened, while it runs, and after it ends. The other
+prunes during that run, with a newer pass that had cleared the failure.
+
+No test in `after_merge.rs` asks again, without `--again`, at a commit where the
+list's run failed. This was read from the code and not run.
+
 ## Requirements
 
 Met, by the code and by the tests that hold them, which are owed a run:
@@ -110,7 +155,7 @@ Met, by the code and by the tests that hold them, which are owed a run:
   `a_failure_after_a_merge_stands_until_it_passes`,
   `pruning_keeps_what_the_list_last_found` and
   `pruning_keeps_the_answer_that_the_status_reads`. Its text is not met in the
-  case above.
+  two cases above.
 - "The status shows where the list stands" and "A name of the list that no task
   has stops no other": `a_status_says_where_the_list_stands`,
   `status_shows_the_checks_after_a_merge` and
