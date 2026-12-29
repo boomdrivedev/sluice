@@ -709,8 +709,63 @@ impl Watch {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// How long a test waits for the system's reports of changed files
+    /// before it fails, naming this computer as the cause.
+    const LOST_AFTER: Duration = Duration::from_secs(120);
+
+    /// What `told` answers, a wait on a report of the system: `each` runs
+    /// at once and then each second until it does, and the test fails where
+    /// `told` has not answered within [`LOST_AFTER`], saying that `what` had no
+    /// report. The seconds are the computer's own, counted by a thread: the
+    /// kit's clock is paused, and moves past any time while the system is
+    /// yet to report.
+    pub(crate) async fn reported<T>(
+        what: &str,
+        told: impl std::future::Future<Output = T>,
+        mut each: impl FnMut(),
+    ) -> T {
+        let (tick, mut seconds) = mpsc::unbounded_channel();
+        std::thread::spawn(move || {
+            while tick.send(()).is_ok() {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+        let since = std::time::Instant::now();
+        let mut told = std::pin::pin!(told);
+        loop {
+            tokio::select! {
+                biased;
+                answer = &mut told => return answer,
+                _ = seconds.recv() => {
+                    assert!(
+                        since.elapsed() < LOST_AFTER,
+                        "this computer lost its reports of changed files, so this is no \
+                         fault of the change: no report of {what} came within {LOST_AFTER:?}"
+                    );
+                    each();
+                }
+            }
+        }
+    }
+
+    /// Starts again each stream of `watch` that the system would not start,
+    /// under load, until each runs: each try is the system's answer to a
+    /// watch made afresh, and no try waits on a clock. The test fails where
+    /// one still does not run after [`LOST_AFTER`].
+    fn running(watch: &mut Watch) {
+        let since = std::time::Instant::now();
+        while watch.stalled() {
+            assert!(
+                since.elapsed() < LOST_AFTER,
+                "this computer lost its reports of changed files, so this is no fault of the \
+                 change: the system started no watch of files within {LOST_AFTER:?}"
+            );
+            watch.revive();
+        }
+    }
 
     /// An open, a read and a close after a read change nothing; a close
     /// after a write, a write, a create and a rename do.
@@ -754,14 +809,6 @@ mod tests {
     #[test]
     fn a_streams_start_afresh_is_read_as_missed() {
         crate::in_kit(|kit, _| {
-            // A stream the system would not start, under load, is started
-            // again until it starts: each try is the system's answer to a
-            // watch made afresh, and no try waits on a clock.
-            let running = |watch: &mut Watch| {
-                while watch.stalled() {
-                    watch.revive();
-                }
-            };
             let scratch = Scratch::new(kit.state(), "missed");
             let (state, dir) = (scratch.0.join("state"), scratch.0.join("state/host"));
             let common = scratch.0.join("repo.git");
@@ -798,8 +845,11 @@ mod tests {
     /// A write to a repository's refs that another process makes, with
     /// no command telling the host process, comes as a burst of the
     /// system's file events that the watch reads as that repository's
-    /// change. The wait is on the burst, on the paused clock, with no bound
-    /// of its own. The host process learns of change from such events
+    /// change. The ref is written anew each second until a burst tells of
+    /// it, as any of the writes read as the change proves the same, so one
+    /// report lost or late does not hold the test; where none comes within
+    /// [`LOST_AFTER`], it fails and names this computer as the cause. The
+    /// host process learns of change from such events
     /// (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop`).
     #[test]
     fn a_write_to_a_repositorys_refs_is_read_as_its_change() {
@@ -809,22 +859,27 @@ mod tests {
             std::fs::create_dir_all(common.join("refs/heads")).unwrap();
             let (mut watch, mut bursts) = Watch::new().unwrap();
             watch.repositories(std::slice::from_ref(&common));
-            while watch.stalled() {
-                watch.revive();
-            }
-            std::fs::write(common.join("refs/heads/main"), "b0\n").unwrap();
-            loop {
-                let burst = bursts.next().await.expect("the watch lives");
-                let Ok(events) = burst else { continue };
-                let seen = watch.seen(
-                    events
-                        .iter()
-                        .flat_map(|e| e.paths.iter().map(PathBuf::as_path)),
-                );
-                if seen.repositories.contains(&common) {
-                    break;
+            running(&mut watch);
+            let told = async {
+                loop {
+                    let burst = bursts.next().await.expect("the watch lives");
+                    let Ok(events) = burst else { continue };
+                    let seen = watch.seen(
+                        events
+                            .iter()
+                            .flat_map(|e| e.paths.iter().map(PathBuf::as_path)),
+                    );
+                    if seen.repositories.contains(&common) {
+                        break;
+                    }
                 }
-            }
+            };
+            let mut writes = 0;
+            reported("a write to a repository's refs", told, || {
+                std::fs::write(common.join("refs/heads/main"), format!("b{writes}\n")).unwrap();
+                writes += 1;
+            })
+            .await;
         });
     }
 

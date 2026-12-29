@@ -54,6 +54,41 @@ wait, and no check of sluice's SHALL run for it (136, 137).
 - **WHEN** a pull request's only approving review was given on a commit before its current head
 - **THEN** it does not meet `reviews = 1`
 
+### Requirement: A check that skipped a draft counts for nothing
+A check named in `checks` that ended skipped or neutral SHALL count as
+passed on a commit that no pull request held as a draft, and for nothing
+on one that a pull request did, whenever it was posted: the pull request
+then waits for that system's next result
+(`a-check-that-skipped-a-draft-counts-for-nothing`).
+
+#### Scenario: A check that skipped the draft
+- **WHEN** `qa/approved` ended skipped or neutral on a draft's head, and the pull request is marked ready for review at that head
+- **THEN** it is not submitted, also where no pass ran while it was a draft
+
+#### Scenario: The check runs again
+- **WHEN** `qa/approved` then runs again on that head and passes
+- **THEN** the next asking submits it
+
+#### Scenario: Never a draft
+- **WHEN** a pull request was never a draft and `qa/approved` ended skipped on its head
+- **THEN** the check counts as passed, and the next asking submits it
+
+### Requirement: GitHub says whether a commit stood in a draft
+sluice SHALL read whether a commit stood in a draft from GitHub alone,
+and only where a check in `checks` skipped: a pull request whose head it
+is, open or closed, is a draft, or was marked ready for review at or
+after the commit was pushed, as its branch's activity says. Where GitHub
+does not say, or cannot be read, the commit SHALL be taken as one that
+did.
+
+#### Scenario: A commit pushed after the draft
+- **WHEN** a commit is pushed after the pull request was marked ready for review, and `qa/approved` ends skipped on it
+- **THEN** the check counts as passed
+
+#### Scenario: GitHub does not say when the commit arrived
+- **WHEN** a pull request that was a draft waits on a check that skipped, and its branch's activity on GitHub does not name its head
+- **THEN** it waits
+
 ### Requirement: A pull request is queued at the priority its submit named
 Intake SHALL submit a pull request at the priority its description
 names, whichever host the submit ran on, and at 0 where it names none.

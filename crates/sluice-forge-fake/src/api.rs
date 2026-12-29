@@ -566,6 +566,7 @@ fn run_words(s: Standing) -> (&'static str, Value) {
         Standing::Pending => ("in_progress", Value::Null),
         Standing::Passed => ("completed", json!("success")),
         Standing::Failed => ("completed", json!("failure")),
+        Standing::Skipped => ("completed", json!("skipped")),
     }
 }
 
@@ -575,6 +576,7 @@ fn status_word(s: Standing) -> &'static str {
         Standing::Pending => "pending",
         Standing::Passed => "success",
         Standing::Failed => "failure",
+        Standing::Skipped => panic!("GitHub holds no commit status that skipped"),
     }
 }
 
@@ -877,9 +879,15 @@ fn uncut(forge: &FileForge, sync: Option<&Syncing>, failing: &Failing, r: &Reque
             server_error()
         }
         ("GET", ["pulls"]) => {
-            let ps = match param("base") {
-                Some(base) => forge.pulls(&repo, &base).unwrap(),
-                None => forge.open_pulls(&repo).unwrap(),
+            let ps = match (param("base"), param("head")) {
+                (Some(base), _) => forge.pulls(&repo, &base).unwrap(),
+                // Open and closed, as `state=all` asks.
+                (None, Some(head)) => {
+                    let mut ps = forge.held().unwrap().pulls;
+                    ps.retain(|p| head == format!("{}:{}", repo.owner, p.head_ref));
+                    ps
+                }
+                (None, None) => forge.open_pulls(&repo).unwrap(),
             };
             json(200, Value::Array(ps.iter().map(pull_json).collect()))
         }
@@ -951,6 +959,23 @@ fn uncut(forge: &FileForge, sync: Option<&Syncing>, failing: &Failing, r: &Reque
                 200,
                 json!({ "total_count": runs.len(), "check_runs": runs }),
             )
+        }
+        ("GET", ["commits", sha, "pulls"]) => {
+            let mut ps = forge.open_pulls(&repo).unwrap();
+            ps.retain(|p| p.head == *sha);
+            json(200, Value::Array(ps.iter().map(pull_json).collect()))
+        }
+        // Newest first, as GitHub gives a branch's activity.
+        ("GET", ["activity"]) => {
+            let on = param("ref").unwrap_or_default();
+            let branch = on.strip_prefix("refs/heads/").unwrap_or(&on);
+            let pushes = forge.held().unwrap().pushes.remove(branch);
+            let of = pushes.unwrap_or_default();
+            let acts = of.iter().rev().map(|(after, at)| {
+                json!({ "ref": format!("refs/heads/{branch}"), "after": after,
+                        "activity_type": "push", "timestamp": at.to_rfc3339() })
+            });
+            json(200, Value::Array(acts.collect()))
         }
         ("GET", ["commits", sha, "status"]) => {
             let held = forge.held().unwrap();

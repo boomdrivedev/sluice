@@ -15,12 +15,11 @@
 //! No test here waits on a clock. A host process stopped is waited on by
 //! its stop command, and one killed or ended for being idle by its lock,
 //! which it holds while it lives; a socket or a record by the file
-//! events of the kit's state folder, on a watch that is live before its
-//! first look (`support::Watched`); a landing by `sluice wait`; and a
-//! check of a test says
-//! that it began, and waits for the test's word, on FIFOs. The two tests
-//! whose names hold `speed` measure time, and run only in the `speed`
-//! task, which no gate runs.
+//! events of the kit's state folder, and by a look once a second where no
+//! event comes (`support::Watched`); a landing by `sluice wait`; and a
+//! check of a test says that it began, and waits for the test's word, on
+//! FIFOs. The two tests whose names hold `speed` measure time, and run only
+//! in the `speed` task, which no gate runs.
 
 #![cfg(feature = "tools")]
 
@@ -2697,8 +2696,11 @@ fn a_connection_is_answered_with_no_poll_at_speed() {
 /// following a host process and nothing in play, a move of `main` that
 /// another process makes, with no command and no hook telling this host
 /// process, reaches the watch within two seconds of the file events'
-/// debounce. A host running other work cannot hold it: the `speed` task
-/// runs it on a quiet host, and no gate does.
+/// debounce. Where no document comes within two minutes, the test fails and
+/// names this computer's reports as the cause: the host process reads a
+/// repository that its watch sees at that repository's events alone. A host
+/// running other work cannot hold the bound: the `speed` task runs it on a
+/// quiet host, and no gate does.
 #[test]
 fn a_moved_ref_reaches_a_watch_by_its_file_event_at_speed() {
     support::in_kit(|kit| {
@@ -2730,7 +2732,21 @@ fn a_moved_ref_reaches_a_watch_by_its_file_event_at_speed() {
             .concat(),
         );
         let written = Instant::now();
-        let told = document(&mut watch);
+        let lost_after = Duration::from_secs(120);
+        let told = loop {
+            let left = lost_after.saturating_sub(written.elapsed());
+            assert!(
+                !left.is_zero(),
+                "this computer lost its reports of changed files, so this is no fault of the \
+                 change: no document of a moved ref came within {lost_after:?}: {}",
+                host_logs(&d)
+            );
+            match watch.line(Some(left)) {
+                Ok(Some(SubscriptionLine::Document(d))) => break d.overview,
+                Ok(_) => {}
+                Err(e) => panic!("the subscription ended: {e:#}"),
+            }
+        };
         let took = written.elapsed();
         assert_eq!(told["branches"][0]["revision"], to.as_str(), "{told}");
         assert!(

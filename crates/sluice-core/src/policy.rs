@@ -3164,10 +3164,10 @@ hold = "5m"
     /// sluice's own policy reads: its one signer deneb's key, signing as
     /// `sessions`, never confined; bolt branches and `main` on the tasks
     /// tagged `check-static` and `check-fast` (the person, 2026-12-03 and
-    /// 2026-12-18) on deneb's system and its hosts alone, and on each task
-    /// that builds an output, each on its own system in the pool, whose
-    /// setup is proto, from runs that signer or the pool signed, both kept
-    /// on `origin`; `main` deepest first, taking
+    /// 2026-12-18) on deneb's system and its hosts alone, from runs that
+    /// signer or the pool signed, both kept on `origin`; each task that builds
+    /// an output, off since 28 December 2026, still placed on its own system in
+    /// the pool, whose setup is proto; `main` deepest first, taking
     /// its work as pull requests that wait on nothing beyond the gate,
     /// which the host that keeps it takes in. It reads with no warning.
     #[test]
@@ -3251,8 +3251,10 @@ hold = "5m"
         // A bolt requires each task of main's that builds an output, as
         // main does, so its merge builds the same files.
         let bolt = p.rules_for("bolt/x").unwrap().unwrap();
-        let mut required = vec!["#check-static", "#check-fast"];
-        required.extend(archives.iter().map(|(task, _)| *task));
+        let required = ["#check-static", "#check-fast"];
+        // Off since 28 December 2026, as the tasks are in .config/sluice.toml,
+        // and back with them, where `required` is a `let mut` of a `vec!`.
+        // required.extend(archives.iter().map(|(task, _)| *task));
         assert_eq!(bolt.require, required);
         assert!(bolt.signed && !bolt.confined);
         // A bolt trusts deneb's runs and the pool's, as main does.
@@ -3289,7 +3291,7 @@ hold = "5m"
         assert_eq!(main.pull_requests, Some(PullRequests::default()));
         assert_eq!(p.remote_of("main").unwrap().as_deref(), Some("origin"));
         assert!(p.rules_for("unit/x").unwrap().is_none());
-        assert_eq!(p.warnings, ["[place] is named [runs_on]; rename the table"]);
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
     }
 
     /// A branch's table reads its promotion policy, `"auto"` where it writes

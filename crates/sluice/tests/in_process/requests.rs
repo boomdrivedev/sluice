@@ -248,6 +248,12 @@ impl Forge for Stamped {
     fn readied(&self, repo: &GitHubRepo, number: u64) -> Result<Vec<DateTime<Utc>>> {
         self.now()?.readied(repo, number)
     }
+    fn at_head(&self, repo: &GitHubRepo, head_ref: &str, rev: &str) -> Result<Vec<Pull>> {
+        self.now()?.at_head(repo, head_ref, rev)
+    }
+    fn arrived(&self, repo: &GitHubRepo, branch: &str, rev: &str) -> Result<Option<DateTime<Utc>>> {
+        self.now()?.arrived(repo, branch, rev)
+    }
     fn posted(&self, repo: &GitHubRepo, rev: &str) -> Result<Option<Posted>> {
         self.now()?.posted(repo, rev)
     }
@@ -1041,6 +1047,211 @@ fn waiting_for_qa() {
         assert_eq!(subs.len(), 1, "{subs:?}");
         assert_eq!(subs[0]["head"], head.0.as_str());
         assert_eq!(subs[0]["from"]["agent"], "person");
+    });
+}
+
+/// What a check that skipped a draft reads as in its request's title.
+const SKIPPED: &str = "(skipped the draft: run it again)";
+
+/// A check that skipped a draft and never runs again: marked ready at the
+/// same commit, with no round of sluice's while it was a draft, the request
+/// waits however many rounds run. Its check, its block's `waits_for`,
+/// `sluice submit --status` and `sluice wait` name the check, and what a
+/// person can do.
+#[test]
+fn a_check_that_skipped_a_draft_counts_for_nothing() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "checks = [\"qa/approved\"]");
+        let (n, head) = g.by_hand("unit/skipped", &[("s.txt", Some("s\n"))], true);
+        g.gh()
+            .check(&head.0, "qa/approved", Standing::Skipped)
+            .unwrap();
+        g.a_second_passes();
+        g.gh().set_draft(n, false).unwrap();
+        for _ in 0..3 {
+            g.step();
+        }
+        assert!(g.of(n).is_empty(), "{:?}", g.subs());
+        let (status, title, summary) = g.posted(&head).unwrap();
+        assert_eq!(status, Status::Queued);
+        assert_eq!(title, format!("waiting: needs qa/approved {SKIPPED}"));
+        for said in [
+            "Needs `qa/approved` on this commit",
+            "Ask the system that posts `qa/approved` to run it again",
+            "take `qa/approved` out of `checks` in main's policy",
+        ] {
+            assert!(summary.contains(said), "{summary}");
+        }
+        assert_eq!(
+            pulls::queue_of(&summary).unwrap().waits_for,
+            [format!("qa/approved {SKIPPED}")]
+        );
+        assert_eq!(g.calls(&format!("at/{head}")), 1, "asked once");
+        let number = n.to_string();
+        let (code, said) =
+            g.sluice(&["wait", "main", "--pull-request", &number, "--timeout", "2s"]);
+        assert_eq!(code, sluice::WAITING, "{said}");
+        assert!(said.contains(&title), "{said}");
+    });
+}
+
+/// `sluice submit --status` of a worktree whose request's check skipped it
+/// as a draft names the check and what to do.
+#[test]
+fn a_submits_status_names_the_check_that_skipped() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "checks = [\"qa/approved\"]");
+        let w = g.session("skips", &[("s.txt", "s\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/skips");
+        g.gh().set_draft(pull.number, true).unwrap();
+        g.gh()
+            .check(&pull.head, "qa/approved", Standing::Skipped)
+            .unwrap();
+        g.a_second_passes();
+        g.gh().set_draft(pull.number, false).unwrap();
+        g.step();
+        let said = g.submitted(&w, &["--status"]);
+        let title = format!("waiting: needs qa/approved {SKIPPED}");
+        assert!(said.contains(&title), "{said}");
+    });
+}
+
+/// A check that skipped a draft and runs again at the same commit counts by
+/// its own result: running, the request waits for it as for any check, and
+/// passed, the next round submits it.
+#[test]
+fn a_check_run_again_after_the_draft_counts() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "checks = [\"qa/approved\"]");
+        let (n, head) = g.by_hand("unit/again", &[("a.txt", Some("a\n"))], true);
+        g.gh()
+            .check(&head.0, "qa/approved", Standing::Skipped)
+            .unwrap();
+        g.step();
+        g.gh().set_draft(n, false).unwrap();
+        g.step();
+        assert!(g.of(n).is_empty(), "{:?}", g.subs());
+        // The system posts a run anew of its one check on the commit.
+        g.gh()
+            .check(&head.0, "qa/approved", Standing::Pending)
+            .unwrap();
+        g.step();
+        assert_eq!(g.posted(&head).unwrap().1, "waiting: needs qa/approved");
+        g.gh()
+            .check(&head.0, "qa/approved", Standing::Passed)
+            .unwrap();
+        g.step();
+        assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+    });
+}
+
+/// Two systems' checks, one passed on the draft and one skipped it: the
+/// request waits for the one that skipped alone.
+#[test]
+fn of_two_systems_the_one_that_skipped_is_waited_for() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "checks = [\"ci\", \"qa/approved\"]");
+        let (n, head) = g.by_hand("unit/two", &[("t.txt", Some("t\n"))], true);
+        g.gh().check(&head.0, "ci", Standing::Passed).unwrap();
+        g.gh()
+            .check(&head.0, "qa/approved", Standing::Skipped)
+            .unwrap();
+        g.a_second_passes();
+        g.gh().set_draft(n, false).unwrap();
+        g.step();
+        assert!(g.of(n).is_empty(), "{:?}", g.subs());
+        assert_eq!(
+            g.posted(&head).unwrap().1,
+            format!("waiting: needs qa/approved {SKIPPED}")
+        );
+    });
+}
+
+/// A request that was never a draft: a check that skipped its commit counts
+/// as passed, and no push of its branch is asked for.
+#[test]
+fn a_skip_on_a_request_never_a_draft_counts_as_passed() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "checks = [\"qa/approved\"]");
+        let (n, head) = g.by_hand("unit/never", &[("n.txt", Some("n\n"))], false);
+        g.gh()
+            .check(&head.0, "qa/approved", Standing::Skipped)
+            .unwrap();
+        g.step();
+        assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+        assert_eq!(g.calls("arrived/unit/never"), 0);
+    });
+}
+
+/// A commit pushed once the request was ready was never in a draft, so a
+/// skip of it counts as passed.
+#[test]
+fn a_skip_on_a_commit_pushed_after_the_draft_counts_as_passed() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "checks = [\"qa/approved\"]");
+        let (n, old) = g.by_hand("unit/newer", &[("o.txt", Some("o\n"))], true);
+        g.gh()
+            .check(&old.0, "qa/approved", Standing::Skipped)
+            .unwrap();
+        g.gh().set_draft(n, false).unwrap();
+        g.a_second_passes();
+        let new = g.push_more(n, "o2.txt");
+        g.gh()
+            .check(&new.0, "qa/approved", Standing::Skipped)
+            .unwrap();
+        g.step();
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0]["head"], new.0.as_str());
+    });
+}
+
+/// Where GitHub names no push of the head, a request that was a draft waits.
+#[test]
+fn a_skip_waits_where_github_does_not_say_when_the_commit_arrived() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "checks = [\"qa/approved\"]");
+        let (n, _) = g.by_hand("unit/unsaid", &[("u.txt", Some("u\n"))], true);
+        g.gh().set_draft(n, false).unwrap();
+        g.a_second_passes();
+        let new = g.push_more(n, "u2.txt");
+        g.gh()
+            .check(&new.0, "qa/approved", Standing::Skipped)
+            .unwrap();
+        g.forge
+            .change(|h| {
+                h.pushes.clear();
+                Ok(())
+            })
+            .unwrap();
+        g.step();
+        assert!(g.of(n).is_empty(), "{:?}", g.subs());
+        assert_eq!(
+            g.posted(&new).unwrap().1,
+            format!("waiting: needs qa/approved {SKIPPED}")
+        );
+    });
+}
+
+/// A commit an earlier request held as a draft, closed since: a second
+/// request from the branch, never a draft itself, waits on the skip too.
+#[test]
+fn a_skip_of_an_earlier_requests_draft_counts_for_nothing() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "checks = [\"qa/approved\"]");
+        let (first, head) = g.by_hand("unit/twice", &[("w.txt", Some("w\n"))], true);
+        g.gh()
+            .check(&head.0, "qa/approved", Standing::Skipped)
+            .unwrap();
+        g.gh().close(first).unwrap();
+        let n = g
+            .gh()
+            .open_by("person", "main", "unit/twice", &head.0, false, None)
+            .unwrap();
+        g.step();
+        assert!(g.of(n).is_empty(), "{:?}", g.subs());
+        assert_eq!(g.shows(n), format!("waiting: needs qa/approved {SKIPPED}"));
     });
 }
 

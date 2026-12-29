@@ -90,7 +90,7 @@ reviews = 0
 
 # The slow tiers drive worktrunk and a container engine, which the pool's machines
 # lack.
-[place]
+[runs_on]
 "#check-static" = ["hosts"]
 "#check-fast" = ["hosts"]
 "nix:*" = ["hosts"]

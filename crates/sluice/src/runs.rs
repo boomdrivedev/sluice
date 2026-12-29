@@ -24,7 +24,8 @@
 //!   lock           held by the supervisor for its whole life; its pid
 //!   started        when the supervisor started: the run's own start,
 //!                  written before it holds `lock`
-//!   pgid           the command's process group, once it is spawned
+//!   pgid           the command's process group, once it is spawned, and
+//!                  what tells its processes from later ones ([`groups`])
 //!   out.log        the command's stdout and stderr
 //!   out.times      when out.log grew: `<length> <time>` a line
 //!   result.json    how it ended, and what its checks measured; written
@@ -33,7 +34,8 @@
 //!   released       the release command finished; written last
 //!   watch.out      the watch's stdout, where the request names a watch
 //!   watch.err      the watch's stderr
-//!   watch.pgid     the watch's process group, once it is spawned
+//!   watch.pgid     the watch's process group, as `pgid` names the
+//!                  command's; removed once the watch has ended
 //!   watch-error    what the watch said, and how it ended, where it was
 //!                  not ready when the command started
 //! ```
@@ -48,6 +50,10 @@
 //! after the run's group has ended for what is still on its way, then
 //! ended, and [`Runs::end`] ends a watch left alive whether or not its
 //! run has ended.
+//!
+//! [`Runs::end`] ends a group by its file only where a process that the
+//! file names still runs in it. A number alone may be another's by then,
+//! so nothing is ended by it, and the place and the number are said.
 //!
 //! A session's place keeps a directory per run, `.runs/<place, flat>/<n>/`,
 //! a fresh `n` for each, named `<place>#<n>` by [`Runs::next_run`]: a run
@@ -98,6 +104,8 @@ use weir_resident::children::{Call, Direct, DirectChild};
 pub(crate) mod figures;
 pub use figures::{Figures, Measured, HIDDEN};
 use figures::{Measures, Seen};
+pub mod groups;
+use groups::{Group, Written};
 
 use crate::host_process::room::Holding;
 use crate::programs::LONGEST;
@@ -235,6 +243,15 @@ pub trait Processes: Send + Sync {
     /// End the process group `pgid`, no child of this process: it is asked
     /// to end, given `grace`, then killed.
     fn end_group(&self, pgid: i32, grace: Duration);
+    /// Whether any process has the group `pgid`.
+    fn is_there(&self, pgid: i32) -> bool;
+    /// When the process `pid` started, in seconds since the epoch, where it
+    /// runs.
+    fn started(&self, pid: i32) -> Option<u64>;
+    /// The group of the process `pid`, where it runs.
+    fn group_of(&self, pid: i32) -> Option<i32>;
+    /// This boot of the machine; `None` where it cannot be read.
+    fn boot(&self) -> Option<String>;
     /// Now, on the clock the waits of this module are timed by.
     fn now(&self) -> Instant;
     /// Wait `pause` before the next look.
@@ -781,6 +798,22 @@ impl Processes for System {
         end_group(pgid, grace, &mut || false);
     }
 
+    fn is_there(&self, pgid: i32) -> bool {
+        groups::is_there(pgid)
+    }
+
+    fn started(&self, pid: i32) -> Option<u64> {
+        crate::protect::started(pid)
+    }
+
+    fn group_of(&self, pid: i32) -> Option<i32> {
+        groups::group_of(pid)
+    }
+
+    fn boot(&self) -> Option<String> {
+        crate::host_process::drain::boot()
+    }
+
     fn now(&self) -> Instant {
         Instant::now()
     }
@@ -1085,8 +1118,9 @@ impl Runs {
     /// End the run of the place `name`, if one is left: its group, when
     /// no result says it was ended already, and its watch, whose group is
     /// ended wherever it is alive, whether or not the run has ended, so
-    /// nothing of a lost supervisor outlives its place. Nothing when there
-    /// is no run.
+    /// nothing of a lost supervisor outlives its place. A group is ended
+    /// only where it is still the one its file names
+    /// ([`Group::still_stands`]). Nothing when there is no run.
     pub fn end(&self, name: &str) -> Result<()> {
         let dir = self.dir(name);
         // A supervisor still held, as one still starting, ends with its
@@ -1094,12 +1128,31 @@ impl Runs {
         self.programs.supervisors().end(&dir);
         let grace = || self.request(name).map(|r| r.grace).unwrap_or(10);
         if read_ended(&dir)?.is_none() {
-            if let Some(pgid) = read_pgid_at(&dir.join("pgid"))? {
-                self.processes.end_group(pgid, Duration::from_secs(grace()));
-            }
+            self.end_named(name, &dir.join("pgid"), grace)?;
         }
-        if let Some(pgid) = read_pgid_at(&dir.join("watch.pgid"))? {
-            self.processes.end_group(pgid, Duration::from_secs(grace()));
+        self.end_named(name, &dir.join("watch.pgid"), grace)
+    }
+
+    /// End the group that the file at `path`, of the run of the place
+    /// `name`, names, where it is still that group. Where a group has the
+    /// number and nothing tells that it is, it is left, and said.
+    fn end_named(&self, name: &str, path: &Path, grace: impl Fn() -> u64) -> Result<()> {
+        let Some(group) = Group::read(path)? else {
+            return Ok(());
+        };
+        if !self.processes.is_there(group.id) {
+            return Ok(());
+        }
+        if group.still_stands(&*self.processes) {
+            self.processes
+                .end_group(group.id, Duration::from_secs(grace()));
+        } else {
+            crate::telemetry::say(&format!(
+                "sluice: the place {name}: process group {} runs, and nothing tells that it is \
+                 the one that {} names, so it is not ended",
+                group.id,
+                path.display()
+            ));
         }
         Ok(())
     }
@@ -1382,6 +1435,9 @@ pub(crate) trait Supervising {
     /// Whether its owner, `sluice host`, has ended without asking, as a
     /// host killed does.
     fn owner_ended(&self) -> bool;
+    /// The process group `id`, whose first process this started and has
+    /// not seen end, as it stands now.
+    fn standing(&mut self, id: i32) -> Group;
     /// Say to whoever started it that it holds its run, once it does.
     fn held(&mut self);
     /// The processes descended from `leader`, the run's, the leader among
@@ -1449,6 +1505,10 @@ impl Supervising for Direct {
 
     fn sample(&mut self, leader: u32, variable: Option<&str>) -> Vec<Seen> {
         figures::sample(leader, variable)
+    }
+
+    fn standing(&mut self, id: i32) -> Group {
+        Group::standing(id)
     }
 
     /// [`HELD`] on its standard output, where the edge of `sluice host`
@@ -1616,9 +1676,7 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         match system.start(Call::new("checks", command, within(request.limit)).with_grace(grace)) {
             Ok(c) => c,
             Err(e) => {
-                if let Some(w) = watch.as_mut() {
-                    let _ = w.end();
-                }
+                end_watch(watch);
                 return finish(Ended {
                     exit: None,
                     signal: None,
@@ -1631,8 +1689,8 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
                 });
             }
         };
-    let pgid = child.id() as i32;
-    write_atomic(&dir.join("pgid"), format!("{pgid}\n").as_bytes())?;
+    let standing = system.standing(child.id() as i32);
+    let mut group = Written::new(dir.join("pgid"), standing)?;
     let mut times = Times::new(dir);
 
     let deadline = request.limit.map(|s| system.now() + Duration::from_secs(s));
@@ -1649,6 +1707,13 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         }
         if system.now() >= reading {
             measures.read(&system.sample(child.id(), variable));
+            group.note(system.standing(group.id()));
+            // A watch seen to have ended has let its number go.
+            if let Some((w, group)) = watch.as_mut() {
+                if matches!(w.try_wait(), Ok(None)) {
+                    group.note(system.standing(group.id()));
+                }
+            }
             reading = system.now() + figures::READING;
         }
         if deadline.is_some_and(|d| system.now() >= d) {
@@ -1661,7 +1726,7 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         times.note(false, system);
         // A watch ended from outside is looked at at once, so what is left
         // of its group is gone for whoever ended it.
-        if let Some(w) = watch.as_mut() {
+        if let Some((w, _)) = watch.as_mut() {
             let _ = w.try_wait();
         }
         system.pause(Duration::from_millis(100));
@@ -1684,19 +1749,17 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
     // So too where its owner was killed and the next host's sweep ended
     // its checks, whichever of the two it ended first.
     if system.stopped() || system.owner_ended() {
-        if let Some(w) = watch.as_mut() {
-            let _ = w.end();
-        }
+        end_watch(watch);
         return Ok(());
     }
     // A second for reports still on their way, then the watch is ended.
-    if let Some(w) = watch.as_mut() {
+    if let Some((w, _)) = watch.as_mut() {
         let until = system.now() + WATCH_AFTER;
         while system.now() < until && w.try_wait().ok().flatten().is_none() {
             system.pause(Duration::from_millis(50));
         }
-        let _ = w.end();
     }
+    end_watch(watch);
     times.note(true, system);
     use std::os::unix::process::ExitStatusExt;
     finish(Ended {
@@ -1711,6 +1774,17 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
     })
 }
 
+/// End the run's watch, where it has one, and remove the file that names
+/// its group: it goes with the watch, and stays where the watch's end
+/// cannot be told.
+fn end_watch(watch: Option<(Box<dyn Spawned>, Written)>) {
+    if let Some((mut child, group)) = watch {
+        if child.end().is_ok() {
+            group.over();
+        }
+    }
+}
+
 /// Start the watch `argv` of the run in `dir`, and wait until it has
 /// written its first line to `watch.out`. A watch that cannot start,
 /// exits first, or writes none within [`WATCH_READY`] is ended and said in
@@ -1721,7 +1795,7 @@ fn start_watch(
     request: &Request,
     argv: &[String],
     system: &mut dyn Supervising,
-) -> Result<Option<Box<dyn Spawned>>> {
+) -> Result<Option<(Box<dyn Spawned>, Written)>> {
     let (program, args) = argv.split_first().expect("a watch names its command");
     let name = Path::new(program)
         .file_name()
@@ -1757,15 +1831,15 @@ fn start_watch(
                 return Ok(None);
             }
         };
-    let pgid = watch.id() as i32;
-    write_atomic(&dir.join("watch.pgid"), format!("{pgid}\n").as_bytes())?;
+    let standing = system.standing(watch.id() as i32);
+    let group = Written::new(dir.join("watch.pgid"), standing)?;
     let until = system.now() + WATCH_READY;
     loop {
         let ready = std::fs::read(&out_path)
             .map(|b| b.contains(&b'\n'))
             .unwrap_or(false);
         if ready {
-            return Ok(Some(watch));
+            return Ok(Some((watch, group)));
         }
         if let Some(status) = watch.try_wait()? {
             use std::os::unix::process::ExitStatusExt;
@@ -1775,11 +1849,12 @@ fn start_watch(
                 _ => "ended before it was ready".to_string(),
             };
             // Whatever of its group was left went as its end was looked at.
+            group.over();
             said(how)?;
             return Ok(None);
         }
         if system.now() >= until {
-            let _ = watch.end();
+            end_watch(Some((watch, group)));
             said(format!("wrote no line in {} s", WATCH_READY.as_secs()))?;
             return Ok(None);
         }
@@ -1929,19 +2004,6 @@ fn read_ended(dir: &Path) -> Result<Option<Ended>> {
     }
 }
 
-/// The process group the file at `path` names, `pgid` or `watch.pgid`.
-fn read_pgid_at(path: &Path) -> Result<Option<i32>> {
-    match std::fs::read_to_string(path) {
-        Ok(s) => {
-            Ok(Some(s.trim().parse().with_context(|| {
-                format!("{} holds no pgid", path.display())
-            })?))
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-
 /// When the run's output grew, kept beside it.
 const TIMES: &str = "out.times";
 
@@ -2034,9 +2096,15 @@ pub(crate) mod fake {
     use std::rc::Rc;
     use std::sync::Mutex;
 
+    use super::groups::Process;
+
     /// What a process does, once started: something to do, as it is
     /// done to the world.
     type Deed = Box<dyn FnOnce() + Send>;
+
+    /// When each process of a fake started, and the boot they run in.
+    pub(crate) const START: u64 = 1_800_000_000;
+    pub(crate) const BOOT: &str = "this-boot";
 
     /// What one process a [`Supervisor`] starts does.
     pub(crate) struct Script {
@@ -2164,6 +2232,8 @@ pub(crate) mod fake {
         at: Rc<Cell<Duration>>,
         /// What a reading of the run's processes finds, at each time.
         readings: Box<dyn FnMut(Duration) -> Vec<Seen>>,
+        /// The other processes of a group, at each time.
+        others: Box<dyn FnMut(Duration, i32) -> Vec<Process>>,
         scripts: VecDeque<Script>,
         procs: Vec<Rc<RefCell<Proc>>>,
         /// What its processes still have to do, each at its time.
@@ -2178,6 +2248,7 @@ pub(crate) mod fake {
                 base: crate::kit_instant(),
                 at: Rc::new(Cell::new(Duration::ZERO)),
                 readings: Box::new(|_| Vec::new()),
+                others: Box::new(|_, _| Vec::new()),
                 scripts: scripts.into_iter().collect(),
                 procs: Vec::new(),
                 pending: Vec::new(),
@@ -2193,6 +2264,16 @@ pub(crate) mod fake {
             readings: impl FnMut(Duration) -> Vec<Seen> + 'static,
         ) -> Supervisor {
             self.readings = Box::new(readings);
+            self
+        }
+
+        /// The same, the processes of a group beside its first being what
+        /// `others` gives at each time.
+        pub(crate) fn grouping(
+            mut self,
+            others: impl FnMut(Duration, i32) -> Vec<Process> + 'static,
+        ) -> Supervisor {
+            self.others = Box::new(others);
             self
         }
 
@@ -2280,6 +2361,16 @@ pub(crate) mod fake {
         fn sample(&mut self, _leader: u32, _variable: Option<&str>) -> Vec<Seen> {
             (self.readings)(self.at.get())
         }
+
+        /// Each first process started at [`START`].
+        fn standing(&mut self, id: i32) -> Group {
+            Group {
+                id,
+                start: Some(START),
+                boot: Some(BOOT.into()),
+                others: (self.others)(self.at.get(), id),
+            }
+        }
     }
 
     /// The room of a run that a unit starts of no room: it holds none.
@@ -2363,6 +2454,9 @@ pub(crate) mod fake {
         /// The runs a supervisor holds, by their group: its directory and
         /// its lock.
         held: BTreeMap<i32, (PathBuf, File)>,
+        /// The processes that run, by pid: when each started, and its
+        /// group.
+        running: BTreeMap<i32, (u64, i32)>,
         released: Vec<Released>,
         next: i32,
     }
@@ -2376,6 +2470,7 @@ pub(crate) mod fake {
                     supervises: VecDeque::new(),
                     answers: VecDeque::new(),
                     held: BTreeMap::new(),
+                    running: BTreeMap::new(),
                     released: Vec::new(),
                     next: 4000,
                 }),
@@ -2391,6 +2486,11 @@ pub(crate) mod fake {
             answer: impl FnMut(&Command, Option<&[u8]>) -> std::io::Result<Output> + Send + 'static,
         ) {
             *self.runs.lock().expect("the fake's answer") = Some(Box::new(answer));
+        }
+
+        /// The process `pid`, started at `start`, runs in `group`.
+        pub(crate) fn has(&self, pid: i32, start: u64, group: i32) {
+            self.state().running.insert(pid, (start, group));
         }
 
         /// The next supervisor started does as `does` says.
@@ -2468,7 +2568,9 @@ pub(crate) mod fake {
                     lock.lock()?;
                     let pgid = state.next;
                     state.next += 1;
-                    write_atomic(&dir.join("pgid"), format!("{pgid}\n").as_bytes())?;
+                    let named = format!("{pgid} {START} {BOOT}\n");
+                    write_atomic(&dir.join("pgid"), named.as_bytes())?;
+                    state.running.insert(pgid, (START, pgid));
                     state.held.insert(pgid, (dir, lock));
                     holding.started();
                     Ok(())
@@ -2494,6 +2596,7 @@ pub(crate) mod fake {
     impl Processes for Host {
         fn end_group(&self, pgid: i32, _grace: Duration) {
             self.say(format!("end {pgid}"));
+            self.state().running.retain(|_, (_, group)| *group != pgid);
             if let Some((dir, lock)) = self.state().held.remove(&pgid) {
                 let ended = Ended {
                     exit: None,
@@ -2512,6 +2615,22 @@ pub(crate) mod fake {
                 .expect("the fake supervisor's result");
                 drop(lock);
             }
+        }
+
+        fn is_there(&self, pgid: i32) -> bool {
+            self.state().running.values().any(|(_, g)| *g == pgid)
+        }
+
+        fn started(&self, pid: i32) -> Option<u64> {
+            self.state().running.get(&pid).map(|(start, _)| *start)
+        }
+
+        fn group_of(&self, pid: i32) -> Option<i32> {
+            self.state().running.get(&pid).map(|(_, group)| *group)
+        }
+
+        fn boot(&self) -> Option<String> {
+            Some(BOOT.into())
         }
 
         fn now(&self) -> Instant {
@@ -2606,7 +2725,8 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::fake::{append, unroomed, Host, Script, Supervises, Supervisor};
+    use super::fake::{append, unroomed, Host, Script, Supervises, Supervisor, BOOT, START};
+    use super::groups::Process;
     use super::{
         dir_name, flat_name, hold, read_ended, write_atomic, Ended, ReleaseWith, Request, RunState,
         Runs,
@@ -2683,10 +2803,8 @@ mod tests {
 
     /// The group the run of `name` holds, as its supervisor wrote it.
     fn pgid(runs: &Runs, name: &str) -> String {
-        std::fs::read_to_string(runs.dir(name).join("pgid"))
-            .unwrap()
-            .trim()
-            .to_string()
+        let text = std::fs::read_to_string(runs.dir(name).join("pgid")).unwrap();
+        text.split_whitespace().next().unwrap().to_string()
     }
 
     const SECOND: Duration = Duration::from_secs(1);
@@ -3364,9 +3482,19 @@ mod tests {
                 let (seen, out) = (seen.clone(), out.clone());
                 move || *seen.lock().unwrap() = std::fs::read_to_string(&out).unwrap()
             };
+            let (watch_group, named) = (
+                dir.join("watch.pgid"),
+                Arc::new(std::sync::Mutex::new(String::new())),
+            );
+            let names = {
+                let (named, file) = (named.clone(), watch_group.clone());
+                move || *named.lock().unwrap() = std::fs::read_to_string(&file).unwrap()
+            };
             let mut supervisor = Supervisor::new([
                 Script::runs().doing(SECOND, append(&out, "ready\n")),
-                Script::exits(SECOND / 2, 0).doing(Duration::ZERO, saw),
+                Script::exits(SECOND / 2, 0)
+                    .doing(Duration::ZERO, saw)
+                    .doing(Duration::ZERO, names),
             ]);
             hold(&dir, &mut supervisor).unwrap();
             assert_eq!(
@@ -3385,9 +3513,13 @@ mod tests {
             );
             let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
             assert_eq!(
-                (read("watch.pgid"), read("pgid")),
-                ("100\n".into(), "101\n".into())
+                (named.lock().unwrap().clone(), read("pgid")),
+                (
+                    format!("100 {START} {BOOT}\n"),
+                    format!("101 {START} {BOOT}\n")
+                )
             );
+            assert!(!watch_group.exists(), "the ended watch is still named");
         })
     }
 
@@ -3411,6 +3543,7 @@ mod tests {
             assert!(ended(&dir).passed());
             let said = std::fs::read_to_string(dir.join("watch-error")).unwrap();
             assert_eq!(said, "sh: exited 1 before it was ready: no log here");
+            assert!(!dir.join("watch.pgid").exists());
             assert_eq!(
                 supervisor.log(),
                 // The watch and the checks each ended by themselves, so
@@ -3430,6 +3563,7 @@ mod tests {
             assert!(ended(&dir).passed());
             let said = std::fs::read_to_string(dir.join("watch-error")).unwrap();
             assert_eq!(said, "sh: wrote no line in 10 s");
+            assert!(!dir.join("watch.pgid").exists());
             assert_eq!(
                 supervisor.log(),
                 ["0ns spawn /bin/sh", "10s end 100", "10s spawn /bin/sh"]
@@ -3503,10 +3637,146 @@ mod tests {
                 &request(&root.join("place"), "sleep 300", None),
             );
             std::fs::write(dir.join("lock"), "4100\n").unwrap();
-            std::fs::write(dir.join("pgid"), "4101\n").unwrap();
-            std::fs::write(dir.join("watch.pgid"), "4102\n").unwrap();
+            for (file, group) in [("pgid", 4101), ("watch.pgid", 4102)] {
+                std::fs::write(dir.join(file), format!("{group} {START} {BOOT}\n")).unwrap();
+                host.has(group, START, group);
+            }
             assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
             assert_eq!(host.log(), ["end 4101", "end 4102"]);
+        })
+    }
+
+    /// A group is ended by its file only where a process the file names
+    /// still runs in it: its first process, or, that one ended, another. A
+    /// number alone, as an earlier sluice wrote, a later process of the same
+    /// number, another boot of the machine, and a named process that has
+    /// moved to another group end nothing, and the place and the number are
+    /// said. A number nothing has is passed over in silence.
+    #[test]
+    fn a_group_is_ended_only_where_it_is_still_the_one_written_down() {
+        // What the file holds, the processes that run, and whether the
+        // group 4101 is ended, where it is there.
+        type Case<'a> = (&'a str, String, &'a [(i32, u64, i32)], Option<bool>);
+        const LATER: u64 = START + 9;
+        let named = format!("4101 {START} {BOOT}\n");
+        let more = format!("{named}4103 {LATER}\n");
+        let cases: [Case; 9] = [
+            (
+                "its first process runs",
+                named.clone(),
+                &[(4101, START, 4101)],
+                Some(true),
+            ),
+            (
+                "another it names runs",
+                more.clone(),
+                &[(4103, LATER, 4101)],
+                Some(true),
+            ),
+            (
+                "a number alone",
+                "4101\n".into(),
+                &[(4101, START, 4101)],
+                Some(false),
+            ),
+            (
+                "a later process",
+                more.clone(),
+                &[(4101, LATER, 4101)],
+                Some(false),
+            ),
+            (
+                "a later member",
+                more.clone(),
+                &[(4103, LATER + 1, 4101)],
+                Some(false),
+            ),
+            (
+                "one it does not name",
+                named.clone(),
+                &[(4103, LATER, 4101)],
+                Some(false),
+            ),
+            (
+                "one that moved away",
+                more,
+                &[(4103, LATER, 4103), (4104, LATER, 4101)],
+                Some(false),
+            ),
+            (
+                "another boot",
+                format!("4101 {START} last-boot\n"),
+                &[(4101, START, 4101)],
+                Some(false),
+            ),
+            ("nothing has the number", named, &[], None),
+        ];
+        crate::in_kit(move |kit, _| {
+            let root = scratch(kit.state(), "told-apart");
+            for file in ["pgid", "watch.pgid"] {
+                for (what, text, running, ends) in &cases {
+                    let (runs, host) = faked(&root);
+                    let dir = laid(&runs, "p1", &request(&root.join("place"), "true", None));
+                    std::fs::write(dir.join(file), text).unwrap();
+                    for (pid, start, group) in *running {
+                        host.has(*pid, *start, *group);
+                    }
+                    let (removed, said) = crate::telemetry::capturing(|| runs.remove("p1"));
+                    removed.unwrap();
+                    let ended = host.log().contains(&"end 4101".to_string());
+                    assert_eq!(ended, *ends == Some(true), "{file}: {what}");
+                    let told = said
+                        .iter()
+                        .any(|l| l.contains("the place p1: process group 4101 "));
+                    assert_eq!(told, *ends == Some(false), "{file}: {what}: {said:?}");
+                }
+            }
+        })
+    }
+
+    /// While a run goes, its supervisor writes down the other processes of
+    /// its group and of its watch's, so a group whose first process has
+    /// ended is still told from another's.
+    #[test]
+    fn a_supervisor_writes_down_the_processes_of_its_groups() {
+        crate::in_kit(|kit, programs| {
+            let root = scratch(kit.state(), "grouped");
+            let runs = Runs::new(&root, "sluice".into(), programs.clone());
+            let dir = laid(
+                &runs,
+                "p1",
+                &watched(&root.join("place"), "sleep 3", "echo ready; sleep 300"),
+            );
+            let out = dir.join("watch.out");
+            // Read while the run goes, since the watch's goes with it.
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let reads = {
+                let (seen, dir) = (seen.clone(), dir.clone());
+                move || {
+                    for file in ["watch.pgid", "pgid"] {
+                        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+                        seen.lock().unwrap().push(text);
+                    }
+                }
+            };
+            let mut supervisor = Supervisor::new([
+                Script::runs().doing(Duration::ZERO, append(&out, "ready\n")),
+                Script::exits(SECOND * 4, 0).doing(SECOND * 7 / 2, reads),
+            ])
+            // Each group starts another process within its first second,
+            // and none reads at the run's third.
+            .grouping(|at, group| match at.as_secs() {
+                1 | 2 => vec![Process {
+                    pid: group + 50,
+                    start: START + 1,
+                }],
+                _ => Vec::new(),
+            });
+            hold(&dir, &mut supervisor).unwrap();
+            let whole =
+                |group: i32| format!("{group} {START} {BOOT}\n{} {}\n", group + 50, START + 1);
+            assert_eq!(*seen.lock().unwrap(), [whole(100), whole(101)]);
+            assert!(!dir.join("watch.pgid").exists());
         })
     }
 

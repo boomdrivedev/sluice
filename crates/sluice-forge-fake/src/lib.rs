@@ -70,6 +70,10 @@ pub struct Held {
     /// check's name and what.
     pub posts: Vec<(String, String, Posting)>,
     pub readied: BTreeMap<u64, Vec<DateTime<Utc>>>,
+    /// Each push to a branch of the repository, by the branch, oldest
+    /// first: the head it left and when.
+    #[serde(default)]
+    pub pushes: BTreeMap<String, Vec<(String, DateTime<Utc>)>>,
     pub comments: BTreeMap<u64, Vec<Comment>>,
     /// Every edit of a comment, in order: its id and new body.
     #[serde(default)]
@@ -77,6 +81,15 @@ pub struct Held {
 }
 
 impl Held {
+    /// `branch` pushed at `head` at the time `at`; nothing where it is
+    /// there already.
+    fn push(&mut self, branch: &str, head: &str, at: DateTime<Utc>) {
+        let on = self.pushes.entry(branch.into()).or_default();
+        if !head.is_empty() && on.last().is_none_or(|(h, _)| h != head) {
+            on.push((head.into(), at));
+        }
+    }
+
     /// What other systems say of `rev`: the newest check run of each name,
     /// and the commit statuses.
     fn said_of(&self, rev: &str) -> Vec<Check> {
@@ -150,6 +163,10 @@ impl FileForge {
             .lock()
             .unwrap()
             .insert(branch.into(), head.into());
+        self.change(|h| {
+            h.push(branch, head, self.now());
+            Ok(())
+        })?;
         let repo = self.repo.clone();
         let moving: Vec<u64> = self
             .held()?
@@ -168,7 +185,8 @@ impl FileForge {
     /// requests; `query/<base>`, a branch's pull requests whole;
     /// `pull/<n>`, `reviews/<n>`, `readied/<n>` and `comments/<n>`, of a
     /// pull request; `checks/<rev>` and `posted/<rev>`, other systems' and
-    /// sluice's checks on a revision; `draft/<n>` and `ready/<n>`, a pull
+    /// sluice's checks on a revision; `at/<rev>`, the pull requests at a
+    /// revision; `arrived/<branch>`, a branch's pushes; `draft/<n>` and `ready/<n>`, a pull
     /// request marked a draft or ready for review through the forge.
     pub fn calls(&self, what: &str) -> usize {
         self.calls.lock().unwrap().get(what).copied().unwrap_or(0)
@@ -321,6 +339,9 @@ impl FileForge {
         self.change(|h| {
             let number = h.next;
             h.next += 1;
+            if from.is_none() {
+                h.push(head_ref, head, self.now());
+            }
             h.pulls.push(Pull {
                 number,
                 node_id: format!("PR_{number}"),
@@ -342,7 +363,16 @@ impl FileForge {
 
     /// A commit pushed to pull request `number`'s branch.
     pub fn push(&self, number: u64, head: &str) -> Result<()> {
-        self.with_pull(number, |p| p.head = head.into())
+        let (branch, from) = self.with_pull(number, |p| {
+            p.head = head.into();
+            (p.head_ref.clone(), p.head_repo.clone())
+        })?;
+        self.change(|h| {
+            if from == self.repo {
+                h.push(&branch, head, self.now());
+            }
+            Ok(())
+        })
     }
 
     /// Mark it a draft, or ready for review, which GitHub's timeline
@@ -527,6 +557,18 @@ impl Forge for FileForge {
     fn readied(&self, _: &Repo, number: u64) -> Result<Vec<DateTime<Utc>>> {
         self.called(format!("readied/{number}"));
         Ok(self.held()?.readied.remove(&number).unwrap_or_default())
+    }
+
+    fn at_head(&self, _: &Repo, _: &str, rev: &str) -> Result<Vec<Pull>> {
+        self.called(format!("at/{rev}"));
+        let pulls = self.held()?.pulls.into_iter();
+        Ok(pulls.filter(|p| p.head == rev).collect())
+    }
+
+    fn arrived(&self, _: &Repo, branch: &str, rev: &str) -> Result<Option<DateTime<Utc>>> {
+        self.called(format!("arrived/{branch}"));
+        let pushes = self.held()?.pushes.remove(branch).unwrap_or_default();
+        Ok(pushes.into_iter().find(|(h, _)| h == rev).map(|(_, at)| at))
     }
 
     fn posted_all(&self, _: &Repo, rev: &str) -> Result<Vec<Posted>> {

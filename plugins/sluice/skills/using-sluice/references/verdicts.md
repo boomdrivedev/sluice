@@ -81,7 +81,7 @@ the agent working in batch-review fixes it there and submits again
 - `no log of the run: what it printed was gone before sluice read it`:
   the run's folder was removed before sluice kept its output, as can
   happen after its executor stopped. The submission is blamed all the
-  same; reproduce it with `sluice exec`.
+  same; reproduce it with `sluice exec <branch> -- <command>`.
 - `timed out`: the run hit the branch's `timeout`. Tests that ended before
   it keep their results. A test still running then is named, with its log,
   and nothing is recorded under its key:

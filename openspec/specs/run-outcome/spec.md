@@ -2,7 +2,8 @@
 
 ## Purpose
 What a run records when it did not judge its test: a test that could
-not start, one that says it could not run here, or one that did not pass
+not start, one that says it could not run here, one that a signal ended,
+or one that did not pass
 in a run after which the container engine its policy asks for no longer
 answers (the `host-requirements` spec). Such a test has no result, so
 nothing is recorded under its key, and a key reads only what tests
@@ -13,9 +14,10 @@ observed.
 ### Requirement: A test that could not run records no result
 
 When a test's program could not be started, when it exits with a code
-that the branch's `[tests] not_run` lists, or when it did not pass in a
-run after which the host finds that the container engine the branch's
-policy asks for no longer answers (114; the `host-requirements` spec),
+that the branch's `[tests] not_run` lists, when a signal ended it, or
+when it did not pass in a run after which the host finds that the
+container engine the branch's policy asks for no longer answers (114; the
+`host-requirements` spec),
 sluice SHALL record no result for it under its key. It SHALL list the
 test as not run, with the reason, and read every other test of the run
 as before.
@@ -30,6 +32,31 @@ as before.
 
 - **WHEN** `[tests] not_run = [77]` and a test exits 1
 - **THEN** the test's result is a fail under its key, as before
+
+#### Scenario: A test that a signal ended
+
+- **WHEN** moon's run report gives a test a fail with no exit, or with
+  130, 137 or 143, which a shell gives for a command that a signal ended
+- **THEN** no result is recorded for the test, and the run lists it as
+  not run, with what the report gave and that it was not judged
+  (`a_check_a_signal_ended_is_not_judged` in
+  `crates/sluice/src/profiles/moon.rs`)
+
+#### Scenario: A command that a signal ended
+
+- **WHEN** the `command` runner's command is ended by a signal, or exits
+  130, 137 or 143, and neither its time limit nor the kernel's memory
+  killer ended the run
+- **THEN** no result is recorded for the test, and the run lists it as
+  not run, with the signal or the exit and that it was not judged
+  (`a_command_a_signal_ended_is_not_judged` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+#### Scenario: A test that its own time limit ended
+
+- **WHEN** moon's run report gives a test's last try as `timed-out`, with
+  no exit
+- **THEN** the test's result is a fail under its key
 
 #### Scenario: A program that cannot start
 

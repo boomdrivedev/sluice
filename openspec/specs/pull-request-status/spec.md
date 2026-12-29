@@ -20,6 +20,10 @@ already reads the same, text included.
 - **WHEN** a pull request is out of draft and needs one review and `qa/approved`
 - **THEN** its `sluice` check is queued and its summary names "1 review" and `qa/approved`
 
+#### Scenario: A check that skipped the draft
+- **WHEN** a pull request waits for `qa/approved`, which skipped it as a draft
+- **THEN** its `sluice` check is titled `waiting: needs qa/approved (skipped the draft: run it again)`, its block's `waits_for` holds the same words, and its summary says to ask the system that posts `qa/approved` to run it again, to push a new commit, or to take `qa/approved` out of `checks`
+
 #### Scenario: Landed
 - **WHEN** a pull request's submission lands
 - **THEN** its `sluice` check is success and reads landed, and its text lists every required check of the combination it landed on
