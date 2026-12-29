@@ -9,7 +9,9 @@ use std::time::Duration;
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{AskedChecks, Beside, Event, RunState, State};
-use sluice_core::{AfterMerge, Asked, CheckAnswer, Peer, Sluice, Stands, Step};
+use sluice_core::{
+    AfterMerge, Asked, CheckAnswer, Peer, Sluice, Stands, Step, SubmitHead, SubmitRequest,
+};
 use sluice_seams::{Holder, Outcome, Rev};
 
 /// The bolt with its records on `origin`, hosts of `linux-x64` signing as
@@ -99,6 +101,24 @@ fn landed(h: &Harness, id: u64) -> Rev {
 fn submits(h: &Harness, unit: &str, changes: &[(&str, Option<&str>)]) -> u64 {
     h.work(unit, unit, changes);
     h.submit(unit)
+}
+
+/// [`submits`], from a session on `a`: the host that work is submitted on is
+/// the one that tells its outcome, so `a`'s rounds tell this one's.
+fn submits_on_a(h: &Harness, unit: &str, changes: &[(&str, Option<&str>)]) -> u64 {
+    let a = on(h, "a");
+    h.work(unit, unit, changes);
+    h.w().from_host(unit, "a");
+    let request = SubmitRequest {
+        head: SubmitHead::Worktree(h.place(unit)),
+        branch: BRANCH.into(),
+        after: Vec::new(),
+        priority: 0,
+        subject: None,
+        trace: None,
+        drive: None,
+    };
+    a.submit(&request).unwrap().expect("accepted").id
 }
 
 /// Work with `changes` merged by `a`, what its merge asks for left to the
@@ -529,7 +549,7 @@ fn no_merge_waits_for_the_list() {
     // A failure undoes nothing, blames nobody and tells nobody.
     let h = rig(&listing(E2E));
     h.w().flaky("a:e2e", &[Outcome::Fail]);
-    let one = submits(&h, "unit/1", &[("a/lib", Some("a10"))]);
+    let one = submits_on_a(&h, "unit/1", &[("a/lib", Some("a10"))]);
     let a = landed(&h, one);
     settle(&h);
     assert_eq!(stands(&h, &a, "#e2e"), Stands::Failed);
@@ -660,9 +680,12 @@ fn a_removed_branch_takes_its_waiting_list() {
     };
     s.seams().branch.move_to("main", &by, &from, &one).unwrap();
     assert_eq!(s.remove_branch(BRANCH, "main").unwrap(), Ok(one.clone()));
+    // No host has anything left to do for it, and a pass over it starts nothing.
     for _ in 0..3 {
-        mac(&h).step(BRANCH).unwrap();
-        on(&h, "a").step(BRANCH).unwrap();
+        assert!(!mac(&h).in_play(BRANCH).unwrap());
+        mac(&h).round(BRANCH).unwrap();
+        assert!(!on(&h, "a").in_play(BRANCH).unwrap());
+        on(&h, "a").round(BRANCH).unwrap();
     }
     assert_eq!(ran(&h, "b:gpu"), 0);
     assert_eq!(on(&h, "a").status(BRANCH).unwrap().after_merge, None);
