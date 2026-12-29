@@ -44,7 +44,7 @@ pub struct Copied {
 pub struct Protected {
     /// The ref, by its full name.
     pub reference: String,
-    /// The command, as Git ran it.
+    /// What wrote and the kind of rule that refused it, in the host process's words.
     pub by: String,
     /// What the ref held.
     pub from: Rev,

@@ -43,7 +43,9 @@ pub const HERDR: [&str; 8] = [
 /// It reads none of the host's settings, `~/.config/sluice/config.toml`,
 /// but those a test gives it by an `XDG_CONFIG_HOME` of its own: a host
 /// whose service manager keeps `sluice daemon` (`[daemon] managed`) would
-/// otherwise have its commands start no host process. Its user's scratch
+/// otherwise have its commands start no host process. A host process it
+/// starts holds no run, since the gate's own sandbox lets it start none
+/// ([`sluice::credentials::TESTS_HOLD_NONE_VAR`]). Its user's scratch
 /// directory and its git config are the kit's.
 pub fn isolated<'a>(c: &'a mut Command, kit: &Kit) -> &'a mut Command {
     for v in HERDR {
@@ -56,6 +58,7 @@ pub fn isolated<'a>(c: &'a mut Command, kit: &Kit) -> &'a mut Command {
             sluice::profiles::places::USER_SCRATCH_VAR,
             user_scratch(kit),
         )
+        .env(sluice::credentials::TESTS_HOLD_NONE_VAR, "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .env_remove("GIT_ASKPASS")

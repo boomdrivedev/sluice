@@ -292,6 +292,56 @@ of the caller's (147, 35; rule core.46).
   (`equip_steps_get_a_runs_environment` in
   `crates/sluice/tests/checks.rs`)
 
+### Requirement: A run says where moon's and proto's plugins come from
+
+Each equip step and each run of a branch whose `[tests] runner` is `moon`
+SHALL be given `MOON_BUILTIN_REGISTRY_NAMESPACE=titon`, the owner at
+ghcr.io of moon's own plugins, on a host and in a pool's job alike. Where
+`proto install` equips the working copy, each SHALL be given
+`PROTO_BUILTIN_REGISTRY_NAMESPACE=titon` too, the owner of proto's. A run
+whose runner is `command` SHALL be given neither by sluice.
+
+#### Scenario: A pool's job with nothing installed
+
+- **WHEN** a pool's job runs `proto install`, `moon --version` and `moon
+  setup` with an empty proto home and an empty moon home, and its
+  environment sets neither variable
+- **THEN** each step is given `titon` for both, and proto and moon fetch
+  their plugins from there
+  (`a_run_says_where_moons_and_protos_plugins_come_from` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+#### Scenario: A moon run that pins no tools
+
+- **WHEN** the working copy of a moon run holds no `.prototools`, and the
+  host sets neither variable
+- **THEN** the run is given `titon` for moon's plugins, and nothing for
+  proto's (`a_run_says_where_moons_and_protos_plugins_come_from`)
+
+#### Scenario: A plain command
+
+- **WHEN** the branch's runner is `command` and the host sets neither
+  variable
+- **THEN** the run is given neither, whether or not its working copy holds
+  a `.prototools`
+  (`a_run_says_where_moons_and_protos_plugins_come_from`)
+
+### Requirement: Another owner of the plugins wins over sluice's
+
+A value that the host sets for `MOON_BUILTIN_REGISTRY_NAMESPACE` or
+`PROTO_BUILTIN_REGISTRY_NAMESPACE` SHALL reach each equip step and each
+run, whatever the runner, in place of sluice's. A value that the script of
+the toolchain sets SHALL win over both, since each command runs with the
+script sourced. No workflow and no policy names them.
+
+#### Scenario: A host with a mirror
+
+- **WHEN** the host sets `MOON_BUILTIN_REGISTRY_NAMESPACE` to `a-mirror`
+  and does not set proto's, and the working copy of a moon run holds a
+  `.prototools`
+- **THEN** the run is given `a-mirror` for moon's plugins and `titon` for
+  proto's (`a_run_says_where_moons_and_protos_plugins_come_from`)
+
 ### Requirement: Every working copy a check or a command runs in is equipped through the setup
 
 Before sluice runs a check or a command in a working copy, the working

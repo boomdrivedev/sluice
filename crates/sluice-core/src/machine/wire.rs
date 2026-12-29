@@ -590,6 +590,7 @@ impl Said {
                         .collect(),
                     output: form::FileOrNone(None),
                     page: page(None),
+                    pushed: None,
                     run: form::Id(format!("{combination}/{DROPPED}")),
                     timed_out: form::Bool(false),
                     untaken: form::Bool(false),
@@ -660,6 +661,7 @@ impl Said {
             )],
             output,
             page: page(None),
+            pushed: None,
             run: form::Id(format!("{}/{SETTINGS}", c.id)),
             timed_out: form::Bool(false),
             untaken: form::Bool(false),
@@ -924,6 +926,7 @@ impl Said {
             outcomes,
             output,
             page: page(at),
+            pushed: ended.files_pushed,
             run: run_id(run),
             timed_out: form::Bool(ended.timed_out),
             untaken: form::Bool(ended.untaken),
@@ -1278,10 +1281,12 @@ impl Said {
             Change::ChecksAsked {
                 ask,
                 revision: at,
+                again,
                 checks: asked,
             } => {
                 let now = asked.iter().filter(|c| c.wanted && c.at == by.at);
                 self.changes.push(form::Change::ChecksAsked {
+                    again: form::Bool(*again),
                     ask: id(ask),
                     checks: now
                         .map(|c| form::AskedCheck {
@@ -1299,6 +1304,7 @@ impl Said {
                     return;
                 };
                 self.changes.push(form::Change::ChecksAsked {
+                    again: form::Bool(a.again),
                     ask: id(ask),
                     checks: Vec::new(),
                     revision: revision(&a.revision),

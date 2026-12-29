@@ -55,6 +55,20 @@ Before: the host process looked at each due repository every three seconds. Now:
 - **AND** the clock moves one minute with no event and no command
 - **THEN** each repository was read once, at the minute's backstop
 
+### Requirement: The minute's look makes up for a lost report
+
+At the minute's backstop the host process SHALL send a followed repository's document again where its refs or a worktree's `HEAD` moved since that document was last read, whether or not the system watches its files. It SHALL learn this from the host's own files alone, with no call to a remote. Where nothing moved, it SHALL open none of those files and read no document. (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@3d0e00e2473a`)
+
+#### Scenario: One report withheld
+
+- **WHEN** something follows a repository with nothing in play, on a paused clock, a branch moves there, and its report is withheld
+- **THEN** no document is read in the next 59 seconds, and the followers get the branch's new revision at the 60th (`a_lost_report_of_a_moved_branch_is_made_up_for_at_the_minute` in `crates/sluice/src/host_process/tasks.rs`)
+
+#### Scenario: Minutes in which nothing moved
+
+- **WHEN** three more minutes pass and nothing moves in that repository
+- **THEN** the host process looks at it once in each minute, and reads its document in none of them (the same test)
+
 ### Requirement: Triggers during a reading join one reading after it
 
 For each repository, the host process SHALL have at most one reading in flight. Triggers that come while a reading is in flight SHALL make one more reading due after it, however many they are. The newest reading SHALL replace the older one in what the host process keeps. A change's own state read is no such reading, and SHALL run beside the one in flight. (`tokio-streams-before-rxrust@0b9fc11cda8b`, `one-read-in-flight@46e5af6765be`)

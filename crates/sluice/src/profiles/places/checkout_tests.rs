@@ -682,6 +682,7 @@ fn a_sessions_place_is_released_under_the_policy_read_now() {
                     crate::instance::Machine::Shared,
                     2,
                     &[],
+                    &Default::default(),
                     dir,
                     &programs,
                 )
@@ -759,6 +760,7 @@ fn an_unheld_worktrees_release_runs_its_command_and_keeps_nothing() {
                     crate::instance::Machine::Shared,
                     2,
                     &[],
+                    &Default::default(),
                     dir,
                     &programs,
                 )

@@ -108,7 +108,11 @@ tests names no test, and its task's fail counts.
   variable, and sets it for the tasks it runs, naming the workspace's own
   cache. A cache only spares work and never decides a result.
 - moon reads `MOON_*` from the environment; sluice gives moon the run's
-  environment only, so set what tasks need through the toolchain.
+  environment only, so set what tasks need through the toolchain. sluice
+  itself sets `MOON_BUILTIN_REGISTRY_NAMESPACE=titon`, where moon's plugins
+  come from, and, where the checkout holds a `.prototools`,
+  `PROTO_BUILTIN_REGISTRY_NAMESPACE=titon`, where proto's come from, unless
+  the host or the toolchain names another.
 
 ## Verify
 

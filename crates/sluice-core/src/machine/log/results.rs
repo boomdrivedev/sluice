@@ -4,8 +4,11 @@
 
 use std::collections::BTreeMap;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde_json::{json, Value};
 use sluice_events::v8::{self, RunFinishedCheckResultsItem as Item};
 use sluice_seams::{Brought, CheckFigures, Enforced, Network, Outcome, Rev, SignedRun, Source};
 
@@ -14,7 +17,7 @@ use super::super::wire::{self, event_id};
 use super::super::Change;
 use super::write::{in_parts, named, number, same_form};
 use crate::line::Line;
-use crate::records::{RecordedTests, ResultKind, ResultLine, RESULT_SCHEMA};
+use crate::records::{Made, RecordedTests, ResultKind, ResultLine, RESULT_SCHEMA};
 
 /// `of` in the form `T`, whose fields are the same.
 fn form<T: DeserializeOwned>(of: impl Serialize) -> Option<T> {
@@ -195,6 +198,10 @@ struct Run<'a> {
     unmeasured: Unmeasured,
     /// It is an agent's own.
     own: bool,
+    /// It pushed the files that its results name.
+    pushed: bool,
+    /// It was asked for with `--again`.
+    again: bool,
 }
 
 /// The lines of the run that `end` ends, which counts in `line`, the branch
@@ -218,6 +225,8 @@ pub fn of_run(line: &Line, end: &v8::RunFinished, files: &dyn Files) -> Option<O
         ),
         unmeasured: Unmeasured::of(&end.run_id, files),
         own: false,
+        pushed: end.files_pushed == Some(true),
+        again: owner.again,
     };
     let results = all_of(line, end);
     Some(OfRun {
@@ -245,6 +254,8 @@ pub fn of_agent(end: &v8::AgentRunFinished, files: &dyn Files) -> OfRun {
         ),
         unmeasured: Unmeasured::of(&end.run_id, files),
         own: true,
+        pushed: false,
+        again: false,
     };
     let results = end.check_results.iter().filter_map(form::<Item>);
     let lines = results.filter_map(|c| run.line(&c, files)).collect();
@@ -290,8 +301,31 @@ impl Run<'_> {
             attempts: c.attempt_count.and_then(|n| n.try_into().ok()),
             tests: tests_of(c, files).filter(|_| ran),
             figures: self.unmeasured.figures(c, self.host),
+            // Which files, the signed result alone says.
+            made: self.pushed.then(|| Made {
+                pushed: true,
+                ..Made::default()
+            }),
+            again: self.again,
         })
     }
+}
+
+/// `lines`, which one signed result of a run bears out, with what the events
+/// alone say of that run: whether it pushed its files, and whether it was
+/// asked for with `--again`. `ended` are its results as its end records them;
+/// a run with no end pushed nothing.
+pub fn of_signed(mut lines: Vec<ResultLine>, ended: &[ResultLine]) -> Vec<ResultLine> {
+    let pushed = |l: &ResultLine| l.made.as_ref().is_some_and(|made| made.pushed);
+    let pushed = ended.iter().any(pushed);
+    let again = ended.iter().any(|l| l.again);
+    for line in &mut lines {
+        line.again = again;
+        if let Some(made) = &mut line.made {
+            made.pushed = pushed;
+        }
+    }
+    lines
 }
 
 /// What the test report of `c` said: the one that is kept, where this
@@ -317,6 +351,24 @@ pub(super) fn tests_of(c: &Item, files: &dyn Files) -> Option<RecordedTests> {
     }))
 }
 
+/// The version of Sigstore's bundle in whose terms an event holds the
+/// material of a signature.
+const BUNDLE: &str = "application/vnd.dev.sigstore.bundle.v0.3+json";
+
+/// `material` as the field `sigstore_bundle` of an event holds it: base64 of
+/// a bundle without its envelope, whose parts are the event's other fields.
+pub fn proof_of(material: &Value) -> String {
+    let bundle = json!({ "mediaType": BUNDLE, "verificationMaterial": material });
+    STANDARD.encode(bundle.to_string())
+}
+
+/// The material that [`proof_of`] wrote; `None` where there is none to read,
+/// so the signature has nothing that bears it out.
+fn material_in(proof: &str) -> Option<Value> {
+    let bundle: Value = serde_json::from_slice(&STANDARD.decode(proof).ok()?).ok()?;
+    bundle.get("verificationMaterial").cloned()
+}
+
 /// The signed results that `e` holds, with its one signature.
 pub fn signed_of(e: &v8::RunResultSigned) -> SignedRun {
     SignedRun {
@@ -324,7 +376,7 @@ pub fn signed_of(e: &v8::RunResultSigned) -> SignedRun {
         payload_type: e.payload_type.clone(),
         payload: e.payload.clone(),
         signatures: vec![(e.key_id.clone(), e.signature.clone())],
-        bundle: e.sigstore_bundle.clone(),
+        material: e.sigstore_bundle.as_deref().and_then(material_in),
     }
 }
 
@@ -397,7 +449,7 @@ pub fn agent_run(
                 payload: run.payload.clone(),
                 key_id: key_id.clone(),
                 signature: signature.clone(),
-                sigstore_bundle: run.bundle.clone(),
+                sigstore_bundle: run.material.as_ref().map(proof_of),
                 claim_event_id: None,
             }));
         }
@@ -520,7 +572,23 @@ mod tests {
                 peak_memory: Some(2048),
                 ..CheckFigures::default()
             },
+            made: None,
+            again: false,
         }
+    }
+
+    /// The material of a workflow's signature reads back from what an event
+    /// holds of it, and a proof with one character changed is another, or none.
+    #[test]
+    fn a_signatures_material_reads_back_from_its_event() {
+        let material = json!({ "certificate": { "rawBytes": "AA==" } });
+        let proof = proof_of(&material);
+        assert_eq!(material_in(&proof), Some(material.clone()));
+        let held: Value = serde_json::from_slice(&STANDARD.decode(&proof).unwrap()).unwrap();
+        assert_eq!(held["mediaType"], BUNDLE);
+        assert_eq!(held.as_object().unwrap().len(), 2);
+        assert_eq!(material_in("no base64"), None);
+        assert_eq!(material_in(&STANDARD.encode("{}")), None);
     }
 
     /// An agent's own run is read back as the results that it found, each
@@ -534,7 +602,7 @@ mod tests {
             payload: "e30=".into(),
             signatures: vec![(Some("studio".into()), "c2ln".into())],
 
-            bundle: None,
+            material: None,
         };
         let of = AgentRun {
             repository: "o/r",
@@ -574,6 +642,54 @@ mod tests {
             read.extend(of_agent(end, &files).lines);
         }
         assert_eq!(read, found);
+    }
+
+    /// `a-run-ends-with-the-push-of-its-cache-entries@f90f88c1f612`: a line
+    /// names its files by its signed result, and says whether they were pushed
+    /// and whether `--again` asked for them by the events alone, whatever the
+    /// signed result says of it. A run with no end pushed nothing.
+    #[test]
+    fn a_result_line_says_what_its_run_pushed() {
+        let run = |pushed, again| Run {
+            at: "2026-12-25T12:00:00Z",
+            branch: "main",
+            host: "studio",
+            revision: Rev::new("b".repeat(40)),
+            system: Some("linux-x64"),
+            executor: enforced(),
+            unmeasured: Unmeasured::default(),
+            own: false,
+            pushed,
+            again,
+        };
+        let none = Brought::default();
+        let made = |pushed| Made {
+            files: BTreeMap::from([("k1.tar.gz".into(), "d".repeat(64))]),
+            pushed,
+            signed: "e".repeat(64),
+        };
+        // What the signed result says of the push is what its reader made up.
+        let signed = [
+            ResultLine {
+                made: Some(made(true)),
+                ..line()
+            },
+            ResultLine {
+                task: "a:lint".into(),
+                ..line()
+            },
+        ];
+        for (pushed, again) in [(true, false), (false, false), (true, true), (false, true)] {
+            let ended = run(pushed, again).line(&item(&line()), &none).unwrap();
+            assert_eq!(ended.again, again);
+            let read = of_signed(signed.to_vec(), std::slice::from_ref(&ended));
+            assert_eq!(read[0].made, Some(made(pushed)));
+            assert_eq!(read[1].made, None, "it made no file");
+            assert!(read.iter().all(|l| l.again == again));
+        }
+        let read = of_signed(signed.to_vec(), &[]);
+        assert_eq!(read[0].made, Some(made(false)));
+        assert!(!read[0].again);
     }
 
     /// What is not known is said as that: no count of failed tests with no

@@ -172,6 +172,9 @@ every repository on the host and never pushed:
                        starts: each repository's git directory, listed by the
                        first command of sluice's that found it has sluice,
                        and never because a drive registers it
+  host/served          what each repository's folder is that the host process
+                       has served, so that one which a run renamed is known
+                       to the next host process
   host/stores/sluice_<drive>/
                        each drive's store: the queue of each branch of the
                        drive's repositories, and each outcome owed, kept by
@@ -203,9 +206,21 @@ sluice's host process answers commands on a socket in the user's own
 short directory beside the checkouts' scratch, `/tmp/sluice-<uid>/` as
 macOS resolves it, named `host-` and ten hex digits of the SHA-1 of the
 state folder's resolved path, so each state folder has its own process
-and the socket's path stays within the 104 bytes macOS allows. The
-process removes a socket a process before it left, and its own as it
-ends. One process runs for each user: a second one started while the
+and the socket's path stays within the 104 bytes macOS allows. A second
+socket, `git/<the same digits>.sock` in that directory, is the branch
+protection hook's: it takes a git transaction and refuses anything else.
+Beside it is a socket for each sandboxed run, `git/<the same
+digits>-<ten digits of the run's folder>.sock`, there while the run or its
+release command runs, which judges writes of the run's own repository and
+of each that `host/repositories` lists or a drive registers, and lets those
+of any other pass, unrecorded. Each of those takes sixteen connections at
+once, and the next waits. A write there that the process can't judge, since
+the policy, the computer's settings or `host/repositories` doesn't read, is
+refused, saying why. On the second socket such a write passes with one
+warning, but where the process may open no more files it refuses that too.
+No run reaches [the first](/reference/configuration/#a-servers-socket); an
+open run reaches the second, and a sandboxed one its own. The process
+removes a socket a process before it left, and its own as it ends. One process runs for each user: a second one started while the
 first holds `host/lock` ends at once. Removing `host/`, or the whole
 state folder, ends the process at its next look.
 
@@ -538,13 +553,37 @@ to a branch, so a pass a removed branch recorded still counts for any
 branch whose tree gives that check the same key.
 
 A signed result is an [in-toto](https://in-toto.io) statement in a
-[DSSE](https://github.com/secure-systems-lab/dsse) envelope. Each test
-and system is one subject, named `<test>@<system>`, its digest the
-test's key. The predicate holds each outcome, the branch, the
-combination, and what the signer claims of the run: its executor,
-whether it was confined, and its system. It also holds what the
-executor held the run to, its memory, network and container engine,
-and its grant, each left out where it held none.
+[DSSE](https://github.com/secure-systems-lab/dsse) envelope, of in-toto's
+own kind for a run of tests, a
+[Test Result](https://github.com/in-toto/attestation/blob/main/spec/predicates/test-result.md).
+Any tool that knows in-toto reads from it which tests passed and failed:
+
+| Part | What it holds |
+|---|---|
+| `subject` | each test on its system, named `<test>@<system>`, its digest the test's key |
+| `result` | `PASSED` where a test is named and none failed, else `FAILED` |
+| `passedTests`, `failedTests` | the tests that ran, by their subjects' names |
+| `configuration`, the entry `combination` | the commit under test as `gitCommit`, with its `branch` |
+| `configuration`, the entry `executor` | the executor's kind in base64, and in its annotations what the signer claims of the run |
+
+A test answered from the cache is in neither list: its subject has the
+annotation `replayed`. A subject's annotations also hold how long the test
+took, how often it was tried, and which of its own tests failed.
+
+The executor's annotations name the `platform` by Nix's name, such as
+`aarch64-darwin`, and the `system` by the policy's. They say whether the run
+was `confined`, when it ended (`at`), and what the executor held it to:
+`memory_bytes`, `network`, `docker` and `grant`, each left out where it held
+none.
+
+The envelope has one form, whether an SSH key signed it or a workflow on
+GitHub did. Each signature names its `signer`. A workflow's has its
+`material` beside it: the certificate, and the log entry or timestamp, that
+prove it.
+
+sluice reads this form alone. A signed result in another form counts for
+nothing: `sluice run` warns of it, and a pass that only such a result stands
+for runs again.
 
 A host's statement holds at most 400,000 bytes. sluice signs a run whose
 results need more in several statements, and counts them as one run. Where
@@ -554,15 +593,12 @@ no result, and names the test and the size. Of a result's flaky tests the
 statement names the first 50, with `flaky_test_count` where there are
 more. It names every failed one.
 
-A test's result may also name the files the test made, in `files`: each
-file's name, which starts with the test's key, and the SHA-256 of its
-bytes. Each file is one more subject, right after its test's, with that
-SHA-256 as its digest. `pushed` then says whether the run pushed those
-files to the cache. sluice counts the result the same with files or
-without, pushed or not. A pool on GitHub signs both, where the policy's
-`[cache]` names a push. A host signs neither.
-Where a file, its subject or `pushed` disagrees with the rest of the
-statement, sluice counts none of the run's results.
+A signed result may also name the files a test made. Each file is one more
+subject, right after its test's: its name starts with the test's key, and its
+digest is the SHA-256 of its bytes. A result names its files whether or not
+the policy's `[cache]` names a push. The statement says nothing of the push,
+which comes after the signature. Where a subject or a list disagrees with the
+rest of the statement, sluice counts none of the run's results.
 
 A host names its system the same way on each result it signs,
 whether `sluice exec` ran it or a combination's run did. That system is
@@ -621,15 +657,21 @@ changed the gate. The branch then lands nothing beside the queue until its
 next landing through the queue names a result.
 
 `refused_writes` holds the writes sluice's protection refused on the
-branch on this host, one for each ref and command, from the
+branch on this host, one for each ref and `command`, from the
 `RefWriteRefused` events of its `sluice_host`:
-`[{"host": "build-1", "ref": "refs/heads/main", "command": "git -C
-/home/me/app update-ref refs/heads/main <revision> <revision>",
-"times": 2024, "first": "2026-10-30T05:50:23Z", "last":
+`[{"host": "build-1", "ref": "refs/heads/main", "command": "git, under
+a [branches] table that names the branch", "times": 2024, "first": "2026-10-30T05:50:23Z", "last":
 "2026-11-02T16:01:20Z", "from": "10e4791a2b", "to": "8079db3c55"}]`.
-`command` is the command as git ran it, each full revision in it
-written as `<revision>`. `from` and `to` are the last refused write's,
-`to` `null` for a deletion. A command leaves the list a day after its
+`command` is what wrote and the kind of the policy's rule that refused it, in
+the host process's words: `git`, `a program that is not git`, or `a program
+that had ended`, with `in a sandboxed run` after it where it was one; then
+`under a [branches] table that names the branch`, or `under a [branches]
+pattern`. It holds no word of the command, which only the one that ran it is
+told, and none of the policy, which is the branch's own. A refused write to a
+branch whose name is longer than 255 bytes is on the host's log alone. One
+that an older sluice wrote is the command. `from` and `to` are the last
+refused write's, `to` `null` for a deletion, and zeros where the write
+named no commit that this host holds. Each leaves the list a day after its
 last refused write. `sluice status <branch>` and `sluice overview`
 show those refused in the last day; read them there, since this form
 is sluice's own. The field is left out when it is empty.
@@ -1295,20 +1337,19 @@ runs could not start:
 {"schema":"sluice/log@1","event":"start-failed","host":"pool/forge","system":"linux-x64","step":"equip","words":"proto install: could not be run: No such file or directory"}
 ```
 
-`protected` is logged once for each command a host's protection
-refused, with the `host`, the `ref`, its `from` and `to`, and `by`, the
-command with each full revision in it as `<revision>`. `to` is `null` for
-a deletion. Each later write of that command refused on that host is
-counted in the record's `refused_writes`, from the one `RefWriteRefused`
+`protected` is logged once for each `command` of `refused_writes` that a
+host's protection refused, with the `host`, the `ref`, its `from` and
+`to`, and `by`, which is that `command`. `to` is `null` for a deletion.
+Each later write of it refused on that host is counted in the record's `refused_writes`, from the one `RefWriteRefused`
 that each write is in that host's `sluice_host`. A day after the last of
-them the command is shown no more. No event says that a day is over, so
+them it is shown no more. No event says that a day is over, so
 the next refused write on the branch there logs `protected-ended`, at the
 time the day ended, with `times`, the `first` and the `last`. When one
-host has more than twenty commands counted on the branch, the one refused
+host has more than twenty counted on the branch, the one refused
 longest ago ends at once:
 
 ```json
-{"schema":"sluice/log@1","event":"protected","ref":"refs/heads/main","from":"10e4791a2b","to":"8079db3c55","by":"git -C /home/me/app update-ref refs/heads/main <revision> <revision>","host":"build-1"}
+{"schema":"sluice/log@1","event":"protected","ref":"refs/heads/main","from":"10e4791a2b","to":"8079db3c55","by":"git, under a [branches] table that names the branch","host":"build-1"}
 ```
 
 A round that can't read the branch forms, starts and lands nothing, and
@@ -1366,6 +1407,7 @@ Author: sluice <sluice@localhost>
     Sluice-Tested: 9ab3d07c11
     Sluice-Result: passed (2 run, 31 replayed)
     Sluice-Judged-At: c41e8f2d907a3b5e1c6f84d2a0b9e7c3f5182d6a
+    Sluice-Signed-Result: cli:build@linux-x64 sha256:9f2b6c41d7e80a35c1f4e96b2d70a8835e1c94f6b07d2a3e8c5f1b6490d7e2a4
 ```
 
 `Sluice-Judged-At` names, in full, the revision of the branch whose
@@ -1391,6 +1433,7 @@ Sluice-Submission: 15
 Sluice-From: agent-4 (guide)
 Sluice-Result: passed (0 run, 0 replayed) beside the queue: no required check reads its changes; covered by the result at b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47, passed (2 run, 31 replayed)
 Sluice-Judged-At: b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47
+Sluice-Signed-Result: cli:build@linux-x64 sha256:9f2b6c41d7e80a35c1f4e96b2d70a8835e1c94f6b07d2a3e8c5f1b6490d7e2a4
 ```
 
 The first word of `Sluice-Result` is the landing's own result. It is
@@ -1401,6 +1444,45 @@ changes. The rest of the trailer names the result that covers the
 revision it landed on: the revision of the branch that result landed
 as, in full, and that landing's own words. A tool that reads a
 branch's head as passed reads the first word.
+
+### The signed results a landing names
+
+`Sluice-Signed-Result` says which signed results a landing rests on, so
+that a tool finds what a test built from the commit alone. It takes three
+forms:
+
+| Value | What it means |
+|---|---|
+| `<check>@<system> sha256:<hash>` | The signed result of one required test that makes files, on one system. A commit has one such trailer for each test and system, sorted by test and then system. The system is `any` where the policy names none for the test. |
+| `none` | The landing has nothing to name: the gate requires no test that makes files, or the branch [pushes no files](/reference/configuration/#cache-the-push-of-a-runs-files). |
+| `later-entry` | The submission landed on the result of a later one in the same push. That later landing's commit names the results. |
+
+A test makes files where its task declares outputs. Where a
+tag requires it, the trailer has the test's own name. The hash is the SHA-256 of
+`signed-result.json` as the run pushed it: the whole envelope, signature
+included, as JSON with sorted keys and no spaces.
+
+A trailer names only a pass whose run pushed its files. Where the task
+runner replays an earlier pass, it names the run that made the files, even
+one of another branch. Where two results count, it names the one signed
+last.
+
+Work that can't change such a test copies its trailer from the branch's
+revision before the push, however old the result is. The host that lands the
+work first reads the change from that revision to the tested combination, and
+copies only where the change doesn't reach the test. If the host can't read
+it, or if an earlier commit of the same push names another result, the test
+runs before the work lands. Every landing beside the queue copies its trailers.
+If a run by [`sluice check --again`](/reference/commands/#run-a-check-again)
+passed that test in the 7 days before the landing, the commit names that
+run instead. If the commit has no trailer to copy, the next work takes the
+queue and runs that test, whatever it changes.
+
+Git reads the trailers back:
+
+```sh
+git log -1 --format='%(trailers:key=Sluice-Signed-Result,valueonly)'
+```
 
 The landing commit carries exactly the tree that was tested, so when the submissions ahead of a
 combination land as they were tested, the combination is the same one on

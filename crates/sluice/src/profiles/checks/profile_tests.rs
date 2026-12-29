@@ -77,6 +77,7 @@ fn caching_at(
             managed: false,
             clones: Default::default(),
             early_check: None,
+            credentials: Default::default(),
             machine: crate::instance::Machine::Shared,
         },
         programs.clone(),
@@ -106,6 +107,7 @@ fn placed(dir: &Path, revision: &str, name: &str, tests: Settings) -> RunRequest
         revision: sluice_seams::Rev::new(revision),
         required: vec![],
         since: None,
+        always: Vec::new(),
         beyond: Vec::new(),
         limit: Some(Duration::from_secs(60)),
         limits: Limits::default(),
@@ -114,6 +116,7 @@ fn placed(dir: &Path, revision: &str, name: &str, tests: Settings) -> RunRequest
         replay: true,
         listing: None,
         system: None,
+        pushes: false,
     }
 }
 
@@ -287,6 +290,7 @@ fn the_check_seam_counts_the_hosts_running_checks() {
                 managed: false,
                 clones: Default::default(),
                 early_check: None,
+                credentials: Default::default(),
                 machine: crate::instance::Machine::Shared,
             },
             programs.clone(),

@@ -55,6 +55,7 @@ pub fn host_env(kit: &Kit) -> Vec<(OsString, OsString)> {
                 .iter()
                 .any(|v| k == v)
                 && k != sluice::profiles::places::USER_SCRATCH_VAR
+                && k != sluice::credentials::TESTS_HOLD_NONE_VAR
                 && !fenced.iter().any(|(v, _)| k == v)
         })
         .collect();
@@ -68,6 +69,7 @@ pub fn host_env(kit: &Kit) -> Vec<(OsString, OsString)> {
             sluice::profiles::places::USER_SCRATCH_VAR.into(),
             user_scratch(kit).into_os_string(),
         ),
+        (sluice::credentials::TESTS_HOLD_NONE_VAR.into(), "1".into()),
     ]);
     env
 }
@@ -1321,6 +1323,7 @@ pub fn moon_checks(kit: &Kit, common: &Path) -> sluice::profiles::checks::Checks
             managed: false,
             clones: Default::default(),
             early_check: None,
+            credentials: Default::default(),
             machine: sluice::instance::Machine::Shared,
         },
         programs(kit),
@@ -1349,6 +1352,7 @@ pub fn moon_request(
         revision: sluice_seams::Rev::new(repo.rev("HEAD")),
         required: required.iter().map(|s| s.to_string()).collect(),
         since: since.map(sluice_seams::Rev::new),
+        always: Vec::new(),
         beyond: Vec::new(),
         limit: Some(std::time::Duration::from_secs(120)),
         limits: sluice_seams::Limits::default(),
@@ -1360,6 +1364,7 @@ pub fn moon_request(
         replay: true,
         listing: None,
         system: None,
+        pushes: false,
     }
 }
 

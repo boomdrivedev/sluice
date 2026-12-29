@@ -27,9 +27,16 @@
 //!                  sluice's store of the host, which holds each worktree's
 //!                  claim, belongs to no drive and never syncs
 //! <the user's directory>/host-<digest>.sock
+//!                  the socket that takes every request
+//! <the user's directory>/git/<digest>.sock
+//!                  the git hook's own, which takes its transaction alone
 //! ```
 //!
-//! The socket is in the user's own short directory, named by a digest of
+//! No run of sluice's reaches the first socket, since who asks there acts as
+//! the person; the hook asks at the second, from inside a run and from
+//! outside (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+//!
+//! Each socket is in the user's own short directory, named by a digest of
 //! the state folder's real path, so each state folder has its own process
 //! and a socket's path stays within the 104 bytes macOS binds, however deep
 //! the state folder.
@@ -67,6 +74,7 @@ pub mod clock;
 pub mod clones;
 pub mod commands;
 pub mod conflicts;
+pub mod doors;
 pub mod drain;
 pub mod environment;
 pub mod folder;
@@ -132,6 +140,9 @@ pub const START_LOCK_FD_VAR: &str = "SLUICE_START_LOCK_FD";
 /// and a command that connects meanwhile waits in its queue.
 pub const SOCKET_FD_VAR: &str = "SLUICE_SOCKET_FD";
 
+/// As [`SOCKET_FD_VAR`], for the git hook's own socket.
+pub const HOOK_SOCKET_FD_VAR: &str = "SLUICE_HOOK_SOCKET_FD";
+
 /// The variable a host process starting afresh in place names the host's
 /// lock's descriptor in, so the image started afresh holds the lock its
 /// last image held, with no moment between the two in which another
@@ -192,14 +203,29 @@ const NEWEST: &str = "newest";
 const LOG: &str = "log";
 const PREVIOUS_LOG: &str = "log.1";
 
-/// Where one state folder's host process keeps its files and its socket.
+/// Where one state folder's host process keeps its files and its sockets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
     /// sluice's state folder, `$XDG_STATE_HOME/sluice`.
     pub state: PathBuf,
     /// Its `host/`.
     pub dir: PathBuf,
+    /// The socket that takes every request, which no run reaches.
     pub socket: PathBuf,
+    /// The git hook's own socket, in a folder apart, which takes its
+    /// transaction and nothing else.
+    pub hook: PathBuf,
+}
+
+/// The two sockets of the host process whose state folder resolves to
+/// `state`, in the user's directory `user`: the one that takes every
+/// request, and the git hook's.
+fn sockets(state: &Path, user: &Path) -> (PathBuf, PathBuf) {
+    let key = repository_key(state);
+    (
+        user.join(format!("host-{key}.sock")),
+        user.join("git").join(format!("{key}.sock")),
+    )
 }
 
 impl Paths {
@@ -211,11 +237,35 @@ impl Paths {
         let real = std::fs::canonicalize(state)
             .with_context(|| format!("resolving {}", state.display()))?;
         crate::profiles::places::make_own(user)?;
+        let (socket, hook) = sockets(&real, user);
         Ok(Paths {
             state: state.to_path_buf(),
             dir,
-            socket: user.join(format!("host-{}.sock", repository_key(&real))),
+            socket,
+            hook,
         })
+    }
+
+    /// The user's own short directory, or the one the tests name in its
+    /// stead, of a process whose environment `var` reads, making nothing.
+    fn user_from_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<PathBuf> {
+        match var(USER_SCRATCH_VAR).filter(|d| !d.is_empty()) {
+            Some(d) => Ok(PathBuf::from(d)),
+            None => user_scratch(),
+        }
+    }
+
+    /// The host process's two sockets, `socket` and `hook`, as a process
+    /// whose environment `var` reads finds them, making nothing, whether or
+    /// not a host process has run.
+    pub fn sockets_from_env(
+        var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<(PathBuf, PathBuf)> {
+        let state = Paths::state_from_env(&var)?;
+        Ok(sockets(
+            &crate::profiles::checks::resolved(&state),
+            &Paths::user_from_env(&var)?,
+        ))
     }
 
     /// As [`Paths::from_env`] finds them, where a host process has had
@@ -225,20 +275,19 @@ impl Paths {
         var: impl Fn(&str) -> Option<std::ffi::OsString>,
     ) -> Result<Option<Paths>> {
         let state = Paths::state_from_env(&var)?;
-        let user = match var(USER_SCRATCH_VAR).filter(|d| !d.is_empty()) {
-            Some(d) => PathBuf::from(d),
-            None => user_scratch()?,
-        };
+        let user = Paths::user_from_env(&var)?;
         let dir = state.join("host");
         if !dir.is_dir() || !user.is_dir() {
             return Ok(None);
         }
         let real = std::fs::canonicalize(&state)
             .with_context(|| format!("resolving {}", state.display()))?;
+        let (socket, hook) = sockets(&real, &user);
         Ok(Some(Paths {
             state,
             dir,
-            socket: user.join(format!("host-{}.sock", repository_key(&real))),
+            socket,
+            hook,
         }))
     }
 
@@ -259,11 +308,7 @@ impl Paths {
     /// or the one the tests name in its stead.
     pub fn from_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Paths> {
         let state = Paths::state_from_env(&var)?;
-        let user = match var(USER_SCRATCH_VAR).filter(|d| !d.is_empty()) {
-            Some(d) => PathBuf::from(d),
-            None => user_scratch()?,
-        };
-        Paths::of(&state, &user)
+        Paths::of(&state, &Paths::user_from_env(&var)?)
     }
 
     /// This process's.
@@ -482,6 +527,13 @@ pub(crate) struct Hosting {
     /// What starts each run's supervisor, which a start afresh waits for
     /// until none is still starting.
     pub supervisors: Arc<crate::runs::EdgeSupervisors>,
+    /// The door of each sandboxed run.
+    pub doors: Arc<doors::Doors>,
+    /// What each repository it serves is, whatever path it is asked about by.
+    pub seen: index::Seen,
+    /// What pushes the files of runs that ended, which a start afresh stops:
+    /// the next image does each end again that this one did not finish.
+    pub pushes: Arc<crate::run_push::EdgeWorkers>,
     /// Its children: each worker it starts, a run's supervisor and each
     /// core call's child, and the count of those that run, which its idle
     /// check reads and its loop wakes on.
@@ -640,6 +692,16 @@ impl Hosting {
     fn index(&self) -> index::Index {
         index::Index::held(self.folder.clone(), self.registered.clone())
     }
+
+    /// Take in what each repository of its index is: whether each is known. An
+    /// index that does not read is said on the log.
+    fn look(&self) -> bool {
+        let looked = self.seen.look(&self.index());
+        if let Err(e) = &looked {
+            log(&format!("sluice host: reading the index: {e:#}"));
+        }
+        looked.is_ok()
+    }
 }
 
 /// Whether the folder at `dir` is gone, or is another made again at that
@@ -696,6 +758,9 @@ pub struct Carried {
     /// The socket a daemon started afresh in place was handed, which it
     /// answers on as it is.
     pub socket: Option<std::os::unix::net::UnixListener>,
+    /// The git hook's own socket, handed as `socket` is; `None` from a
+    /// sluice that had none.
+    pub hook: Option<std::os::unix::net::UnixListener>,
     /// Where a successor says that its socket answers.
     pub ready: Option<File>,
     /// The host's lock a host process started afresh in place was handed,
@@ -739,6 +804,7 @@ pub fn take_carried() -> Carried {
     Carried {
         start: take_fd(START_LOCK_FD_VAR).map(File::from),
         socket: take_fd(SOCKET_FD_VAR).map(std::os::unix::net::UnixListener::from),
+        hook: take_fd(HOOK_SOCKET_FD_VAR).map(std::os::unix::net::UnixListener::from),
         ready: take_fd(READY_FD_VAR).map(File::from),
         lock: take_fd(LOCK_FD_VAR).map(File::from),
         execs: take_fd(EXECS_FD_VAR)
@@ -932,10 +998,11 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
         Some(lock) => (lock, start),
         None => {
             // A start lock it was handed is let go before it waits, so the
-            // host process that holds the host can start afresh itself; a
-            // socket it was handed is no longer the host's.
+            // host process that holds the host can start afresh itself; the
+            // sockets it was handed are no longer the host's.
             drop(start);
             drop(carried.socket.take());
+            drop(carried.hook.take());
             // The wait is a core call of the wait's own tasks, whose stop
             // the first of `SIGTERM` and `SIGINT` is.
             let placed = runtime.block_on(async {
@@ -974,6 +1041,11 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
             carried,
         },
     )
+}
+
+/// The folders of the runs that go on on this computer.
+fn live_runs() -> Result<std::collections::BTreeSet<PathBuf>> {
+    crate::host_count::HostCount::host()?.run_dirs()
 }
 
 /// The repository whose run's folder is `dir`, `<common>/sluice/.runs/...`:
@@ -1293,6 +1365,18 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     let drained = drain::start(&folder, boot.as_deref())?;
     // A daemon started afresh in place answers on the socket it was handed,
     // so a command that connected meanwhile is answered.
+    // The hook's socket is there before the other answers, so a hook that
+    // finds this process answering finds its own socket too.
+    let hook = match carried.hook {
+        Some(hook) => hook,
+        None => {
+            if let Some(folder) = paths.hook.parent() {
+                crate::profiles::places::make_own(folder)?;
+            }
+            bind(&paths.hook)?
+        }
+    };
+    hook.set_nonblocking(true)?;
     let listener = match carried.socket {
         Some(socket) => socket,
         None => bind(&paths.socket)?,
@@ -1423,13 +1507,26 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         // runs' scope, and the run's scheduler is told how its start went.
         let told_to: Arc<std::sync::OnceLock<tasks::Tasks>> = Arc::default();
         let telling = told_to.clone();
-        let supervisors = Arc::new(crate::runs::EdgeSupervisors::new(
+        let doors = Arc::new(doors::Doors::new(&paths.hook, resident.scope()));
+        let supervisors = crate::runs::EdgeSupervisors::new(
             crate::runs::HostChildren::new(children.clone(), owning.token().clone()),
             resident.scope(),
             Arc::new(move |dir: &Path, outcome: Result<(), String>| {
                 if let Err(words) = &outcome {
                     log(&format!("sluice host: {}: {words}", dir.display()));
                 }
+                if let (Some(tasks), Some(repository)) = (telling.get(), repository_of_run(dir)) {
+                    tasks.event(&repository);
+                }
+            }),
+        );
+        let supervisors = Arc::new(supervisors.with_doors(doors.clone()));
+        // The push of a run's files is a task of the resident's too, and the
+        // repository's scheduler reads how it ended.
+        let telling = told_to.clone();
+        let pushes = Arc::new(crate::run_push::EdgeWorkers::new(
+            &resident,
+            Arc::new(move |dir: &Path| {
                 if let (Some(tasks), Some(repository)) = (telling.get(), repository_of_run(dir)) {
                     tasks.event(&repository);
                 }
@@ -1443,7 +1540,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             Arc::new(children.clone()),
             Some(crate::protect::host_name(owner.pid, owner.start)),
             supervisors.clone(),
-        );
+        )
+        .with_workers(pushes.clone());
         let looked_with = settings.clone();
         let looked_holding = tokens.clone();
         let looked_storing = stores.clone();
@@ -1540,8 +1638,37 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             accounts,
             programs: programs.clone(),
             supervisors,
+            doors,
+            seen: index::Seen::default(),
+            pushes,
             children,
         });
+        // Each sandboxed run's door asks this host process, which judges the
+        // run's own repository and each that the host has a queue for; the
+        // door of each run that went on past the last image is opened again.
+        let answering = Arc::downgrade(&hosting);
+        hosting.doors.served_by(move |stream, own, turn| {
+            if let Some(hosting) = answering.upgrade() {
+                connect(&hosting, stream, By::Door(own), Some(turn));
+            }
+        });
+        // A run may rename a repository that it can write, so what each is
+        // was read before the run began.
+        let looking = Arc::downgrade(&hosting);
+        hosting
+            .doors
+            .after(move || looking.upgrade().is_some_and(|hosting| hosting.look()));
+        match live_runs() {
+            Ok(live) => {
+                // No run is left that began before this image, so none that
+                // could have renamed what an earlier one served.
+                if live.is_empty() {
+                    hosting.seen.begins();
+                }
+                hosting.doors.again(live);
+            }
+            Err(e) => log(&format!("sluice host: reading the runs that go on: {e:#}")),
+        }
         // An ask is taken on a call of its own, as `sluice host` runs a
         // change, and its repository's reading is due once the call answers.
         let taking = Arc::downgrade(&hosting);
@@ -1614,11 +1741,15 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         for (connection, doc) in passed {
             commands::take_up(&hosting, connection, doc);
         }
-        let listener = UnixListener::from_std(listener)
-            .with_context(|| format!("serving {}", hosting.paths.socket.display()))?;
+        let listeners = Listeners {
+            all: UnixListener::from_std(listener)
+                .with_context(|| format!("serving {}", hosting.paths.socket.display()))?,
+            hook: UnixListener::from_std(hook)
+                .with_context(|| format!("serving {}", hosting.paths.hook.display()))?,
+        };
         let ending = serve(
             &hosting,
-            listener,
+            listeners,
             TakeUp::new(host_settings),
             &mut lock,
             &successor,
@@ -1626,7 +1757,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             controls,
         )
         .await;
-        let _ = std::fs::remove_file(&hosting.paths.socket);
+        unbind(&hosting.paths);
+        hosting.doors.close();
         // A stop ends its children, each with its grace: a run that ended
         // so has no outcome (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
         let _ = owning.stop(tasks::FINISH_FOR).await;
@@ -1656,7 +1788,50 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     ending.map(|_| 0)
 }
 
-/// The host process's socket at `path`, bound afresh: a socket a dead
+/// The host process's two sockets, as it serves them.
+struct Listeners {
+    /// The one that takes every request.
+    all: UnixListener,
+    /// The git hook's own.
+    hook: UnixListener,
+}
+
+/// Which socket a connection came by, and so what it may ask.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum By {
+    /// The one that takes every request.
+    All,
+    /// The git hook's own, which takes its transaction and nothing else.
+    Hook,
+    /// A sandboxed run's door, which takes what the hook's does and is bound
+    /// to the repository of the run's checkout, which it judges beside those
+    /// that the host has a queue for.
+    Door(Arc<doors::Own>),
+}
+
+impl By {
+    /// Why a connection by this socket may not ask `request`; `None` where
+    /// it may.
+    fn refuses(&self, request: &Request) -> Option<&'static str> {
+        (*self != By::All && !matches!(request, Request::ReferenceTransaction { .. })).then_some(
+            "this socket takes the transaction of sluice's git hook and nothing else; \
+             run a sluice command outside a run",
+        )
+    }
+}
+
+/// How long the host process waits, where a socket gave it no connection,
+/// before it asks that socket again.
+const ACCEPTS_AGAIN: Duration = Duration::from_millis(100);
+
+/// Removes the host process's two sockets as it ends.
+fn unbind(paths: &Paths) {
+    for socket in [&paths.socket, &paths.hook] {
+        let _ = std::fs::remove_file(socket);
+    }
+}
+
+/// A socket of the host process at `path`, bound afresh: a socket a dead
 /// process left is removed first, as nothing answers on it while this
 /// process holds the lock.
 fn bind(path: &Path) -> Result<std::os::unix::net::UnixListener> {
@@ -1903,16 +2078,16 @@ fn flush(telemetry: Option<&crate::telemetry::Telemetry>) {
 /// [`tasks::FINISH_FOR`] in all; one that is still starting then is ended,
 /// and its run starts again under the image started afresh. Its telemetry
 /// sends what it holds. Then, under the start lock, it replaces its image,
-/// the start lock, its socket and the host's lock each handed to the image
+/// the start lock, its sockets and the host's lock each handed to the image
 /// started afresh by its descriptor, so no other process takes the host's
 /// lock between the two images. Each exec's client's connection is handed
 /// so too, named in a document of where each had got, which the image
 /// started afresh follows each on from. A command that connects meanwhile
-/// waits in the socket's queue for the new image. It returns only where the
+/// waits in its socket's queue for the new image. It returns only where the
 /// start failed: its schedulers and its execs going on, and why.
 async fn start_afresh(
     hosting: &Arc<Hosting>,
-    listener: &UnixListener,
+    listeners: &Listeners,
     lock: &mut Option<File>,
     successor: &Successor,
     telemetry: Option<&crate::telemetry::Telemetry>,
@@ -1943,6 +2118,7 @@ async fn start_afresh(
             hosting.unanswered.answered(),
             hosting.execs.settled()
         );
+        hosting.pushes.leave(tasks::FINISH_FOR).await;
     };
     hosting
         .supervisors
@@ -1973,7 +2149,7 @@ async fn start_afresh(
         Some(_) => passed.iter().map(|p| p.connection.as_raw_fd()).collect(),
         None => Vec::new(),
     };
-    let socket = listener.as_raw_fd();
+    let sockets = [listeners.all.as_raw_fd(), listeners.hook.as_raw_fd()];
     let inherit = |fd: RawFd, flag: nix::fcntl::FdFlag| {
         // SAFETY: both descriptors are this process's own, open for its
         // life.
@@ -1984,7 +2160,9 @@ async fn start_afresh(
     let named = execs.as_ref().map(|f| f.as_raw_fd());
     let handed = || -> Result<std::process::Command> {
         inherit(start.as_raw_fd(), nix::fcntl::FdFlag::empty())?;
-        inherit(socket, nix::fcntl::FdFlag::empty())?;
+        for socket in sockets {
+            inherit(socket, nix::fcntl::FdFlag::empty())?;
+        }
         if let Some(fd) = held {
             inherit(fd, nix::fcntl::FdFlag::empty())?;
         }
@@ -1996,7 +2174,7 @@ async fn start_afresh(
             role,
             &successor.env,
             start.as_raw_fd(),
-            socket,
+            sockets,
             held,
             named,
         ))
@@ -2007,7 +2185,7 @@ async fn start_afresh(
         Ok(command) => format!("{:#}", crate::hand_over::replace(&command)),
         Err(e) => format!("{e:#}"),
     };
-    // The start failed: the process as it was, its socket and its lock
+    // The start failed: the process as it was, its sockets and its lock
     // still its own, and a drained host still drained.
     if let Err(e) = hosting.drain.stay() {
         log(&format!(
@@ -2016,7 +2194,9 @@ async fn start_afresh(
         ));
     }
     let _ = inherit(start.as_raw_fd(), nix::fcntl::FdFlag::FD_CLOEXEC);
-    let _ = inherit(socket, nix::fcntl::FdFlag::FD_CLOEXEC);
+    for socket in sockets {
+        let _ = inherit(socket, nix::fcntl::FdFlag::FD_CLOEXEC);
+    }
     if let Some(fd) = held {
         let _ = inherit(fd, nix::fcntl::FdFlag::FD_CLOEXEC);
     }
@@ -2025,6 +2205,7 @@ async fn start_afresh(
     }
     drop(execs);
     hosting.supervisors.stay();
+    hosting.pushes.stay();
     // Each exec it passed on, and each that stops where it had got from
     // here, is followed on in place.
     for p in passed.into_iter().chain(hosting.execs.held()) {
@@ -2046,8 +2227,8 @@ async fn start_afresh(
 
 /// The image a host process starts afresh as, in place: `program`, running
 /// `role`, `daemon` or `host` as it does, with the environment `env` it
-/// started with, the start lock, the socket, the host's lock where it
-/// holds it and the document of the execs it passes on where it passes
+/// started with, the start lock, the `sockets`, the one that takes every
+/// request and then the git hook's, the host's lock where it holds it and the document of the execs it passes on where it passes
 /// any each named by its descriptor in place of any such name `env`
 /// carried.
 fn afresh_command(
@@ -2055,7 +2236,7 @@ fn afresh_command(
     role: &str,
     env: &[(OsString, OsString)],
     start: RawFd,
-    socket: RawFd,
+    [socket, hook]: [RawFd; 2],
     lock: Option<RawFd>,
     execs: Option<RawFd>,
 ) -> std::process::Command {
@@ -2066,14 +2247,21 @@ fn afresh_command(
         .envs(
             env.iter()
                 .filter(|(name, _)| {
-                    ![START_LOCK_FD_VAR, SOCKET_FD_VAR, LOCK_FD_VAR, EXECS_FD_VAR]
-                        .iter()
-                        .any(|var| *name == *var)
+                    ![
+                        START_LOCK_FD_VAR,
+                        SOCKET_FD_VAR,
+                        HOOK_SOCKET_FD_VAR,
+                        LOCK_FD_VAR,
+                        EXECS_FD_VAR,
+                    ]
+                    .iter()
+                    .any(|var| *name == *var)
                 })
                 .cloned(),
         )
         .env(START_LOCK_FD_VAR, start.to_string())
-        .env(SOCKET_FD_VAR, socket.to_string());
+        .env(SOCKET_FD_VAR, socket.to_string())
+        .env(HOOK_SOCKET_FD_VAR, hook.to_string());
     if let Some(fd) = lock {
         command.env(LOCK_FD_VAR, fd.to_string());
     }
@@ -2100,7 +2288,7 @@ pub struct EdgeWakes {
 /// looks again.
 async fn serve(
     hosting: &Arc<Hosting>,
-    mut listener: UnixListener,
+    listeners: Listeners,
     mut take_up: TakeUp,
     lock: &mut Option<File>,
     successor: &Successor,
@@ -2188,8 +2376,8 @@ async fn serve(
             if let Ok(Some(start)) = hosting.folder.try_lock(START_LOCK) {
                 // A drained host stays so for the next host process; where
                 // that cannot be written, this one does not end.
-                if accept_queued(hosting, &listener) == 0 && leaves(hosting, Leaving::Idle) {
-                    let _ = std::fs::remove_file(&hosting.paths.socket);
+                if accept_queued(hosting, &listeners) == 0 && leaves(hosting, Leaving::Idle) {
+                    unbind(&hosting.paths);
                     // The start lock goes with the process.
                     std::mem::forget(start);
                     return Ok(Ending::Ended);
@@ -2204,11 +2392,20 @@ async fn serve(
             () = tokio::time::sleep_until(ending.unwrap_or(far)), if ending.is_some() => {
                 count(&EDGE.timers);
             }
-            accepted = listener.accept() => {
+            (by, accepted) = async {
+                tokio::select! {
+                    accepted = listeners.all.accept() => (By::All, accepted),
+                    accepted = listeners.hook.accept() => (By::Hook, accepted),
+                }
+            } => {
                 count(&EDGE.events);
                 match accepted {
-                    Ok((stream, _)) => connect(hosting, stream),
-                    Err(e) => log(&format!("sluice host: accepting: {e}")),
+                    Ok((stream, _)) => connect(hosting, stream, by, None),
+                    Err(e) => {
+                        log(&format!("sluice host: accepting: {e}"));
+                        // Out of descriptors, say: not asked again at once.
+                        tokio::time::sleep(ACCEPTS_AGAIN).await;
+                    }
                 }
             }
             () = &mut signalled => {
@@ -2259,7 +2456,7 @@ async fn serve(
                 let (shown, why) = match &program {
                     Ok(p) => {
                         let why =
-                            start_afresh(hosting, &listener, lock, successor, telemetry, p).await;
+                            start_afresh(hosting, &listeners, lock, successor, telemetry, p).await;
                         // Its schedulers resumed: each repository is looked
                         // at again.
                         upkeep.scan();
@@ -2277,7 +2474,7 @@ async fn serve(
                 let Some(seen) = seen else {
                     log(
                         "sluice host: its upkeep of what it watches ended; the minute's \
-                         backstop reads each repository something follows",
+                         backstop reads what moved in each repository something follows",
                     );
                     kept = false;
                     continue;
@@ -2289,7 +2486,7 @@ async fn serve(
             bound = take_up.bound() => {
                 count(&EDGE.events);
                 if let Some(ending) = taken(
-                    hosting, &mut listener, &mut take_up, &upkeep, lock, successor, telemetry,
+                    hosting, &listeners, &mut take_up, &upkeep, lock, successor, telemetry,
                     bound,
                 ).await {
                     return Ok(ending);
@@ -2339,7 +2536,6 @@ async fn serve(
                 take_up.look(hosting);
                 upkeep.scan();
                 serve_asks(hosting);
-                unwatched(hosting, kept.then_some(&upkeep));
                 runs_changed(hosting, &upkeep);
                 send_room(hosting, telemetry, &mut sent, &mut names);
                 hosting.worktree_events.all();
@@ -2469,7 +2665,7 @@ async fn act(
 #[allow(clippy::too_many_arguments)]
 async fn taken(
     hosting: &Arc<Hosting>,
-    listener: &mut UnixListener,
+    listeners: &Listeners,
     take_up: &mut TakeUp,
     upkeep: &upkeep::Upkeep,
     lock: &mut Option<File>,
@@ -2489,7 +2685,7 @@ async fn taken(
     // as, and keeps its workers.
     let why = match &successor.program {
         Ok(program) => {
-            let why = start_afresh(hosting, listener, lock, successor, telemetry, program).await;
+            let why = start_afresh(hosting, listeners, lock, successor, telemetry, program).await;
             // Its schedulers resumed: each repository is looked at again.
             upkeep.scan();
             why
@@ -2504,25 +2700,13 @@ async fn taken(
 /// its part for the repository it is owed to, each run the registry counts
 /// now is watched, and the room says it changed.
 fn runs_changed(hosting: &Hosting, upkeep: &upkeep::Upkeep) {
+    hosting.doors.ended(live_runs);
     let owed = hosting.room.lock().freed(Instant::now()).ok().flatten();
     if let Some(r) = owed {
         hosting.tasks.owed(&r);
     }
     upkeep.runs();
     hosting.room.changed();
-}
-
-/// The minute's backstop of each repository something follows whose files
-/// the watch does not see, or of every one where the host process keeps no
-/// `upkeep`: read as a file event has it read, so its followers get the
-/// change no event told of. A repository the watch sees is read at its own
-/// events alone.
-fn unwatched(hosting: &Hosting, upkeep: Option<&upkeep::Upkeep>) {
-    for repository in hosting.tasks.followed() {
-        if !upkeep.is_some_and(|u| u.sees(&repository)) {
-            hosting.tasks.event(&repository);
-        }
-    }
 }
 
 /// Opens the store of each drive that an account's `host.toml` names, with
@@ -2610,28 +2794,36 @@ fn wake_asks(hosting: &Arc<Hosting>, repository: &Path) {
     }
 }
 
-/// Take every connection queued now, each answered on a task of its own:
-/// how many.
-fn accept_queued(hosting: &Arc<Hosting>, listener: &UnixListener) -> usize {
+/// Take every connection queued now on either socket, each answered on a
+/// task of its own: how many.
+fn accept_queued(hosting: &Arc<Hosting>, listeners: &Listeners) -> usize {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     let mut n = 0;
-    while let std::task::Poll::Ready(Ok((stream, _))) = listener.poll_accept(&mut cx) {
-        connect(hosting, stream);
-        n += 1;
+    for (listener, by) in [(&listeners.all, By::All), (&listeners.hook, By::Hook)] {
+        while let std::task::Poll::Ready(Ok((stream, _))) = listener.poll_accept(&mut cx) {
+            connect(hosting, stream, by.clone(), None);
+            n += 1;
+        }
     }
     n
 }
 
-/// Answer `stream` on a task of its own, counted open until the task
-/// ends, a panic too, and counted unanswered from its accept, before its
-/// task runs.
-fn connect(hosting: &Arc<Hosting>, stream: UnixStream) {
+/// Answer `stream`, which came `by` a socket, on a task of its own, counted
+/// open until the task ends, a panic too, and counted unanswered from its
+/// accept, before its task runs. `turn` is its turn at a run's door, which it
+/// holds as long.
+fn connect(
+    hosting: &Arc<Hosting>,
+    stream: UnixStream,
+    by: By,
+    turn: Option<tokio::sync::OwnedSemaphorePermit>,
+) {
     let open = hosting.connections.open();
     let asking = hosting.unanswered.hold();
     let held = hosting.clone();
     hosting.connected.spawn(move |_| async move {
-        let _open = open;
-        if let Err(e) = answer(&held, stream, asking).await {
+        let (_open, _turn) = (open, turn);
+        if let Err(e) = answer(&held, stream, by, asking).await {
             log(&format!("sluice host: a connection: {e:#}"));
         }
     });
@@ -2798,10 +2990,16 @@ async fn closed(lines: &mut Lines) {
     while let Some(Ok(_)) = lines.next().await {}
 }
 
-/// Answer one connection: its hello, then its one request. `asking`
+/// Answer one connection: its hello, then its one request, where the
+/// `socket` it came by takes it. `asking`
 /// counts it unanswered until its answer is sent, or until it becomes a
 /// subscription or a session's command.
-async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> Result<()> {
+async fn answer(
+    hosting: &Arc<Hosting>,
+    stream: UnixStream,
+    socket: By,
+    asking: Asking,
+) -> Result<()> {
     // The process that sent the request, as the kernel reports it, read
     // before the stream is split.
     let kernel = claims::Connection::of(&stream);
@@ -2810,8 +3008,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
     let Some(line) = next_line(&mut lines).await? else {
         anyhow::bail!("the connection closed before its hello");
     };
-    let hello: Hello = serde_json::from_str(line.trim_end())
-        .with_context(|| format!("reading {:?}", line.trim_end()))?;
+    let hello = hello_of(&line)?;
     send(&mut writer, &hosting.named).await?;
     let Some(line) = next_line(&mut lines).await? else {
         return Ok(());
@@ -2820,6 +3017,10 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         Ok(r) => r,
         Err(words) => return send(&mut writer, &Answer::Error(words)).await,
     };
+    // Before anything else is made of it: a run reaches the hook's socket.
+    if let Some(why) = socket.refuses(&request) {
+        return send(&mut writer, &Answer::Error(why.into())).await;
+    }
     // A submitter's claim and its release are answered before any read or
     // change: they note no repository, put back no hook and wake no pass.
     match &request {
@@ -2876,7 +3077,21 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         lines,
     } = request
     {
-        let output = transaction::answer(hosting, folder, git_dir, by, lines).await;
+        let asker = crate::protect::Asker {
+            hook: claims::Kernel::sender(&kernel),
+            sandboxed: matches!(socket, By::Door(_)),
+        };
+        let own = match socket {
+            By::Door(own) => Some(own),
+            By::All | By::Hook => None,
+        };
+        let asked = transaction::Asked {
+            folder,
+            git_dir,
+            by,
+            lines,
+        };
+        let output = transaction::answer(hosting, asked, asker, own).await;
         return send(&mut writer, &Answer::Output(output)).await;
     }
     // The guard's judgment and the policy's patterns, read with gix and the
@@ -3157,6 +3372,15 @@ fn guarded(state: &Path, request: Request, claim: Option<claims::Claim>) -> prot
     }
 }
 
+/// The hello `line`, as a client of sluice sends it. A connection's error goes
+/// on the host's log, so the error of one that does not read says its length
+/// and no word of it: whoever connects chose them.
+fn hello_of(line: &str) -> Result<Hello> {
+    let line = line.trim_end();
+    serde_json::from_str(line)
+        .map_err(|_| anyhow::anyhow!("its hello, of {} bytes, does not read", line.len()))
+}
+
 /// The request `line` of a client of sluice `hello`, as this host process,
 /// sluice `own`, reads it; or, for a request it does not know, the words
 /// that say so and name the sluice to run. It answers only the requests of
@@ -3371,6 +3595,7 @@ pub(crate) fn note(hosting: &Hosting, repository: &Path) {
             repository.display()
         ));
     }
+    hosting.look();
 }
 
 /// Have the edge watch `repository`'s files at once, where it does not yet,
@@ -4137,7 +4362,7 @@ mod tests {
 
     /// A host process starts afresh in place as the executable named,
     /// running its own role, with the environment it started with, and
-    /// hands the image its start lock, its socket, the host's lock and the
+    /// hands the image its start lock, its two sockets, the host's lock and the
     /// document of the execs it passes on by their descriptors, in place of
     /// any it was handed itself.
     #[test]
@@ -4146,13 +4371,14 @@ mod tests {
             (OsString::from("XDG_STATE_HOME"), OsString::from("/s")),
             (OsString::from(SOCKET_FD_VAR), OsString::from("99")),
             (OsString::from(EXECS_FD_VAR), OsString::from("98")),
+            (OsString::from(HOOK_SOCKET_FD_VAR), OsString::from("97")),
         ];
         let command = afresh_command(
             Path::new("/opt/sluice-new"),
             "daemon",
             &env,
             3,
-            4,
+            [4, 7],
             Some(5),
             Some(6),
         );
@@ -4169,15 +4395,101 @@ mod tests {
                 set("XDG_STATE_HOME", "/s"),
                 set(START_LOCK_FD_VAR, "3"),
                 set(SOCKET_FD_VAR, "4"),
+                set(HOOK_SOCKET_FD_VAR, "7"),
                 set(LOCK_FD_VAR, "5"),
                 set(EXECS_FD_VAR, "6"),
             ])
         );
-        let host = afresh_command(Path::new("/opt/sluice-new"), "host", &env, 3, 4, None, None);
+        let host = afresh_command(
+            Path::new("/opt/sluice-new"),
+            "host",
+            &env,
+            3,
+            [4, 7],
+            None,
+            None,
+        );
         assert_eq!(host.get_args().collect::<Vec<_>>(), ["host"]);
         assert!(host
             .get_envs()
             .all(|(k, _)| k != LOCK_FD_VAR && k != EXECS_FD_VAR));
+    }
+
+    /// The git hook's socket, and a run's door as it, takes the hook's
+    /// transaction and refuses every
+    /// other request, those that end the host process or change its work
+    /// among them; the other socket takes the transaction too, since an
+    /// older sluice's hook asks there.
+    #[test]
+    fn the_hooks_socket_takes_its_transaction_alone() {
+        let asked = |line: &str| request_of(line, "sluice 1", "sluice 1").expect(line);
+        let hook =
+            asked(r#"{"ask":"reference-transaction","folder":"/w","by":"git commit","lines":""}"#);
+        let door = By::Door(Arc::new(doors::Own {
+            common: "/r/.git".into(),
+            all_known: true,
+            id: index::Identity::default(),
+        }));
+        assert_eq!(By::Hook.refuses(&hook), None);
+        assert_eq!(door.refuses(&hook), None);
+        assert_eq!(By::All.refuses(&hook), None);
+        for line in [
+            r#"{"ask":"hand-over","ends":true}"#,
+            r#"{"ask":"drain"}"#,
+            r#"{"ask":"undrain"}"#,
+            r#"{"ask":"subscribe"}"#,
+            r#"{"ask":"serve","repository":"/r"}"#,
+            r#"{"ask":"step","folder":"/w","branch":"main"}"#,
+            r#"{"ask":"refresh","folder":"/w"}"#,
+            r#"{"ask":"guard","folder":"/w","command":"git push"}"#,
+            r#"{"ask":"claim","worktree":"/w","branch":"b","socket":"/s"}"#,
+        ] {
+            let request = asked(line);
+            let why = By::Hook.refuses(&request).expect(line);
+            assert!(why.contains("and nothing else"), "{line}: {why}");
+            assert_eq!(door.refuses(&request), Some(why), "{line}");
+            assert_eq!(By::All.refuses(&request), None, "{line}");
+        }
+    }
+
+    /// The error of a hello that does not read, which the host's log says,
+    /// holds its length and no word of it, whatever is wrong with it.
+    #[test]
+    fn a_hello_that_does_not_read_is_told_by_its_length_alone() {
+        assert_eq!(hello_of("{\"hello\":\"0.1.0\"}\n").unwrap().hello, "0.1.0");
+        let long = format!("\"{}\"", "run-this ".repeat(1000));
+        for line in [
+            "run-this",
+            r#""run-this""#,
+            r#"{"hello":{"run-this":1}}"#,
+            r#"{"run-this":"0.1.0"}"#,
+            long.as_str(),
+        ] {
+            let why = format!("{:#}", hello_of(&format!("{line}\n")).unwrap_err());
+            let want = format!("its hello, of {} bytes, does not read", line.len());
+            assert_eq!(why, want);
+        }
+    }
+
+    /// The hook's socket is in a folder apart from the one that no run
+    /// reaches, both named by the state folder, and both are found with
+    /// nothing made.
+    #[test]
+    fn the_hooks_socket_is_in_a_folder_apart() {
+        crate::in_kit(|kit, _| {
+            let (state, user) = (kit.state().join("doors"), kit.state().join("doors-user"));
+            let env = |name: &str| match name {
+                "XDG_STATE_HOME" => Some(state.clone().into_os_string()),
+                USER_SCRATCH_VAR => Some(user.clone().into_os_string()),
+                _ => None,
+            };
+            let found = Paths::sockets_from_env(env).unwrap();
+            assert!(!state.exists() && !user.exists(), "it made a folder");
+            let paths = Paths::from_env(env).unwrap();
+            assert_eq!(found, (paths.socket.clone(), paths.hook.clone()));
+            assert_eq!(paths.socket.parent(), Some(user.as_path()));
+            assert_eq!(paths.hook.parent(), Some(user.join("git").as_path()));
+        })
     }
 
     /// A host process that is no daemon ends a moment after it became idle,

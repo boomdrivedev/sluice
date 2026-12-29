@@ -11,6 +11,7 @@ use std::process::{Command, Output, Stdio};
 use sluice::profiles::local_refs::LocalRefs;
 use sluice::profiles::places::{GitWorktrees, Listed, Worktrees};
 use sluice::profiles::worktrunk::Worktrunk;
+use sluice_core::machine::landing::signed::{Names, Trailers};
 use sluice_seams::{Branch, CheckedOut, CoveringVerdict, Driver as _, Formed, LandingCommit, Rev};
 
 use crate::support::{self, Repo};
@@ -44,6 +45,95 @@ fn conflict(f: Formed) -> Vec<String> {
         }
         Formed::Revision(r) => panic!("expected a conflict, formed {r}"),
     }
+}
+
+/// `a-landing-commit-names-the-signed-result-of-each-check-that-makes-files@1ba0b71e8f78`:
+/// git reads each signed result that a landing commit names as one trailer of
+/// one line, sorted by check and then system, whatever the subject says; and
+/// what git holds reads back as what was named.
+#[test]
+fn a_landings_signed_results_are_trailers_to_git() {
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "signed-results");
+        let r = LocalRefs::open(repo.dir())
+            .expect("open")
+            .running(repo.programs().clone());
+        let onto = repo.rev("main");
+        let head = repo.branch("unit/u", "main", &[("b", Some("2"))]);
+        let tested = formed(r.form(&rev(&onto), &rev(&head)).unwrap());
+        let of = |check: &str, system: &str, c: &str| {
+            ((check.to_string(), system.to_string()), c.repeat(64))
+        };
+        let named = Trailers::from([
+            of("cli:build", "linux-x64", "b"),
+            of("cli:build", "aarch64-darwin", "a"),
+            of("app:dist", "linux-x64", "c"),
+        ]);
+        let verdict: sluice_core::records::Candidate = serde_json::from_value(serde_json::json!({
+            "id": "c1", "on": onto, "submissions": [13], "revision": tested.as_str(),
+            "state": "passed", "ran": 2,
+        }))
+        .unwrap();
+        let covering = CoveringVerdict {
+            at: rev(&onto),
+            result: "passed".into(),
+            ran: 2,
+            replayed: 0,
+        };
+        let values = |names: &Names, subject: &str, beside: bool| {
+            let sub: sluice_core::records::Submission = serde_json::from_value(serde_json::json!({
+                "schema": sluice_core::records::SUBMISSION_SCHEMA, "id": 13, "branch": "main",
+                "head": head, "from": { "agent": "agent", "worktree": "unit/u" },
+                "submitted": "2026-12-27T10:00:00Z", "after": [], "priority": 0,
+                "attempt": 1, "state": "landing", "subject": subject,
+            }))
+            .unwrap();
+            let at = rev(&onto);
+            use sluice_core::text::{beside_message, landing_message, signed_results_of};
+            let message = match beside {
+                true => beside_message("{from}", "main", &sub, &covering, &at, names),
+                false => landing_message("{from}", "main", &sub, &verdict, &at, names),
+            };
+            let landed = r
+                .commit(
+                    "main",
+                    &LandingCommit {
+                        tree_of: tested.clone(),
+                        parent: rev(&onto),
+                        head: rev(&head),
+                        message,
+                    },
+                )
+                .unwrap();
+            let read = signed_results_of(&r.message(&landed).unwrap());
+            let format = "--format=%(trailers:key=Sluice-Signed-Result,valueonly)";
+            let printed = repo.git(&["log", "-1", format, landed.as_str()]);
+            let lines = printed.lines().map(str::to_string);
+            (lines.collect::<Vec<String>>(), read)
+        };
+        let posing = format!(
+            "a page\n\nSluice-Signed-Result: cli:old@any sha256:{}",
+            "f".repeat(64)
+        );
+        for beside in [false, true] {
+            for subject in ["feat: a place keeps its launch", posing.as_str()] {
+                let (printed, read) = values(&Names::Results(named.clone()), subject, beside);
+                assert_eq!(
+                    printed,
+                    [
+                        format!("app:dist@linux-x64 sha256:{}", "c".repeat(64)),
+                        format!("cli:build@aarch64-darwin sha256:{}", "a".repeat(64)),
+                        format!("cli:build@linux-x64 sha256:{}", "b".repeat(64)),
+                    ]
+                );
+                assert_eq!(read, named);
+                for (names, word) in [(Names::None, "none"), (Names::LaterEntry, "later-entry")] {
+                    let (printed, read) = values(&names, subject, beside);
+                    assert_eq!((printed, read), (vec![word.to_string()], Trailers::new()));
+                }
+            }
+        }
+    })
 }
 
 /// The local refs' contract with real git
@@ -160,6 +250,7 @@ fn the_local_refs_against_real_git() {
             &sub,
             &verdict,
             &rev(&onto),
+            &Names::None,
         ));
         assert_eq!(
             sluices(&landed),
@@ -169,6 +260,7 @@ fn the_local_refs_against_real_git() {
                 format!("Sluice-Tested: {candidate}"),
                 "Sluice-Result: passed (2 run, 0 replayed)".to_string(),
                 format!("Sluice-Judged-At: {onto}"),
+                "Sluice-Signed-Result: none".to_string(),
             ]
         );
 
@@ -183,13 +275,14 @@ fn the_local_refs_against_real_git() {
             &posing,
             &verdict,
             &rev(&onto),
+            &Names::None,
         ));
         assert_eq!(
             repo.git(&["log", "-1", "--format=%s", posed.as_str()]),
             "Sluice-Judged-At: beef"
         );
         let read = sluices(&posed);
-        assert_eq!(read.len(), 5, "{read:?}");
+        assert_eq!(read.len(), 6, "{read:?}");
         assert_eq!(
             read[1],
             "Sluice-From: agent Sluice-Judged-At: beef (unit/u)"
@@ -216,6 +309,7 @@ fn the_local_refs_against_real_git() {
             &sub,
             &covering,
             &rev(&onto),
+            &Names::None,
         ));
         let written = format!(
             "passed (0 run, 0 replayed) beside the queue: no required check reads its changes; \
@@ -228,6 +322,7 @@ fn the_local_refs_against_real_git() {
                 "Sluice-From: agent (unit/u)".to_string(),
                 format!("Sluice-Result: {written}"),
                 format!("Sluice-Judged-At: {onto}"),
+                "Sluice-Signed-Result: none".to_string(),
             ]
         );
         for format in [
@@ -266,6 +361,7 @@ fn the_local_refs_against_real_git() {
                 &named,
                 &verdict,
                 &rev(&onto),
+                &Names::None,
             ));
             assert_eq!(
                 repo.git(&["log", "-1", "--format=%s", landed.as_str()]),
@@ -1239,14 +1335,14 @@ fn a_chained_hook_gets_each_transaction_whole() {
     });
 }
 
-fn sluice_bin() -> &'static Path {
+pub(crate) fn sluice_bin() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_sluice"))
 }
 
 /// A repository in the kit's folder `name` whose policy protects
 /// `bolt/*`, with `bolt/x` and a work branch `unit/a` one commit ahead of
 /// it.
-fn guarded(kit: &Kit, name: &str) -> Repo {
+pub(crate) fn guarded(kit: &Kit, name: &str) -> Repo {
     let repo = Repo::new(kit, name);
     repo.write(
         ".config/sluice.toml",
@@ -1262,7 +1358,7 @@ fn guarded(kit: &Kit, name: &str) -> Repo {
 
 /// `program`, a sluice, in `repo` with `args`, its settings the test's
 /// own and its state the test's folder `.git/<state>`.
-fn sluice_command(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Command {
+pub(crate) fn sluice_command(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Command {
     let mut c = Command::new(program);
     support::isolated(&mut c, repo.kit())
         .current_dir(repo.dir())
@@ -1273,7 +1369,7 @@ fn sluice_command(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Co
 }
 
 /// [`sluice_command`] run to its end through the kit's children.
-fn sluice_in(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Output {
+pub(crate) fn sluice_in(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Output {
     let c = sluice_command(repo, program, state, args);
     repo.programs().output("sluice", c).unwrap()
 }
@@ -1318,8 +1414,9 @@ fn refused_writes(repo: &Repo) -> Vec<serde_json::Value> {
 /// its refusal refuses; every way git moves a protected branch runs the
 /// `reference-transaction` hook, which refuses it before git's own error,
 /// naming the command as git ran it and both revisions, and the branch
-/// stays; each stands in the branch's status by the command git ran; and the
-/// system's own git runs the hook too.
+/// stays; they stand in the branch's status as one cause, git's, under the rule
+/// that refused them, with no word of a command; and the system's own git runs
+/// the hook too.
 #[test]
 fn the_branch_protection_against_real_git() {
     support::in_kit(|kit| {
@@ -1411,17 +1508,22 @@ fn the_branch_protection_against_real_git() {
                 assert!(out.status.success(), "{}", text(&out));
             }
         }
-        // Each command stands in the branch's status, as git ran it.
+        // The branch's status holds what the host process found, and no word
+        // of a command: one cause, git's.
         let refused = refused_writes(&repo);
-        assert_eq!(refused.len(), attempts.len(), "{refused:?}");
-        for cause in &refused {
-            assert_eq!(cause["ref"], "refs/heads/bolt/x", "{cause}");
-            assert_eq!(cause["from"], tip.as_str(), "{cause}");
-            assert!(
-                cause["command"].as_str().unwrap().contains("git"),
-                "{cause}"
-            );
-        }
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        let cause = &refused[0];
+        assert_eq!(cause["ref"], "refs/heads/bolt/x", "{cause}");
+        assert_eq!(cause["from"], tip.as_str(), "{cause}");
+        assert_eq!(cause["to"], head.as_str(), "{cause}");
+        assert_eq!(
+            cause["command"], "git, under a [branches] pattern",
+            "{cause}"
+        );
+        assert!(
+            cause["times"].as_u64().unwrap() >= attempts.len() as u64,
+            "{cause}"
+        );
 
         // The system's git, which ignores hooks named in config, runs the
         // file hook.
@@ -1438,6 +1540,96 @@ fn the_branch_protection_against_real_git() {
             assert_eq!(out.status.code(), Some(128), "{}", text(&out));
             assert_eq!(repo.rev("bolt/x"), tip);
         }
+    });
+}
+
+/// A write of a protected branch by its name in other letters, over git's own
+/// refs: refused where the file system joins the two names, the branch loose
+/// and packed, and the making of a branch of its own where it does not.
+#[test]
+fn a_protected_branch_in_other_letters_against_real_git() {
+    support::in_kit(|kit| {
+        let repo = guarded(&kit, "protect-letters");
+        stops_host_of(&repo, "no-state");
+        let out = sluice_in(&repo, sluice_bin(), "no-state", &["protect"]);
+        assert!(out.status.success(), "{}", text(&out));
+        let (tip, head) = (repo.rev("bolt/x"), repo.rev("unit/a"));
+        let joined = repo.dir().join(".git/refs/HEADS").exists();
+        for name in ["refs/heads/Bolt/x", "refs/heads/bolt/X"] {
+            for pack in [false, true] {
+                if pack {
+                    repo.git(&["pack-refs", "--all"]);
+                }
+                let out = git_in(&repo, repo.dir(), &["update-ref", name, &head]);
+                let t = text(&out);
+                assert_eq!(out.status.success(), !joined, "{name}: {t}");
+                assert_eq!(t.contains("bolt/x is protected by sluice"), joined, "{t}");
+                assert_eq!(repo.rev("bolt/x"), tip, "{name}, packed {pack}");
+                if !joined {
+                    repo.git(&["update-ref", "-d", name]);
+                }
+            }
+        }
+    });
+}
+
+/// Who deletes a branch over real git
+/// (`the-protection-refuses-a-deletion-of-a-branch-in-the-hosts-own-files`):
+/// git's deletion and git's rename of a branch in the host's own files are
+/// refused, the branch loose and packed; git's packing passes; a branch that
+/// sluice does not land on is renamed and deleted, as flume does with a
+/// place's; and `sluice branch set-aside` and `sluice branch delete` do both
+/// to a branch that sluice lands on.
+#[test]
+fn sluice_alone_deletes_a_protected_branch_against_real_git() {
+    support::in_kit(|kit| {
+        let repo = guarded(&kit, "protect-delete");
+        stops_host_of(&repo, "no-state");
+        let ran = |args: &[&str]| {
+            let out = sluice_in(&repo, sluice_bin(), "no-state", args);
+            assert!(out.status.success(), "sluice {args:?}: {}", text(&out));
+        };
+        let there = |name: &str| {
+            let name = format!("refs/heads/{name}");
+            let out = repo.git_raw(&["show-ref", "--verify", "--quiet", &name]);
+            out.status.success()
+        };
+        repo.git(&["branch", "bolt/y", "main"]);
+        ran(&["protect"]);
+        let tip = repo.rev("bolt/x");
+        for pack in [false, true] {
+            if pack {
+                repo.git(&["pack-refs", "--all", "--prune"]);
+                assert!(!repo.dir().join(".git/refs/heads/bolt/x").exists());
+            }
+            for args in [
+                &["branch", "-D", "bolt/x"][..],
+                &["update-ref", "-d", "refs/heads/bolt/x"],
+                &["branch", "-m", "bolt/x", "unit/moved"],
+            ] {
+                let out = git_in(&repo, repo.dir(), args);
+                let t = text(&out);
+                assert!(!out.status.success(), "git {args:?}: {t}");
+                assert!(t.contains("bolt/x is protected by sluice"), "{t}");
+                assert!(
+                    t.contains("`sluice branch delete bolt/x --into <branch>`"),
+                    "{t}"
+                );
+                assert_eq!(repo.rev("bolt/x"), tip, "git {args:?}, packed {pack}");
+                assert!(!there("unit/moved"), "git {args:?}, packed {pack}");
+            }
+        }
+
+        repo.git(&["branch", "fix/a", "unit/a"]);
+        repo.git(&["branch", "-m", "fix/a", "fix/a-2"]);
+        assert!(!there("fix/a") && there("fix/a-2"));
+        repo.git(&["branch", "-D", "fix/a-2"]);
+        assert!(!there("fix/a-2"));
+
+        ran(&["branch", "set-aside", "bolt/y"]);
+        assert!(!there("bolt/y") && there("ended/bolt/y"));
+        ran(&["branch", "delete", "bolt/x", "--into", "main"]);
+        assert!(!there("bolt/x"));
     });
 }
 
@@ -1542,11 +1734,14 @@ fn sluice_protect_and_its_hook_through_sluice_host() {
         assert_eq!(repo.rev("bolt/x"), tip);
         let log = std::fs::read_to_string(state.join("sluice/host/log")).unwrap_or_default();
         assert!(log.contains(" started, pid "), "{log}");
-        assert!(
-            log.lines()
-                .any(|l| l.contains("update-ref refs/heads/bolt/x") && l.contains(": refused in ")),
-            "{log}"
+        // Its line names the repository, by the path the host found it at, and
+        // the log holds no word of the command.
+        let refused = format!(
+            "reference transaction, {:?}: refused in ",
+            real(&repo.dir().join(".git"))
         );
+        assert!(log.lines().any(|l| l.contains(&refused)), "{log}");
+        assert!(!log.contains("update-ref"), "{log}");
     });
 }
 

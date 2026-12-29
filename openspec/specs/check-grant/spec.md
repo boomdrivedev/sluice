@@ -130,12 +130,11 @@ with none (19, 138; rule core.22).
   (`a_signed_runs_grant_is_read_from_its_statement` in
   `crates/sluice/src/signing/runs.rs`)
 
-#### Scenario: An older statement
+#### Scenario: A run held to nothing
 
-- **WHEN** a branch's records hold a result whose statement is signed
-  with no limits and no grant
-- **THEN** its results read with none
-  (`a_statement_with_no_grant_reads_with_none` in
+- **WHEN** a host signs a run that its executor held to no limits and no
+  grant
+- **THEN** its results read with none (`a_run_reads_back_whole` in
   `crates/sluice/src/signing/statement.rs`)
 
 ### Requirement: A signed result is weighed only under the run's limits

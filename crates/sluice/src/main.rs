@@ -86,6 +86,20 @@ fn main() {
             eprintln!("sluice: no run gets a cgroup of its own: {e:#}");
         }
     }
+    // The processes that start runs: `sluice host`, and a pool's job. One on
+    // a computer that cannot keep its credentials from a run says so here,
+    // once, and starts none.
+    let starts_runs = match &cli.command {
+        Some(Command::Host { .. } | Command::Daemon) => true,
+        // A machine made for the one run holds no credential of anyone.
+        Some(Command::Job { command }) => !command.own_machine(),
+        _ => false,
+    };
+    if starts_runs {
+        if let Err(e) = sluice::credentials::prepare() {
+            eprintln!("sluice: {e:#}");
+        }
+    }
     if let Some(Command::Host { .. }) = &cli.command {
         match sluice::host_process::run(cli.choices(), carried) {
             Ok(code) => std::process::exit(code),

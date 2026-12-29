@@ -189,6 +189,30 @@ neither holds work the base lacks.
 - **WHEN** `bolt/x` was made from `main` and nothing has landed on it, and a submission lands on `main`
 - **THEN** `bolt/x` gains no take
 
+### Requirement: A take asked for into a branch that is over is refused
+
+A submission by name of `<base>` to a branch that follows `<base>` and is
+over for it SHALL be refused, exiting `2` and writing nothing. The
+refusal SHALL say that the branch is over, that `<base>` holds all of its
+work, and the command that makes a new branch from `<base>`. A submission
+delivered again under the id of one that the branch's records hold SHALL
+be given back as that one.
+
+#### Scenario: The base submitted by name to a branch that is over
+
+- **WHEN** `bolt/x` landed work of its own, `main` holds all of it, and `sluice submit bolt/x --head main` runs
+- **THEN** it exits `2` saying `refused: bolt/x is over: main holds all of its work. Make a new branch from main: sluice branch create <branch> --from main`, and `bolt/x`'s records gain no submission
+
+#### Scenario: The way on from a branch that is over
+
+- **WHEN** the same submit runs with `--json`
+- **THEN** its error document's `next` is `["sluice branch create <branch> --from main"]`
+
+#### Scenario: Work of its own since
+
+- **WHEN** another submission then lands on `bolt/x`, which `main` lacks, and `sluice submit bolt/x --head main` runs
+- **THEN** the take is queued on `bolt/x`
+
 ### Requirement: A take waits while its branch is submitted to its base
 
 A take SHALL wait, formed into no combination and landed neither in the

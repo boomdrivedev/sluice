@@ -497,6 +497,8 @@ fn the_largest_event_fits_the_stores_limit() {
                 flaky: Vec::new(),
             }),
             figures: CheckFigures::default(),
+            made: None,
+            again: false,
         };
         let mut found = 0;
         let mut largest = 0;
@@ -850,7 +852,11 @@ fn a_result_is_found_by_its_key_its_check_and_its_revision() {
         assert_eq!(by_check[0].run, "c/1");
         let signed = read::signed(&rows, &by_check).unwrap();
         assert_eq!(signed.len(), 1);
-        assert_eq!((&*signed[0].signer, &*signed[0].payload), (HOST, "eyJ9"));
+        assert_eq!(signed[0].0, "c/1");
+        assert_eq!(
+            (&*signed[0].1.signer, &*signed[0].1.payload),
+            (HOST, "eyJ9")
+        );
         let revision = Rev::new(revision(2));
         assert_eq!(find(ResultAsk::default().combination(&revision)).len(), 2);
         assert_eq!(find(ResultAsk::every()).len(), 2);
@@ -978,7 +984,7 @@ fn two_signers_record_at_once() {
             let found = read::results(&rows, REPOSITORY, &ask).unwrap();
             assert_eq!(found.len(), 1, "{check}");
             let signed = read::signed(&rows, &found).unwrap();
-            let signers: Vec<&str> = signed.iter().map(|run| &*run.signer).collect();
+            let signers: Vec<&str> = signed.iter().map(|(_, run)| &*run.signer).collect();
             assert_eq!(signers, [signer], "{check}");
         }
     });

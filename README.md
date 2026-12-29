@@ -158,7 +158,8 @@ echo "${tag#v}" > ~/.local/bin/sluice.version
 
 On ARM Linux take `sluice-aarch64-linux.tar.gz`, and on a Mac
 `sluice-aarch64-darwin.tar.gz`. A sluice reads its version from `sluice.version` beside it, which the
-install writes.
+install writes. On Linux, install the system's package `bubblewrap` too: sluice keeps the
+computer's credentials from the checks with its `bwrap`, and runs none without it.
 
 **With cargo** (Rust 1.99 or later), a sluice of no version:
 

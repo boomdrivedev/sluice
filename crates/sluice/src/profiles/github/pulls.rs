@@ -2390,6 +2390,10 @@ fn refusal_word(r: &SubmitRefusal) -> String {
             "its branch takes {base} in as {}",
             crate::words::open_takes(takes)
         ),
+        // Nor is a pull request a take asked for by name.
+        SubmitRefusal::Over { base, .. } => {
+            format!("its branch is over: {base} holds all of its work")
+        }
     }
 }
 
@@ -3341,6 +3345,10 @@ impl Branch for FetchedOnce<'_> {
         self.branch.contains(tip, rev)
     }
 
+    fn message(&self, rev: &Rev) -> Result<String> {
+        self.branch.message(rev)
+    }
+
     fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>> {
         self.branch.lacked(onto, head)
     }
@@ -3379,6 +3387,18 @@ impl Branch for FetchedOnce<'_> {
 
     fn revisions_of(&self, name: &str) -> Result<Vec<Rev>> {
         self.branch.revisions_of(name)
+    }
+
+    fn spelling(&self) -> Result<sluice_seams::Spelling> {
+        self.branch.spelling()
+    }
+
+    fn names(&self) -> Result<Vec<String>> {
+        self.branch.names()
+    }
+
+    fn spelled(&self, branch: &str) -> Result<Option<String>> {
+        self.branch.spelled(branch)
     }
 
     fn set_aside(&self, branch: &str, to: &str, by: &Holder, expected: &Rev) -> Result<Landed> {

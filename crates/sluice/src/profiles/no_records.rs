@@ -151,6 +151,10 @@ impl State for NoRecords {
         unkept(&format!("a result of {branch}"))
     }
 
+    fn counted(&self, branch: &str, _runs: Vec<sluice_seams::SignedRun>) -> Result<Signed> {
+        unkept(&format!("a result of {branch}"))
+    }
+
     fn outputs(&self) -> String {
         String::new()
     }

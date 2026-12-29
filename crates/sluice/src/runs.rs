@@ -107,6 +107,7 @@ use figures::{Measures, Seen};
 pub mod groups;
 use groups::{Group, Written};
 
+use crate::host_process::doors::{Door, Doors};
 use crate::host_process::room::Holding;
 use crate::programs::LONGEST;
 
@@ -147,6 +148,25 @@ pub struct Request {
     /// host process ([`crate::cgroups`]); none elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cgroup: Option<crate::cgroups::Held>,
+    /// The socket on which the git hook of a sandboxed run's own writes asks
+    /// the host process, open while the run or its release command runs
+    /// ([`crate::host_process::doors`]); none for any other run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door: Option<PathBuf>,
+}
+
+/// What the run in `dir` was started with; `None` where its folder holds no
+/// request.
+pub fn request_of(dir: &Path) -> Result<Option<Request>> {
+    let path = dir.join("request.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .with_context(|| format!("reading {}", path.display()))
 }
 
 /// The limit of the child call of a run's supervisor, its checks and its
@@ -300,6 +320,17 @@ pub trait Supervisors: Send + Sync {
     /// The run in `dir` ended by itself: its supervisor, where this still
     /// holds it, is let go once it exits, and its record with it.
     fn ended(&self, dir: &Path);
+    /// Where the door of a sandboxed run in `dir` lies
+    /// ([`crate::host_process::doors`]); `None` where no host process starts
+    /// the run, so none opens one.
+    fn door(&self, _: &Path) -> Option<PathBuf> {
+        None
+    }
+    /// The door that the run in `dir` was started with, opened for as long
+    /// as what is given back is held: its release command's.
+    fn opened(&self, _: &Path) -> Option<Door> {
+        None
+    }
 }
 
 /// The words of a supervisor that ended before it held its run.
@@ -637,7 +668,8 @@ struct Starting {
 /// the start ended without one. Then it tells the run's scheduler how the
 /// start went, and holds the supervisor for its whole run. A run whose
 /// supervisor failed to start ends with the words of its start; one whose
-/// supervisor the host's stop ended has no result.
+/// supervisor the host's stop ended has no result. A sandboxed run's door is
+/// open from before its supervisor starts until the task ends.
 pub struct EdgeSupervisors<S: Starts = HostChildren> {
     starts: Arc<S>,
     runs: weir_resident::tasks::Tasks,
@@ -651,6 +683,8 @@ pub struct EdgeSupervisors<S: Starts = HostChildren> {
     /// end is a child of it.
     leaving: std::sync::Mutex<tokio_util::sync::CancellationToken>,
     runtime: tokio::runtime::Handle,
+    /// The host process's doors, one for each sandboxed run.
+    doors: Option<Arc<Doors>>,
 }
 
 impl<S: Starts> EdgeSupervisors<S> {
@@ -672,7 +706,14 @@ impl<S: Starts> EdgeSupervisors<S> {
             hearing,
             leaving: std::sync::Mutex::default(),
             runtime: tokio::runtime::Handle::current(),
+            doors: None,
         }
+    }
+
+    /// The same supervisors, each sandboxed run given a door of `doors`.
+    pub fn with_doors(mut self, doors: Arc<Doors>) -> EdgeSupervisors<S> {
+        self.doors = Some(doors);
+        self
     }
 
     fn leaving(&self) -> std::sync::MutexGuard<'_, tokio_util::sync::CancellationToken> {
@@ -729,6 +770,7 @@ impl<S: Starts> Supervisors for EdgeSupervisors<S> {
             self.starting.clone(),
         );
         let (name, folder) = (name.to_string(), dir.to_path_buf());
+        let door = self.opened(dir);
         // Heard under the lock a hand-over cancels under, so it waits for
         // this start, or this start finds it cancelled.
         let (leaving, hearing) = {
@@ -740,6 +782,7 @@ impl<S: Starts> Supervisors for EdgeSupervisors<S> {
         // The table holds the run as starting from before its task runs.
         let mut table = locked_table(&self.starting);
         let task = self.runs.spawn(move |_| async move {
+            let _door = door;
             let heard = hear(&*starts, call, &name, &folder, within, &ending, &leaving).await;
             // Its end is written while it still reads as starting, so no one
             // finds it with neither.
@@ -788,6 +831,14 @@ impl<S: Starts> Supervisors for EdgeSupervisors<S> {
     /// The edge's task holds a supervisor until it ends, and the host's
     /// children let its record go.
     fn ended(&self, _: &Path) {}
+
+    fn door(&self, dir: &Path) -> Option<PathBuf> {
+        self.doors.as_ref().map(|doors| doors.at(dir))
+    }
+
+    fn opened(&self, dir: &Path) -> Option<Door> {
+        self.doors.as_ref()?.opened(dir)
+    }
 }
 
 /// The system's processes and clock.
@@ -1301,6 +1352,9 @@ impl Runs {
         // own, to its limit and its grace: what is left of its group once
         // it ends is killed at once, as weir's child call does.
         let limit = Duration::from_secs(request.limit.unwrap_or(600));
+        // The run's door closed with it, and its release command's git
+        // writes ask there too.
+        let _door = self.programs.supervisors().opened(dir);
         let call = weir_resident::children::Call::new("release", command, limit)
             .with_grace(Duration::from_secs(request.grace));
         let ran = self
@@ -1326,8 +1380,12 @@ impl Runs {
         }
         if !status.success() {
             let tail = log_end(&log);
+            let held = request.release.as_deref();
+            let how = held
+                .and_then(crate::credentials::of_a_release)
+                .map_or_else(String::new, |how| format!("; {how}"));
             bail!(
-                "the release command of {} ended {status}: {tail}",
+                "the release command of {} ended {status}: {tail}{how}",
                 request.cwd.display()
             );
         }
@@ -2749,6 +2807,7 @@ mod tests {
             watch: None,
             check_variable: None,
             cgroup: None,
+            door: None,
         }
     }
 
@@ -2825,6 +2884,7 @@ mod tests {
             watch: None,
             check_variable: None,
             cgroup: None,
+            door: None,
         };
         write_atomic(
             &dir.join("request.json"),
@@ -2906,6 +2966,7 @@ mod tests {
             watch: None,
             check_variable: None,
             cgroup: None,
+            door: None,
         };
         write_atomic(
             &dir.join("request.json"),
@@ -3077,6 +3138,7 @@ mod tests {
                     base: base.clone(),
                     memory: Some(64 << 20),
                 }),
+                door: None,
                 ..request(&place, "allocate", None)
             };
             let dir = laid(&runs, "p1", &held);
@@ -3809,6 +3871,37 @@ mod tests {
         })
     }
 
+    /// A release command that fails in a sandbox of macOS's is said with what
+    /// it printed and with how to stop what a test left running; one that ran
+    /// in none, with what it printed alone.
+    #[test]
+    fn a_failed_release_in_a_sandbox_says_how_to_stop_what_was_left() {
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "release-held");
+            let place = root.join("place");
+            let (runs, host) = faked(&root);
+            let failed = |name: &str, held: bool| {
+                let mut req = releasing(&place, "true", "scripts/down");
+                if held {
+                    let sandbox = ["/usr/bin/sandbox-exec", "-f", "x.sb"].map(String::from);
+                    req.release.as_mut().unwrap().splice(0..0, sandbox);
+                }
+                runs.start(name, &req, unroomed()).unwrap();
+                host.answering(1, "no such stack");
+                format!("{:#}", runs.remove(name).unwrap_err())
+            };
+            assert!(failed("open", false).ends_with(": no such stack"));
+            let said = failed("held", true);
+            assert!(
+                said.ends_with(
+                    ": no such stack; a release command ends no process that a test left running \
+                     by its process ID: have it ask the server, or what keeps it, to stop"
+                ),
+                "{said}"
+            );
+        })
+    }
+
     /// A session's place keeps a directory per run; a second run releases
     /// nothing of the first, and removing them all ends any still running
     /// and runs the release command once.
@@ -4307,6 +4400,47 @@ pub(crate) mod edge {
             assert_eq!(read_ended(&dir).unwrap(), None);
             assert!(log.lock().unwrap().is_empty(), "nothing ended");
         });
+    }
+
+    /// A sandboxed run's door is open before its supervisor is heard, and
+    /// closes as the run's task ends; a run started with none has none.
+    #[test]
+    fn a_sandboxed_runs_door_is_open_for_its_whole_run() {
+        use crate::host_process::doors::Doors;
+        weir_resident::kit::run(crate::kit_setup(), move |kit| async move {
+            let runs = kit.tasks().scope();
+            let hook = kit.state().join("u/0123456789.sock");
+            let doors = Arc::new(Doors::new(&hook, kit.tasks().scope()));
+            let (tell, mut told) = mpsc::unbounded_channel();
+            let edge = EdgeSupervisors::new(
+                Fake::doing(&[Does::Holds, Does::Holds], runs.token().clone()),
+                runs.clone(),
+                Arc::new(move |dir: &Path, outcome| {
+                    let _ = tell.send((dir.to_path_buf(), outcome));
+                }),
+            )
+            .with_doors(doors.clone());
+            for sandboxed in [true, false] {
+                let dir = kit.state().join(format!("r.git/sluice/.runs/{sandboxed}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                let door = edge.door(&dir).expect("a host process has doors");
+                assert_eq!(door, doors.at(&dir));
+                let mut request =
+                    serde_json::json!({"argv": [], "cwd": "/", "env": {}, "limit": null});
+                if sandboxed {
+                    request["door"] = door.to_string_lossy().into();
+                }
+                std::fs::write(dir.join("request.json"), request.to_string()).unwrap();
+                edge.start("p", &dir, call(), WITHIN, &super::System, unroomed())
+                    .unwrap();
+                assert_eq!(door.exists(), sandboxed);
+                assert_eq!(told.recv().await.unwrap(), (dir.clone(), Ok(())));
+                assert_eq!(door.exists(), sandboxed);
+            }
+            runs.stop(Duration::from_secs(30)).await.unwrap();
+            let left = std::fs::read_dir(hook.parent().unwrap()).unwrap().count();
+            assert_eq!(left, 0, "each door closed with its run");
+        })
     }
 
     /// A supervisor that exits before it says anything fails its start,

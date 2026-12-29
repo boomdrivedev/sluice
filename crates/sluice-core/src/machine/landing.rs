@@ -11,19 +11,21 @@ use weir_decide::{Act, End};
 use super::act::{within, LandingPush};
 use super::checks::{held, landable, Unaffected};
 use super::forming::Gate;
-use super::signed::unsigned_checks;
+use super::signed::{unborne, Filed, SignedResults};
 use super::{
     Change, Discard, Draft, GatesChanged, Job, Landed, Outcome, Pushing, Refusal, WhyDropped,
 };
 use crate::line::Line;
 use crate::policy::Rules;
 use crate::records::{
-    BesideWhy, Candidate, CandidateState, Held, LandingCommitRecord, LandingIntent, ResultLine,
-    State, Submission, GROUP_BROKEN, NO_SUCH_ORDER, RESUBMISSION,
+    BesideWhy, Candidate, CandidateState, FailedTask, Held, LandingCommitRecord, LandingIntent,
+    ResultLine, State, Submission, GROUP_BROKEN, NO_SUCH_ORDER, RESUBMISSION,
 };
 use crate::told::Words;
-use crate::verdict;
+use crate::verdict::{self, Files};
+use signed::{missing, names, Asked, Lacks, LandingOf, Names, Repair, Trailers};
 
+pub mod signed;
 #[cfg(test)]
 mod tests;
 
@@ -275,6 +277,10 @@ pub struct BesideRead {
     /// queue, takes of that base: a combination of one holds no other work
     /// back.
     pub waiting_takes: BTreeSet<u64>,
+    /// The required checks that make files, of which the branch's revision
+    /// names no signed result: while there is one, all work takes the queue,
+    /// whose run holds it.
+    pub missing: Vec<Asked>,
     /// Each submission read so far, in order.
     pub read: Vec<(u64, BesideFound)>,
 }
@@ -311,7 +317,7 @@ pub struct NextBeside {
 /// (`a-landing-beside-names-its-own-verdict-passed-with-nothing-run`).
 pub fn next_beside(line: &Line, read: &BesideRead) -> Option<NextBeside> {
     let at = &read.gate.at;
-    if !read.gate.covered(line) || line.doc.covered_by.is_none() {
+    if !read.gate.covered(line) || line.doc.covered_by.is_none() || !read.missing.is_empty() {
         return None;
     }
     let landed = line.landed();
@@ -472,45 +478,202 @@ pub struct Prove {
     /// The checks that each combination cannot change, by its id, by this
     /// host's own reading, where a pass is signed by nobody.
     pub unaffected: BTreeMap<String, Unaffected>,
+    /// The required checks that make files at each combination, by its id.
+    pub making: BTreeMap<String, Vec<Asked>>,
+    /// The signed results that the branch's revision names.
+    pub before: Trailers,
+    /// The checks that make files that each combination cannot change, by its
+    /// id, by this host's own reading of the change from the branch's revision
+    /// to it. One with no reading is not there, and copies no trailer.
+    pub unchanged: BTreeMap<String, BTreeSet<String>>,
+    /// The passes of runs by `--again` that take the place of those.
+    pub repairs: Vec<Repair>,
+}
+
+/// What a landing's signed results come to.
+#[derive(Clone, Debug, Default)]
+pub struct Proven {
+    /// The passes that no signed result bears out, by the combination whose
+    /// verdict each is of.
+    pub unsigned: Vec<(String, Vec<crate::records::FailedTask>)>,
+    /// The checks that run again and blame nobody, by the combination and the
+    /// run of it that the next one follows.
+    pub again: BTreeMap<(String, usize), BTreeSet<String>>,
 }
 
 impl Prove {
-    /// The passes that no signed result bears out, by the combination whose
-    /// verdict each is of. The turn is at `now`.
-    pub fn unsigned(
-        &self,
-        line: &Line,
-        now: &str,
-    ) -> Vec<(String, Vec<crate::records::FailedTask>)> {
-        let rules = &self.gate.rules;
-        let Ready::Lands(landing) = ready(line, rules, &self.chain, now) else {
-            return Vec::new();
+    /// The required checks that make files at `c`.
+    fn making(&self, c: &Candidate) -> &[Asked] {
+        self.making.get(&c.id).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// What the signed results come to for the combinations of `line` that
+    /// land. The turn is at `now`.
+    pub fn read(&self, line: &Line, now: &str) -> Proven {
+        let mut proven = Proven::default();
+        let Ready::Lands(landing) = ready(line, &self.gate.rules, &self.chain, now) else {
+            return proven;
         };
-        let mut judged: Vec<&Candidate> = Vec::new();
         for c in &landing {
-            let verdict = verdict_of(&landing, c);
-            if !judged.iter().any(|j| j.id == verdict.id) {
-                judged.push(verdict);
+            if verdict_of(&landing, c).id != c.id {
+                continue;
             }
-        }
-        let mut unsigned = Vec::new();
-        for c in judged {
             let unaffected = || self.unaffected.get(&c.id).cloned().unwrap_or_default();
-            let missing = unsigned_checks(
+            let making = tasks(self.making(c));
+            let missing = tasks(&missing(&self.before, self.making(c)));
+            let read = unborne(
                 c,
                 &self.results,
-                rules,
+                &self.gate.rules,
                 &self.policy,
                 self.gate.home.as_deref(),
                 &self.list,
+                Filed {
+                    files: Files {
+                        now,
+                        making: &making,
+                    },
+                    missing: &missing,
+                },
                 &unaffected,
             );
-            if !missing.is_empty() {
-                unsigned.push((c.id.clone(), missing));
+            if !read.unsigned.is_empty() {
+                proven.unsigned.push((c.id.clone(), read.unsigned));
+            }
+            for (run, task) in read.again {
+                let of = proven.again.entry((c.id.clone(), run)).or_default();
+                of.insert(task);
             }
         }
-        unsigned
+        // One that the runs passed and that its commit can still name no
+        // signed result of runs again too.
+        for (c, named) in self.names(line, now) {
+            let Err(Lacks(lacks)) = named else {
+                continue;
+            };
+            for asked in lacks {
+                let Some(run) = last_run_of(&c, &asked, &self.gate.rules) else {
+                    continue;
+                };
+                let of = proven.again.entry((c.id.clone(), run)).or_default();
+                of.insert(asked.task);
+            }
+        }
+        proven
     }
+
+    /// The passes of `c` that count for its checks that make files, each with
+    /// the system that it is read on.
+    fn counted(&self, c: &Candidate, now: &str) -> Vec<ResultLine> {
+        let rules = &super::checks::gate_of(c, &self.gate.rules);
+        let making = tasks(self.making(c));
+        let home = self.gate.home.as_deref();
+        let signed = SignedResults {
+            results: &self.results,
+            combination: &c.revision,
+            rules,
+            home,
+            list: &self.list,
+            files: Files {
+                now,
+                making: &making,
+            },
+        };
+        let ends = c.runs.iter().filter_map(|r| r.ended.as_ref());
+        let never_cached: BTreeSet<&String> = ends.flat_map(|e| &e.never_cached).collect();
+        let mut counted: Vec<ResultLine> = Vec::new();
+        for asked in self.making(c) {
+            let places = asked.places(rules);
+            let found = signed.answering(
+                &asked.task,
+                asked.system.as_deref(),
+                places.as_ref(),
+                never_cached.contains(&asked.task),
+            );
+            counted.extend(found.into_iter().map(|r| ResultLine {
+                system: r.system_as_read(home).map(str::to_string),
+                ..r.clone()
+            }));
+        }
+        counted
+    }
+
+    /// The checks of each combination that lands on its own verdict that no
+    /// result counts for, and whose trailer the branch's revision has: each is
+    /// copied only where the change is read not to reach it.
+    pub fn to_read(&self, line: &Line, now: &str) -> Vec<(Candidate, Vec<String>)> {
+        let mut found = Vec::new();
+        for (c, named) in self.names(line, now) {
+            let Err(Lacks(lacks)) = named else {
+                continue;
+            };
+            let copies = |asked: &Asked| signed::copied(&self.before, asked).is_some();
+            let lacks: Vec<Asked> = lacks.into_iter().filter(copies).collect();
+            if !lacks.is_empty() {
+                found.push((c, tasks(&lacks)));
+            }
+        }
+        found
+    }
+
+    /// What the commit of each combination that lands names, in order.
+    pub fn names(&self, line: &Line, now: &str) -> Vec<(Candidate, Result<Names, Lacks>)> {
+        let Ready::Lands(landing) = ready(line, &self.gate.rules, &self.chain, now) else {
+            return Vec::new();
+        };
+        let read_as_changed = BTreeSet::new();
+        let mut earlier = Trailers::new();
+        let mut all = Vec::new();
+        for c in &landing {
+            let later = verdict_of(&landing, c).id != c.id;
+            let counted = match later {
+                true => Vec::new(),
+                false => self.counted(c, now),
+            };
+            let named = names(&LandingOf {
+                later,
+                pushes: self.gate.rules.pushes,
+                asked: self.making(c),
+                counted: &counted,
+                before: &self.before,
+                unchanged: self.unchanged.get(&c.id).unwrap_or(&read_as_changed),
+                earlier: &earlier,
+                repairs: &self.repairs,
+                now,
+            });
+            if let Ok(Names::Results(named)) = &named {
+                earlier.clone_from(named);
+            }
+            all.push((c.clone(), named));
+        }
+        all
+    }
+}
+
+/// The checks of `asked`, each once.
+pub(crate) fn tasks(asked: &[Asked]) -> Vec<String> {
+    let tasks: BTreeSet<&String> = asked.iter().map(|a| &a.task).collect();
+    tasks.into_iter().cloned().collect()
+}
+
+/// The last run of the row of `c` that holds `asked` on its system.
+fn last_run_of(c: &Candidate, asked: &Asked, rules: &Rules) -> Option<usize> {
+    let holds = |n: &usize| {
+        let run = &c.runs[*n];
+        run.follows.is_none()
+            && (asked.system.is_none() || run.system.is_none() || run.system == asked.system)
+            && super::checks::given_checks(c, run, rules).contains(&asked.by)
+    };
+    let root = (0..c.runs.len()).find(holds)?;
+    let next = |cur: &usize| c.runs.iter().position(|r| r.follows == Some(*cur));
+    std::iter::successors(Some(root), next).last()
+}
+
+/// Whether run `n` of `c` ran `task` by its name with no saved answer, so one
+/// more run of it makes nothing else.
+fn ran_afresh(c: &Candidate, n: usize, task: &str) -> bool {
+    let run = &c.runs[n];
+    run.no_replay && run.follows.is_some() && run.checks.iter().any(|t| t == task)
 }
 
 /// A combination whose pass no signed result bears out is read failed for
@@ -518,16 +681,75 @@ impl Prove {
 /// signs nothing new, so nothing runs again, and its newest submission is
 /// blamed once
 /// (`a-pass-no-signed-result-bears-out-blames-its-entry-once-with-why`).
+///
+/// A check that makes files whose pass answers no more is no fault of the
+/// work: its combination is under test again, by one run of that check with no
+/// saved answer, and it lands once that passed.
 pub(super) fn prove(draft: &mut Draft, prove: &Prove) -> Result<(), Refusal> {
     prove.gate.check(&draft.line)?;
-    for (combination, failed) in prove.unsigned(&draft.line, &draft.turn.at) {
+    let Proven {
+        mut unsigned,
+        again,
+    } = prove.read(&draft.line, &draft.turn.at);
+    // One that ran so already and still names nothing would run without end.
+    let mut runs: Vec<(String, usize, Vec<String>)> = Vec::new();
+    for ((id, run), tasks) in again {
+        let Some(c) = draft.line.candidate(&id) else {
+            continue;
+        };
+        let (ran, tasks): (Vec<String>, Vec<String>) =
+            tasks.into_iter().partition(|task| ran_afresh(c, run, task));
+        if !ran.is_empty() {
+            let system = c.runs[run].system.as_deref();
+            let failed = ran.iter().map(|task| nothing_named(task, system)).collect();
+            unsigned.push((id.clone(), failed));
+        }
+        if !tasks.is_empty() {
+            runs.push((id, run, tasks));
+        }
+    }
+    let mut failed: BTreeMap<String, Vec<FailedTask>> = BTreeMap::new();
+    for (combination, tasks) in unsigned {
+        failed.entry(combination).or_default().extend(tasks);
+    }
+    runs.retain(|(id, ..)| !failed.contains_key(id));
+    for (combination, failed) in failed {
         draft.change(Change::PassUnsigned {
             combination,
             failed,
             window: draft.line.window(prove.gate.rules.parallel),
         });
     }
+    let mut again = BTreeSet::new();
+    for (combination, run, tasks) in runs {
+        if again.insert(combination.clone()) {
+            draft.change(Change::TestedAgain {
+                combination: combination.clone(),
+            });
+        }
+        draft.follow_up(&combination, run, tasks, true);
+    }
     Ok(())
+}
+
+/// The check `task` on `system`, of which a run with no saved answer passed
+/// and left no signed result that a landing can name.
+fn nothing_named(task: &str, system: Option<&str>) -> FailedTask {
+    FailedTask {
+        task: task.into(),
+        hash: String::new(),
+        log: None,
+        flaky: None,
+        system: system.map(str::to_string),
+        not_run: None,
+        failed_by: Vec::new(),
+        failed_by_left_out: 0,
+        unsigned: None,
+        unsigned_pass: Some(
+            "its run passed it and pushed no file of it with a signed result".into(),
+        ),
+        settings: Vec::new(),
+    }
 }
 
 /// The combinations that are ready land, by their commits, which the clone

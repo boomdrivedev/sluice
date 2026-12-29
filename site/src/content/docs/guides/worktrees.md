@@ -108,20 +108,26 @@ refused, and git's error starts with sluice's lines naming the command,
 the revision the branch holds and the one the write would set. Bring
 the worktree level with `git merge --abort` or `git reset --hard`.
 
-sluice counts each command it refuses once for each host, however many
-times it runs, and logs it once. A command that names full revisions
-counts as one command, whatever revisions it names. So a script or a
-timer that sets this host's branch itself shows once, with how many of
-its writes were refused. `sluice status <branch>` and `sluice overview`
-show it until a day passes with none:
+A branch with no remote is this host's alone, so the hook refuses git's
+deletion or rename of it too, and names the command that deletes it once
+its work has landed: [`sluice branch delete`](/reference/commands/#sluice-branch).
+This host's copy of a remote's branch can go once no submission needs it.
+
+Only the one that ran the command is told the command. sluice's records
+hold what its host process found itself: the branch, the two commits, the
+kind of the policy's rule that refused, and whether git wrote, in a sandboxed run
+or outside one. sluice logs git's writes once for each host and counts the
+rest, so a script or a timer that sets this host's branch itself shows
+once, with how many of its writes were refused. `sluice status <branch>`
+and `sluice overview` show it until a day passes with none:
 
 ```console
 $ sluice status main
 main at c43609b · 0 in the queue · testing 0 at once (up to 4)
-sluice refused writes to main in the last day, by commands that are not sluice's:
-  git -C /home/me/app update-ref refs/heads/main <revision> <revision>
+sluice refused writes to main in the last day, by programs that are not sluice:
+  git, under a [branches] table that names the branch
     on build-1: 2024 times, first 2026-10-30T05:50:23Z, last 2026-11-02T16:01:20Z, from 10e4791 to 8079db3
-sluice sets each host's main to each landing itself: stop what runs these
+sluice sets each host's main to each landing itself: stop what writes it
 ```
 
 `sluice status`, `sluice overview` and `sluice protect` warn of such a

@@ -4,13 +4,15 @@
 
 use sluice_seams::{CoveringVerdict, Rev};
 
+use crate::machine::landing::signed::{Names, Trailers};
 use crate::policy::LANDING_SUBJECT;
 use crate::records::{Candidate, Submission};
 
 /// The landing commit's message: the policy's subject, with the submission
 /// filled in, and the verdict it landed on as `Sluice-*` trailers, the
-/// last naming `judged_at`: the revision whose gate judged the submission,
+/// one after them naming `judged_at`: the revision whose gate judged the submission,
 /// which the landing moves the branch from, never a commit of the same push.
+/// Last are the signed results that it rests on, as `names` gives them.
 /// The agent's name is written on one line, so none of its words reads as
 /// a trailer. Under the default subject, a Conventional Commit's is the
 /// first line whole.
@@ -26,6 +28,7 @@ pub fn landing_message(
     sub: &Submission,
     verdict: &Candidate,
     judged_at: &Rev,
+    names: &Names,
 ) -> String {
     format!(
         "{first}\n\
@@ -34,7 +37,8 @@ pub fn landing_message(
          Sluice-From: {agent} ({worktree})\n\
          Sluice-Tested: {tested}\n\
          Sluice-Result: {result}\n\
-         Sluice-Judged-At: {judged_at}\n",
+         Sluice-Judged-At: {judged_at}\n\
+         {signed}",
         first = first_line(subject, to, sub),
         id = sub.id,
         worktree = sub.from.worktree,
@@ -45,6 +49,7 @@ pub fn landing_message(
             verdict.ran as u64,
             verdict.replayed as u64
         ),
+        signed = signed_results(names),
     )
 }
 
@@ -55,13 +60,15 @@ pub fn landing_message(
 /// branch's revision it landed as and its own words
 /// (`a-landing-beside-names-its-own-verdict-passed-with-nothing-run`). No
 /// `Sluice-Tested`: its candidate was never run. It names `judged_at`, the
-/// revision whose gate judged it, as [`landing_message`] does.
+/// revision whose gate judged it, and its `names`, as [`landing_message`]
+/// does.
 pub fn beside_message(
     subject: &str,
     to: &str,
     sub: &Submission,
     covering: &CoveringVerdict,
     judged_at: &Rev,
+    names: &Names,
 ) -> String {
     format!(
         "{first}\n\
@@ -70,7 +77,8 @@ pub fn beside_message(
          Sluice-From: {agent} ({worktree})\n\
          Sluice-Result: {own} beside the queue: no required check reads its changes; \
          covered by the result at {at}, {covered}\n\
-         Sluice-Judged-At: {judged_at}\n",
+         Sluice-Judged-At: {judged_at}\n\
+         {signed}",
         first = first_line(subject, to, sub),
         id = sub.id,
         worktree = sub.from.worktree,
@@ -78,7 +86,50 @@ pub fn beside_message(
         own = verdict_words("passed", 0, 0),
         at = covering.at,
         covered = verdict_words(&covering.result, covering.ran, covering.replayed),
+        signed = signed_results(names),
     )
+}
+
+/// The key of the trailer that names a signed result.
+const SIGNED_RESULT: &str = "Sluice-Signed-Result";
+
+/// The trailers that say what `names` holds, each on a line: one for each
+/// signed result, by its check and then its system, or the one that says that
+/// there is none here.
+fn signed_results(names: &Names) -> String {
+    let line = |value: &str| format!("{SIGNED_RESULT}: {value}\n");
+    match names {
+        Names::None => line("none"),
+        Names::LaterEntry => line("later-entry"),
+        Names::Results(named) => named
+            .iter()
+            .map(|((check, system), hash)| {
+                line(&format!("{}@{system} sha256:{hash}", shown(check)))
+            })
+            .collect(),
+    }
+}
+
+/// The signed results that the trailers of the commit message `message` name.
+/// A value in no form of sluice's names none, and neither does a line that is
+/// in no last paragraph.
+pub fn signed_results_of(message: &str) -> Trailers {
+    let last = message.trim_end().rsplit("\n\n").next().unwrap_or_default();
+    let values = last.lines().filter_map(|line| {
+        let (key, value) = line.split_once(": ")?;
+        (key == SIGNED_RESULT).then_some(value)
+    });
+    values.filter_map(signed_result).collect()
+}
+
+/// `<check>@<system> sha256:<hash>`, as [`signed_results`] writes it.
+fn signed_result(value: &str) -> Option<((String, String), String)> {
+    let (of, hash) = value.rsplit_once(" sha256:")?;
+    let (check, system) = of.rsplit_once('@')?;
+    let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+    let whole = hash.len() == 64 && hash.chars().all(hex);
+    let named = !check.is_empty() && !system.is_empty() && !system.contains(char::is_whitespace);
+    (whole && named).then(|| ((check.into(), system.into()), hash.into()))
 }
 
 /// A verdict's words as a landing commit's `Sluice-Result` opens with
@@ -200,8 +251,94 @@ mod tests {
         Rev("ba5e0c0ffee5e25fea4c0ffee5e25fea4c0ffee5".into())
     }
 
+    /// `a-landing-commit-names-the-signed-result-of-each-check-that-makes-files@1ba0b71e8f78`:
+    /// both messages name each signed result on a line, sorted by check and
+    /// then system, and read back as they were; a value in no form of sluice's
+    /// names none, and neither does a line of the subject or before the last
+    /// paragraph.
+    #[test]
+    fn a_landing_commits_signed_results_read_back() {
+        let of = |check: &str, system: &str, c: &str| {
+            ((check.to_string(), system.to_string()), c.repeat(64))
+        };
+        let named = Trailers::from([
+            of("cli:build", "linux-x64", "b"),
+            of("app:dist", "any", "c"),
+            of("cli:build", "aarch64-darwin", "a"),
+        ]);
+        let covering = CoveringVerdict {
+            at: judged_at(),
+            result: "passed".into(),
+            ran: 3,
+            replayed: 0,
+        };
+        let s = sub(Some(&format!(
+            "a page\n\nSluice-Signed-Result: cli:old@any sha256:{}",
+            "f".repeat(64)
+        )));
+        let both = |names: &Names| {
+            [
+                landing_message(
+                    LANDING_SUBJECT,
+                    "bolt/x",
+                    &s,
+                    &passed(),
+                    &judged_at(),
+                    names,
+                ),
+                beside_message(
+                    LANDING_SUBJECT,
+                    "bolt/x",
+                    &s,
+                    &covering,
+                    &judged_at(),
+                    names,
+                ),
+            ]
+        };
+        for m in both(&Names::Results(named.clone())) {
+            let lines: Vec<&str> = m.lines().filter(|l| l.starts_with(SIGNED_RESULT)).collect();
+            assert_eq!(
+                lines,
+                [
+                    format!("{SIGNED_RESULT}: app:dist@any sha256:{}", "c".repeat(64)),
+                    format!(
+                        "{SIGNED_RESULT}: cli:build@aarch64-darwin sha256:{}",
+                        "a".repeat(64)
+                    ),
+                    format!(
+                        "{SIGNED_RESULT}: cli:build@linux-x64 sha256:{}",
+                        "b".repeat(64)
+                    ),
+                ]
+            );
+            assert_eq!(signed_results_of(&m), named);
+            assert_eq!(
+                signed_results_of(&format!("{m}\nmore words\n")),
+                Trailers::new()
+            );
+        }
+        for (names, word) in [(Names::None, "none"), (Names::LaterEntry, "later-entry")] {
+            for m in both(&names) {
+                assert!(m.ends_with(&format!("\n{SIGNED_RESULT}: {word}\n")), "{m}");
+                assert_eq!(signed_results_of(&m), Trailers::new());
+            }
+        }
+        for value in [
+            "cli:build@linux-x64 sha256:abc".to_string(),
+            format!("cli:build sha256:{}", "a".repeat(64)),
+            format!("cli:build@linux-x64 sha256:{}", "A".repeat(64)),
+            format!("cli:build@linux-x64 {}", "a".repeat(64)),
+            format!("cli:build@linux x64 sha256:{}", "a".repeat(64)),
+            format!("@linux-x64 sha256:{}", "a".repeat(64)),
+        ] {
+            let m = format!("a page\n\n{SIGNED_RESULT}: {value}\n");
+            assert_eq!(signed_results_of(&m), Trailers::new(), "{value}");
+        }
+    }
+
     fn first_line(subject: &str, s: &Submission) -> String {
-        let m = landing_message(subject, "bolt/x", s, &passed(), &judged_at());
+        let m = landing_message(subject, "bolt/x", s, &passed(), &judged_at(), &Names::None);
         m.lines().next().unwrap().to_string()
     }
 
@@ -221,7 +358,14 @@ mod tests {
             ran: 141,
             replayed: 0,
         };
-        let m = beside_message(LANDING_SUBJECT, "bolt/x", &s, &covering, &judged_at());
+        let m = beside_message(
+            LANDING_SUBJECT,
+            "bolt/x",
+            &s,
+            &covering,
+            &judged_at(),
+            &Names::None,
+        );
         assert_eq!(
             m,
             "chore(land): #7 Guide the reader\n\nSluice-Submission: 7\n\
@@ -229,7 +373,8 @@ mod tests {
              Sluice-Result: passed (0 run, 0 replayed) beside the queue: no required check \
              reads its changes; covered by the result at \
              e25fea4c0ffee5e25fea4c0ffee5e25fea4c0ffe, passed (141 run, 0 replayed)\n\
-             Sluice-Judged-At: ba5e0c0ffee5e25fea4c0ffee5e25fea4c0ffee5\n"
+             Sluice-Judged-At: ba5e0c0ffee5e25fea4c0ffee5e25fea4c0ffee5\n\
+             Sluice-Signed-Result: none\n"
         );
     }
 
@@ -239,13 +384,21 @@ mod tests {
     #[test]
     fn the_default_subject_names_the_work_by_its_subject() {
         let s = sub(Some("Batch review cards"));
-        let m = landing_message(LANDING_SUBJECT, "bolt/x", &s, &passed(), &judged_at());
+        let m = landing_message(
+            LANDING_SUBJECT,
+            "bolt/x",
+            &s,
+            &passed(),
+            &judged_at(),
+            &Names::None,
+        );
         assert_eq!(
             m,
             "chore(land): #7 Batch review cards\n\nSluice-Submission: 7\n\
              Sluice-From: crw-1-unit-1 (unit/review)\nSluice-Tested: c1c1\n\
              Sluice-Result: passed (3 run, 0 replayed)\n\
-             Sluice-Judged-At: ba5e0c0ffee5e25fea4c0ffee5e25fea4c0ffee5\n"
+             Sluice-Judged-At: ba5e0c0ffee5e25fea4c0ffee5e25fea4c0ffee5\n\
+             Sluice-Signed-Result: none\n"
         );
     }
 
@@ -263,8 +416,22 @@ mod tests {
             replayed: 0,
         };
         for m in [
-            landing_message("{from}", "bolt/x", &s, &passed(), &judged_at()),
-            beside_message("{from}", "bolt/x", &s, &covering, &judged_at()),
+            landing_message(
+                "{from}",
+                "bolt/x",
+                &s,
+                &passed(),
+                &judged_at(),
+                &Names::None,
+            ),
+            beside_message(
+                "{from}",
+                "bolt/x",
+                &s,
+                &covering,
+                &judged_at(),
+                &Names::None,
+            ),
         ] {
             assert_eq!(m.lines().next(), Some("Sluice-Judged-At: beef"), "{m}");
             let (_, last) = m.trim_end().rsplit_once("\n\n").unwrap();
@@ -325,14 +492,15 @@ mod tests {
             (LANDING_SUBJECT, format!("chore(land): #7 {folded}")),
             ("land {from} on {to}", format!("land {folded} on bolt/x")),
         ] {
-            let m = landing_message(form, "bolt/x", &s, &passed(), &judged_at());
+            let m = landing_message(form, "bolt/x", &s, &passed(), &judged_at(), &Names::None);
             assert_eq!(
                 m,
                 format!(
                     "{first}\n\nSluice-Submission: 7\n\
                      Sluice-From: crw-1-unit-1 (unit/review)\nSluice-Tested: c1c1\n\
                      Sluice-Result: passed (3 run, 0 replayed)\n\
-                     Sluice-Judged-At: ba5e0c0ffee5e25fea4c0ffee5e25fea4c0ffee5\n"
+                     Sluice-Judged-At: ba5e0c0ffee5e25fea4c0ffee5e25fea4c0ffee5\n\
+             Sluice-Signed-Result: none\n"
                 )
             );
             let named: Vec<&str> = m
@@ -379,8 +547,22 @@ mod tests {
         ] {
             let s = sub(Some(subject));
             for m in [
-                landing_message(LANDING_SUBJECT, "bolt/x", &s, &passed(), &judged_at()),
-                beside_message(LANDING_SUBJECT, "bolt/x", &s, &covering, &judged_at()),
+                landing_message(
+                    LANDING_SUBJECT,
+                    "bolt/x",
+                    &s,
+                    &passed(),
+                    &judged_at(),
+                    &Names::None,
+                ),
+                beside_message(
+                    LANDING_SUBJECT,
+                    "bolt/x",
+                    &s,
+                    &covering,
+                    &judged_at(),
+                    &Names::None,
+                ),
             ] {
                 let (line, trailers) = m.split_once("\n\n").unwrap();
                 assert_eq!(line, first);

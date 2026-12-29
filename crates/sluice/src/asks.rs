@@ -785,11 +785,15 @@ fn asked_check(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i3
         wait,
         timeout,
         status: false,
+        again,
         json,
     }) = &cli.command
     else {
         return None;
     };
+    if checks.is_empty() {
+        return Some(crate::check::unnamed(out).unwrap_or(crate::USAGE));
+    }
     if let Some(code) = settings_read(*json, out, err) {
         return Some(code);
     }
@@ -799,6 +803,7 @@ fn asked_check(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i3
         branch: branch.clone(),
         wait: *wait,
         json: *json,
+        again: *again,
     };
     let (skipped, sleep, skip) = paced(cli);
     let (clock, pause): (&dyn sluice_core::Clock, &dyn crate::Pause) = match skip {

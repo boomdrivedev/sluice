@@ -20,7 +20,7 @@ use sluice_seams::{Job, Launch, Setting};
 use super::app::{App, Bearer, Call, Repo};
 use super::keyless::Identity;
 use super::workflows;
-use crate::pool_hand_over::{statement_in, verified, RunInputs, Start};
+use crate::pool_hand_over::{verified, RunInputs, Start};
 use crate::profiles::checks::{Asked, Gone, Handed, Launcher, Signed};
 use crate::profiles::pushed_refs::remote_url;
 
@@ -176,6 +176,11 @@ pub(crate) fn field(kind: &(String, Setting), key: &str) -> Result<String> {
     }
 }
 
+/// The ref that the workflow of a pool with this signer runs on.
+pub(crate) fn ref_of(signer: &(String, Setting)) -> String {
+    field(signer, "ref").unwrap_or_else(|_| "refs/heads/main".into())
+}
+
 /// The branch a ref names: `refs/heads/main` is `main`.
 pub(crate) fn branch_of(git_ref: &str) -> &str {
     git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref)
@@ -210,6 +215,7 @@ fn start_of(launch: &Launch) -> Start {
             revision: launch.combination.clone(),
             checks: launch.checks.clone(),
             since: launch.since.clone(),
+            always: launch.always.clone(),
             system: launch.system.clone(),
             no_replay: launch.no_replay,
         },
@@ -220,7 +226,7 @@ impl Launcher for Actions {
     fn launch(&self, launch: &Launch) -> Result<()> {
         let repo = self.repo(launch.remote.as_deref())?;
         let workflow = workflow(&launch.kind)?;
-        let git_ref = field(&launch.signer, "ref").unwrap_or_else(|_| "refs/heads/main".into());
+        let git_ref = ref_of(&launch.signer);
         let inputs = json!(start_of(launch).inputs()?);
         self.dispatch(&repo, &workflow, branch_of(&git_ref), inputs)
     }
@@ -309,13 +315,12 @@ impl Launcher for Actions {
             return Ok(None);
         }
         let by = field(asked.signer, "workflow")?;
-        let on = field(asked.signer, "ref").unwrap_or_else(|_| "refs/heads/main".into());
+        let on = ref_of(asked.signer);
         let identity = Identity::workflow(&repo.owner, &repo.name, &by, &on);
         let mut signed = None;
         for bundle in signed_bundles(&self.app, &repo, id).map_err(gone)? {
             let bundle = bundle.map_err(gone)?;
-            let read = statement_in(&bundle)
-                .and_then(|s| verified(&bundle, &s, &identity, &asked.of))
+            let read = verified(&bundle, &identity, &asked.of)
                 .map(|run| Box::new(Signed { run, bundle }))
                 .map_err(|e| format!("its signed result counts for nothing: {e:#}"));
             let counts = read.is_ok();
@@ -333,6 +338,7 @@ impl Launcher for Actions {
         Ok(Some(Handed {
             signed,
             at: run["html_url"].as_str().map(String::from),
+            commit: run["head_sha"].as_str().map(sluice_seams::Rev::new),
         }))
     }
 }
@@ -371,6 +377,7 @@ mod tests {
             combination: rev('b'),
             checks: vec!["#gate".into()],
             since: Some(rev('a')),
+            always: Vec::new(),
             system: Some("macos-arm64".into()),
             no_replay: false,
             claim: "pool/forge/7".into(),
@@ -446,6 +453,7 @@ mod tests {
                 revision: rev('b'),
                 checks: vec!["#gate".into()],
                 since: Some(rev('a')),
+                always: Vec::new(),
                 system: Some("macos-arm64".into()),
                 no_replay: false,
             }
@@ -657,7 +665,7 @@ mod tests {
                 }
                 let run = |id: u64, n: u64, status: &str| {
                     json!({ "id": id, "display_title": format!("sluice pool/forge/{n}"),
-                            "status": status,
+                            "status": status, "head_sha": "d".repeat(40),
                             "html_url": format!("https://github.com/o/r/actions/runs/{id}") })
                 };
                 if path.starts_with(&format!("{repo}/actions/workflows/sluice.yml/runs")) {
@@ -758,6 +766,7 @@ mod tests {
             let why = |signer: &(String, Setting), claim: &str| {
                 let got = handed(signer, claim).unwrap().expect("a run that ended");
                 assert!(got.at.unwrap().contains("/actions/runs/"));
+                assert_eq!(got.commit, Some(rev('d')));
                 got.signed.expect_err("no result of this run")
             };
             let said = why(&signer, "pool/forge/10");

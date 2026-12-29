@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use livestore_schema::Event;
 use serde_json::Value;
-use sluice_events::{v1, v2, v3, v4, v5, v6, v7};
+use sluice_events::{v1, v2, v3, v4, v5, v6, v7, v8};
 use weir_schema::{check, Difference, Form, How, Outputs};
 
 fn events() -> PathBuf {
@@ -568,4 +568,31 @@ fn the_quarantines_fields() {
             );
         }
     }
+}
+
+/// Each example of the three events that version 8 grew reads back, and an
+/// event with no word of the field that was added reads and leaves it unsaid.
+#[test]
+fn an_event_without_the_added_fields_reads() {
+    reads_and_writes_back_of::<v8::RunFinished>(8, "RunFinished");
+    reads_and_writes_back_of::<v8::CheckRequested>(8, "CheckRequested");
+    reads_and_writes_back_of::<v8::RunLost>(8, "RunLost");
+    let without = |event: &str, field: &str| {
+        let mut example = published::file(8, event)["examples"][0].clone();
+        example.as_object_mut().unwrap().remove(field);
+        example
+    };
+    let run = without("RunFinished", "files_pushed");
+    let read: v8::RunFinished = serde_json::from_value(run.clone()).unwrap();
+    assert_eq!(read.files_pushed, None);
+    assert_eq!(serde_json::to_value(&read).unwrap(), run);
+    let ask = without("CheckRequested", "run_again");
+    let read: v8::CheckRequested = serde_json::from_value(ask.clone()).unwrap();
+    assert_eq!(read.run_again, None);
+    assert_eq!(serde_json::to_value(&read).unwrap(), ask);
+    let mut lost = without("RunLost", "none");
+    lost["reason"] = "push_failed".into();
+    let read: v8::RunLost = serde_json::from_value(lost.clone()).unwrap();
+    assert!(matches!(read.reason, v8::RunLostReason::PushFailed));
+    assert_eq!(serde_json::to_value(&read).unwrap(), lost);
 }

@@ -29,6 +29,7 @@
 pub mod connected;
 pub mod event_refused;
 mod remote;
+mod spelling;
 pub mod too_large;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +39,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
 use sluice_events::Event;
+pub use spelling::Spelling;
 
 mod own;
 
@@ -308,6 +311,10 @@ pub struct ResultAsk {
     /// gate or command asks it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     every: bool,
+    /// The results of the runs by `--again` alone, which every other ask
+    /// leaves out: they answer for no key and weigh in none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    again: bool,
 }
 
 /// What a line of the results log is matched by: its task, hash and
@@ -320,6 +327,8 @@ struct Matched {
     hash: String,
     #[serde(default)]
     combination: String,
+    #[serde(default)]
+    again: bool,
 }
 
 impl ResultAsk {
@@ -360,6 +369,18 @@ impl ResultAsk {
         self
     }
 
+    /// The same, of the runs by `--again` alone.
+    pub fn of_again(mut self) -> ResultAsk {
+        self.again = true;
+        self
+    }
+
+    /// Whether it asks for the results of a run that was asked for with
+    /// `--again` or not, as `again` says.
+    pub fn takes(&self, again: bool) -> bool {
+        self.every || self.again == again
+    }
+
     /// Whether a line of `task` at `hash` on `combination` is asked for.
     pub fn matches(&self, task: &str, hash: &str, combination: &str) -> bool {
         self.every
@@ -380,7 +401,7 @@ impl ResultAsk {
             let Ok(m) = serde_json::from_slice::<Matched>(line) else {
                 continue;
             };
-            if self.matches(&m.task, &m.hash, &m.combination) {
+            if self.takes(m.again) && self.matches(&m.task, &m.hash, &m.combination) {
                 out.extend_from_slice(line);
                 if !line.ends_with(b"\n") {
                     out.push(b'\n');
@@ -1035,6 +1056,9 @@ pub struct RunRequest {
     /// against; `None` when that revision is covered by no verdict, so
     /// every required check is affected.
     pub since: Option<Rev>,
+    /// The tasks of its checks that run whether or not anything since
+    /// `since` affects them; empty where `since` is `None`.
+    pub always: Vec<String>,
     /// The paths a worktree holds beyond `revision`, its uncommitted and
     /// untracked files, which count among what the run changed since
     /// `since`. Empty for a checkout sluice made, which holds nothing beyond
@@ -1062,6 +1086,9 @@ pub struct RunRequest {
     /// The system the run is for, by the policy's name; `None` when the
     /// gate names none, or the policy no systems.
     pub system: Option<String>,
+    /// Whether the run's files are pushed once it ends, so that the runner
+    /// keeps them in the checkout alone, where no other run writes them.
+    pub pushes: bool,
 }
 
 /// A run started on a pool: one job, on the runner its system names,
@@ -1090,6 +1117,9 @@ pub struct Launch {
     /// The revision that the affected checks are taken against; `None` runs
     /// every one.
     pub since: Option<Rev>,
+    /// The tasks of its checks that run whether or not anything since
+    /// `since` affects them.
+    pub always: Vec<String>,
     pub system: Option<String>,
     /// Whether every check runs, with no result replayed.
     pub no_replay: bool,
@@ -1266,9 +1296,13 @@ pub struct NotRun {
 /// each ran task the check profile read a record of and found its key not
 /// borne out by the tree for any cause but a missing record: it is in
 /// neither other list, and the submission blamed for it says why.
+/// `makes_files` holds each proven check whose task declares outputs, read
+/// from the record that its key is the hash of; a pass of one that ran and
+/// left no file is in `unkept`, not in `proven`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Proof {
     pub proven: Vec<String>,
+    pub makes_files: Vec<String>,
     pub unkept: Vec<NotRun>,
     pub unkept_replays: Vec<NotRun>,
     pub refused: Vec<Refused>,
@@ -1508,8 +1542,9 @@ pub trait Tests {
     /// What of `limits` this host cannot meet, in words. First what its
     /// executor cannot hold, the executor kind, memory or network, as
     /// [`Tests::start`] would refuse it, which looks at nothing of the
-    /// host; then, where `limits.docker` asks for one, a container engine
-    /// that answers: the places it looked and what each said. `None` when
+    /// host; then whether it can keep its credentials from a run at all,
+    /// which every run asks of it; then, where `limits.docker` asks for one,
+    /// a container engine that answers: the places it looked and what each said. `None` when
     /// it meets them all, with no engine looked for where none is asked. It
     /// reads only what the executor can see on the host for itself, where
     /// the run would reach it, and runs nothing of the repository's.
@@ -1561,6 +1596,12 @@ pub trait Tests {
     /// is its claim (`a-pools-job-start-is-its-claim-and-a-lost-job-lapses`).
     fn launch(&self, launch: &Launch) -> Result<()> {
         anyhow::bail!("no pool is bound for {}", launch.pool)
+    }
+
+    /// The branch that the workflow of a pool whose signer is `signer` runs
+    /// from; none for a pool with no workflow.
+    fn workflow_branch(&self, _signer: &(String, Setting)) -> Option<String> {
+        None
     }
 
     /// Why this host can ask no pool of `kind` anything; none where it can.
@@ -1627,9 +1668,34 @@ pub trait Tests {
     /// key, alone or followed by `.` and an ending, as a pool's run job hands
     /// them to its sign job, which pushes them
     /// (`a-run-ends-with-the-push-of-its-cache-entries@62a8b66bb680`). A
-    /// profile whose runner makes no such file keeps nothing.
+    /// check whose task declares no outputs makes no file, whatever the
+    /// runner archives of it, and a profile whose runner makes no such file
+    /// keeps nothing.
     fn keep_files(&self, _run: &RunHandle, _report: &RunReport, _dir: &Path) -> Result<()> {
         Ok(())
+    }
+
+    /// The files that the checks of `report`, run `run`'s, made, by each
+    /// check's key, as [`Tests::keep_files`] names them, each with the
+    /// SHA-256 of its bytes. Nothing is copied.
+    fn files(
+        &self,
+        _run: &RunHandle,
+        _report: &RunReport,
+    ) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
+        Ok(BTreeMap::new())
+    }
+
+    /// How far the end of run `run`, finished, is, on a branch that pushes
+    /// each run's files. The first ask starts it, and returns at once: its
+    /// files taken as [`Tests::keep_files`] takes them, its results signed
+    /// and each file named in them, and the push run once. Each later ask
+    /// reads how far that is. An end that this host stopped at is done from
+    /// its start again, since the signature that it made is on no record. An
+    /// error is a [`too_large::ResultTooLarge`], or an end that could not
+    /// start.
+    fn end(&self, run: &RunHandle, _ending: &RunEnding<'_>) -> Result<Ending> {
+        anyhow::bail!("this check profile pushes no file of {}", run.0)
     }
 
     /// Which keys of `report`, a pool's run job's, the tree of `revision`
@@ -1637,11 +1703,14 @@ pub trait Tests {
     /// ([`Tests::keep_proof`]), read as [`Tests::proven`] reads a run's
     /// own, the runner taken from `tests`, the policy's `[tests]` at the
     /// branch's revision, never from the run job: nothing of the
-    /// combination runs. A profile that proves nothing so handed over
-    /// proves none.
+    /// combination runs. `files` is what it kept of the checks' files
+    /// ([`Tests::keep_files`]), and a pass that makes files and has none
+    /// there is unkept. A profile that proves nothing so handed over proves
+    /// none.
     fn proven_from(
         &self,
         _dir: &Path,
+        _files: &Path,
         _revision: &Rev,
         _tests: &Settings,
         _report: &RunReport,
@@ -1760,6 +1829,34 @@ pub trait Tests {
     fn equip(&self, _equip: &Equip) -> Result<Equipped> {
         Ok(Equipped::default())
     }
+}
+
+/// What ends a run on a branch that pushes each run's files
+/// (`a-run-takes-the-same-steps-on-every-machine@3b672e481dce`).
+pub struct RunEnding<'a> {
+    pub branch: &'a str,
+    /// The run's report, whose passes made the files.
+    pub report: &'a RunReport,
+    /// The results to sign, one JSON document per line, none of which names
+    /// a file yet.
+    pub lines: &'a [u8],
+    /// The policy's push, as written.
+    pub push: &'a str,
+    /// Makes the checkout of the branch's current revision that the push
+    /// runs in. Asked once, as the end starts.
+    pub checkout: &'a dyn Fn() -> Result<Place>,
+}
+
+/// How far the end of a run is ([`Tests::end`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// Its files are being taken, signed or pushed.
+    Going,
+    /// Its files are pushed, with these signed results, of which the first
+    /// names them.
+    Pushed(Vec<SignedRun>),
+    /// The push failed, in its words, and nothing is signed.
+    Failed(String),
 }
 
 /// How far a working copy is equipped. A working copy sluice only reads
@@ -1940,14 +2037,19 @@ pub struct TasksHeld {
     /// The tasks it names that the runner keeps out of its CI mode, which
     /// no run runs; empty unless the ask was for what a run runs alone.
     pub kept_out: Vec<String>,
+    /// The tasks among `tasks` that declare outputs, so that a pass of one
+    /// makes files, whatever the runner archives of the others. A runner
+    /// that lists no outputs names none.
+    pub makes_files: Vec<String>,
 }
 
 impl TasksHeld {
-    /// `check` as its own one task.
+    /// `check` as its own one task, which makes no file.
     pub fn itself(check: &str) -> TasksHeld {
         TasksHeld {
             tasks: vec![check.to_string()],
             kept_out: Vec::new(),
+            makes_files: Vec::new(),
         }
     }
 }
@@ -2519,6 +2621,9 @@ pub trait Branch {
     /// a profile that writes as whoever pushes the branch reads it by.
     fn commit(&self, branch: &str, commit: &LandingCommit) -> Result<Rev>;
 
+    /// The message of the commit `rev`, whole, read on the host alone.
+    fn message(&self, rev: &Rev) -> Result<String>;
+
     /// Whether `rev` is `tip` or in its history: a landing found under a
     /// branch moved again since.
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool>;
@@ -2578,6 +2683,26 @@ pub trait Branch {
     /// is free.
     fn revisions_of(&self, name: &str) -> Result<Vec<Rev>> {
         Ok(self.held(name)?.into_iter().collect())
+    }
+
+    /// Which spellings of a branch's name are one ref on this host, as the
+    /// host itself finds it in the file system that keeps its refs, never by a
+    /// setting that whoever writes a ref can change.
+    fn spelling(&self) -> Result<Spelling> {
+        Ok(Spelling::Exact)
+    }
+
+    /// Every branch in the host's own refs, by the name that it is kept
+    /// under; asked only where [`Branch::spelling`] joins names.
+    fn names(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// The branch that this host holds, in its own refs or as a remote's last
+    /// fetched, that `branch` is in another spelling; `None` where one is held
+    /// under the name `branch` itself, and where names are exact.
+    fn spelled(&self, _branch: &str) -> Result<Option<String>> {
+        Ok(None)
     }
 
     /// Move the branch aside to the free name `to` as `by`, its lead, only
@@ -3539,9 +3664,9 @@ pub struct SignedRun {
     pub payload: String,
     /// Each signature, with the key that made it where the signer names it.
     pub signatures: Vec<(Option<String>, String)>,
-    /// The Sigstore bundle that proves the signature of a workflow, as base64
-    /// of its JSON without its envelope, whose parts are the fields here.
-    pub bundle: Option<String>,
+    /// What proves the signature of a workflow, Sigstore's verification
+    /// material; `None` for a key's.
+    pub material: Option<serde_json::Value>,
 }
 
 /// A decision that waits for the order of its store, which the cloud gives.
@@ -4152,6 +4277,10 @@ pub trait State {
     /// holds what this gives. A computer with no key fails, and one result
     /// that no statement can hold is a [`too_large::ResultTooLarge`].
     fn signed(&self, branch: &str, lines: &[u8]) -> Result<Signed>;
+
+    /// `runs`, signed results of `branch` that this computer signed, with
+    /// what the branch's gate reads of them, as [`State::signed`] gives it.
+    fn counted(&self, branch: &str, runs: Vec<SignedRun>) -> Result<Signed>;
 
     /// The folder of this computer that keeps what failed runs printed, each
     /// under its digest ([`Printed::located`]), readable with no sluice

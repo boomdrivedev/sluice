@@ -76,6 +76,14 @@
 //! [conflicts]
 //! early_check = true
 //! early_check_interval = "5m"
+//!
+//! [credentials]
+//! deny = ["~/.config/acme/deploy-key"]
+//!
+//! [[credentials.give]]
+//! repository = "~/code/acme"
+//! file = "~/.config/acme/registry-reads"
+//! variable = "ACME_REGISTRY_FILE"
 //! ```
 //!
 //! `reserved` keeps that many runs of the bound for submissions, which
@@ -132,6 +140,13 @@
 //! minutes where unset and a minute at least
 //! (`sluice-host-alone-fetches-and-only-when-an-act-asks@bc314639bc63`,
 //! items 1 and 5): [`Clones`], [`Instance::early_check`].
+//!
+//! `[credentials] deny` adds files and folders to the list of what no check
+//! on the host reaches ([`crate::credentials::LIST`]), which nothing takes
+//! from. Each `[[credentials.give]]` is a credential made for the checks of
+//! one repository: its `file`, and the `variable` that tells the runs of
+//! `repository` alone its path. A file that the list holds is refused there
+//! (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
 //!
 //! Branch protection's hook reads only `[forge]`, how sluice reaches a
 //! branch's remote, and passes over every other table and field, known
@@ -192,6 +207,9 @@ pub struct Instance {
     /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@bc314639bc63`,
     /// item 5).
     pub early_check: Option<Duration>,
+    /// What the host adds to the credentials that no check reaches, and
+    /// what it gives the checks of one repository, `[credentials]`.
+    pub credentials: Credentials,
     /// The machine this process runs on: [`Machine::Shared`] wherever the
     /// host's settings are read, since no setting names it, and
     /// [`Machine::RunsOwn`] only where a pool's job states it
@@ -215,6 +233,36 @@ pub enum Machine {
     /// A machine made for this one run and gone after it, which
     /// `sluice job run --own-machine` states.
     RunsOwn,
+}
+
+/// The host's `[credentials]` table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Credentials {
+    /// Files and folders that no check reaches, beside sluice's own list.
+    pub deny: Vec<PathBuf>,
+    /// The credentials made for the checks of one repository.
+    pub give: Vec<Given>,
+}
+
+/// One `[[credentials.give]]`: a credential made for the checks of one
+/// repository, which sluice never reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Given {
+    /// The repository's folder, or its common git directory.
+    pub repository: PathBuf,
+    pub file: PathBuf,
+    /// The variable that gives a run the file's path.
+    pub variable: String,
+}
+
+impl Given {
+    /// Whether it is given to the repository whose common directory is
+    /// `common`.
+    pub fn is_for(&self, common: &Path) -> bool {
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let common = real(common);
+        real(&self.repository) == common || real(&self.repository.join(".git")) == common
+    }
 }
 
 /// The host's `[clones]` table: the folder of the host's one clone of
@@ -311,6 +359,15 @@ pub fn this_system() -> (&'static str, &'static str) {
     (std::env::consts::OS, std::env::consts::ARCH)
 }
 
+/// [`this_system`] by Nix's name for it, such as `aarch64-darwin`: the name
+/// that a signed run gives its platform, which a reader outside the repository
+/// knows (`every-record-a-signer-signs-is-a-kind-from-in-totos-catalogue`).
+pub fn this_platform() -> String {
+    let (os, arch) = this_system();
+    let os = if os == "macos" { "darwin" } else { os };
+    format!("{arch}-{os}")
+}
+
 /// The host's `[forge]` table: the app sluice is on the forge, how this
 /// host gives sluice its token, which no repository holds, and how often a
 /// branch's open pull requests are asked for while nothing on the host moves.
@@ -377,6 +434,28 @@ struct ConfigForm {
     clones: ClonesForm,
     #[serde(default)]
     conflicts: ConflictsForm,
+    #[serde(default)]
+    credentials: CredentialsForm,
+}
+
+/// `[credentials]` as the file writes it.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct CredentialsForm {
+    #[serde(default)]
+    deny: Vec<String>,
+    /// Each read on its own, so what is wrong with one is named by its
+    /// place among them.
+    #[serde(default)]
+    give: Vec<toml::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GivenForm {
+    repository: String,
+    file: String,
+    variable: String,
 }
 
 /// `[clones]` as the file writes it.
@@ -649,6 +728,15 @@ impl Instance {
             form.conflicts.early_check_interval,
             "[conflicts] early_check_interval",
         )?;
+        let own = signing
+            .iter()
+            .map(|s| s.key.as_path())
+            .chain(match forge.as_ref().map(|f| &f.source) {
+                Some(Source::Key(key)) => Some(key.as_path()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let credentials = credentials(form.credentials, &own, &caches, home)?;
         Ok(Instance {
             bound,
             reserved,
@@ -664,6 +752,7 @@ impl Instance {
             managed: form.daemon.managed.unwrap_or(false),
             clones,
             early_check,
+            credentials,
             machine: Machine::Shared,
         })
     }
@@ -706,6 +795,7 @@ impl Instance {
             managed: false,
             clones: Clones::default(),
             early_check: None,
+            credentials: Credentials::default(),
             machine: Machine::Shared,
         })
     }
@@ -731,7 +821,7 @@ impl Instance {
     /// reserve, the cores and memory sluice may use and the systems; `[forge]`;
     /// `[signing]`; `[peers]`; `[deliveries]` for the span an outcome is
     /// owed; `[telemetry]`, compared whole; `[daemon]`;
-    /// `[[caches]]`; `[clones]`; `[conflicts]`. What a process
+    /// `[[caches]]`; `[clones]`; `[conflicts]`; `[credentials]`. What a process
     /// that took `other` up says it took up, and, where one of [`AFRESH`]
     /// is among them, takes up only by starting afresh
     /// (`host-settings-apply-from-the-next-round`).
@@ -762,6 +852,7 @@ impl Instance {
             ("[[caches]]", self.caches != other.caches),
             ("[clones]", self.clones != other.clones),
             ("[conflicts]", self.early_check != other.early_check),
+            ("[credentials]", self.credentials != other.credentials),
         ]
         .into_iter()
         .filter_map(|(table, differs)| differs.then_some(table))
@@ -991,6 +1082,94 @@ fn caches(forms: Vec<toml::Value>, home: Option<&Path>) -> Result<Vec<HostCache>
         });
     }
     Ok(out)
+}
+
+/// The host's `[credentials]`, `~/` expanded in each path; refused, naming
+/// the key, where a path is neither absolute nor under `~/`, where `deny`
+/// names a folder that holds the home, and where a `give` names a file that
+/// no check reaches, by the list, by `deny` or as one of sluice's `own`
+/// keys, or a variable that is set already.
+fn credentials(
+    form: CredentialsForm,
+    own: &[&Path],
+    caches: &[HostCache],
+    home: Option<&Path>,
+) -> Result<Credentials> {
+    let path = |which: &str, p: &str| -> Result<PathBuf> {
+        match (p.strip_prefix("~/"), home) {
+            (Some(rest), Some(home)) => Ok(home.join(rest)),
+            (Some(_), None) => bail!("{which} {p}: no home directory to expand ~ in"),
+            (None, _) if Path::new(p).is_absolute() => Ok(PathBuf::from(p)),
+            (None, _) => bail!("{which} {p:?} must be an absolute path, or one under ~/"),
+        }
+    };
+    let mut deny = Vec::new();
+    for text in &form.deny {
+        let at = path("[credentials] deny", text)?;
+        if home.is_some_and(|h| h.starts_with(&at)) {
+            bail!(
+                "[credentials] deny {text:?} holds the whole home, which each check needs: name \
+                 the credential's own file or folder"
+            );
+        }
+        deny.push(at);
+    }
+    let mut give: Vec<Given> = Vec::new();
+    for (i, value) in form.give.into_iter().enumerate() {
+        let which = format!("the {} [[credentials.give]]", ordinal(i + 1));
+        let form: GivenForm = value
+            .try_into()
+            .map_err(|e: toml::de::Error| anyhow!("{which}: {}", e.message().trim()))?;
+        let file = path(&format!("{which} file"), &form.file)?;
+        let kept = crate::credentials::listed(&file, home)
+            .map(str::to_string)
+            .or_else(|| {
+                own.iter()
+                    .any(|k| *k == file)
+                    .then(|| "sluice's own keys".to_string())
+            })
+            .or_else(|| {
+                deny.iter()
+                    .any(|k| file.starts_with(k) || k.starts_with(&file))
+                    .then(|| "[credentials] deny".to_string())
+            });
+        if let Some(kept) = kept {
+            bail!(
+                "{which} file {:?} is of {kept}, which no check reaches: make a credential for \
+                 the checks, one that only reads, in a file of its own",
+                form.file
+            );
+        }
+        let name = form.variable;
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        if name.is_empty() || !name.chars().all(plain) {
+            bail!("{which} variable {name:?} is no name of a variable");
+        }
+        if crate::profiles::checks::sets_itself(&name)
+            || crate::credentials::AGENT_VARIABLES.contains(&name.as_str())
+        {
+            bail!("{which} variable {name} is one that sluice decides for every run itself");
+        }
+        if caches.iter().any(|c| c.env.contains_key(&name)) {
+            bail!("{which} variable {name} is set by a [[caches]] too: a variable has one value");
+        }
+        let given = Given {
+            repository: path(&format!("{which} repository"), &form.repository)?,
+            file,
+            variable: name,
+        };
+        if give
+            .iter()
+            .any(|g| g.variable == given.variable && g.repository == given.repository)
+        {
+            bail!(
+                "{which} variable {} is given that repository already: a variable has one value",
+                given.variable
+            );
+        }
+        give.push(given);
+    }
+    Ok(Credentials { deny, give })
 }
 
 /// The settings file's text; none where there is no file.
@@ -2046,6 +2225,8 @@ mod tests {
                 "HOME",
                 "LC_ALL",
                 "PROTO_HOME",
+                "MOON_BUILTIN_REGISTRY_NAMESPACE",
+                "PROTO_BUILTIN_REGISTRY_NAMESPACE",
                 "NIX_CONFIG",
                 "DEVENV_CORES",
                 "DEVENV_MAX_JOBS",
@@ -2179,6 +2360,62 @@ mod tests {
         })
     }
 
+    /// A `[credentials]` that sluice cannot honour is refused, naming the
+    /// key: a relative path, a `deny` of the whole home, and a `give` of a
+    /// file that the list, `deny` or sluice's own keys hold, or of a variable
+    /// that is set already. So nothing takes a place from the list.
+    #[test]
+    fn a_credential_the_settings_cannot_give_is_refused() {
+        let read = |text: &str| {
+            Instance::from_text(
+                text,
+                None,
+                4,
+                4,
+                HostMemory::all(16 << 30),
+                Some(Path::new("/no-such-folder/me")),
+            )
+        };
+        let give = |file: &str, variable: &str| {
+            format!(
+                "[[caches]]\ndir = \"/c\"\nenv = {{ CACHE = \"x\" }}\n\n\
+                 [credentials]\ndeny = [\"~/.acme/deploy\"]\n\n[[credentials.give]]\n\
+                 repository = \"~/code/acme\"\nfile = {file:?}\nvariable = {variable:?}\n"
+            )
+        };
+        assert_eq!(
+            read(&give("~/.acme/reads", "ACME_FILE"))
+                .unwrap()
+                .credentials
+                .give
+                .len(),
+            1
+        );
+        for (text, says) in [
+            (
+                "[credentials]\ndeny = [\"key\"]\n".into(),
+                "must be an absolute path",
+            ),
+            (
+                "[credentials]\ndeny = [\"~/\"]\n".into(),
+                "holds the whole home",
+            ),
+            ("[credentials]\nopen = [\"~/.ssh\"]\n".into(), "open"),
+            (give("~/.ssh/id_ed25519", "A"), "the keys of ssh"),
+            (give("~/.config", "A"), "which no check reaches"),
+            (give("/etc/nix/netrc", "A"), "git's sign-ins"),
+            (give("~/.acme/deploy/key", "A"), "[credentials] deny"),
+            (give("reads", "A"), "must be an absolute path"),
+            (give("~/.acme/reads", "PATH"), "PATH"),
+            (give("~/.acme/reads", "SSH_AUTH_SOCK"), "SSH_AUTH_SOCK"),
+            (give("~/.acme/reads", "CACHE"), "[[caches]]"),
+            (give("~/.acme/reads", "A B"), "no name of a variable"),
+        ] {
+            let refused = format!("{:#}", read(&text).unwrap_err());
+            assert!(refused.contains(says), "{text}: {refused}");
+        }
+    }
+
     /// The file the module renders with `forge.credential` set reads as the
     /// app, the command and its arguments in their order, no key, and
     /// the discovery.
@@ -2292,6 +2529,14 @@ mod tests {
                         refresh: Some(Duration::from_secs(600)),
                     },
                     early_check: Some(Duration::from_secs(900)),
+                    credentials: Credentials {
+                        deny: vec![home.join(".config/acme/deploy-key")],
+                        give: vec![Given {
+                            repository: home.join("code/acme"),
+                            file: home.join(".config/acme/registry-reads"),
+                            variable: "ACME_REGISTRY_FILE".into(),
+                        }],
+                    },
                     machine: Machine::Shared,
                 }
             );

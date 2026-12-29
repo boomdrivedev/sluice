@@ -138,7 +138,7 @@ fn work_lands_event_by_event() {
         assert_eq!(found.len(), 1);
         let proven = read::signed(&Of(&store), &found).unwrap();
         assert_eq!(proven.len(), 1);
-        assert_eq!(proven[0].signer, "studio");
+        assert_eq!(proven[0].1.signer, "studio");
         let printed = read::outputs(&Of(&store), &main, "studio").unwrap();
         assert_eq!(printed[0].run, "c1/0");
 

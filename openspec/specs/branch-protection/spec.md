@@ -14,8 +14,8 @@ value that branch's ref holds on the host before the write and the
 value it would hold after. On a branch whose policy names a remote, it
 SHALL fetch nothing and SHALL NOT compare the write with the remote's
 revision. A write that leaves every protected branch at the value it
-held SHALL pass; one that changes a protected branch's value, or
-deletes it while anything still needs it, SHALL be refused (1, 124).
+held SHALL pass; one that changes a protected branch's value SHALL be
+refused (1, 124).
 
 #### Scenario: A reset to where the copy stands passes
 - **WHEN** `bolt/x` names `remote = "origin"`, the host's `bolt/x` is at `2111d21` while origin's is at `8079db3`, and someone runs `git reset --hard` in a worktree that has checked out `bolt/x`
@@ -27,11 +27,127 @@ deletes it while anything still needs it, SHALL be refused (1, 124).
 
 #### Scenario: A move of the copy to the remote's revision is refused
 - **WHEN** the host's `bolt/x` is at `10e4791`, origin's is at `8079db3`, and someone runs `git update-ref refs/heads/bolt/x 8079db3`
-- **THEN** git fails, the host's `bolt/x` is still `10e4791`, and the branch's log has one `protected` line from `10e4791` to `8079db3` naming the `git update-ref` command
+- **THEN** git fails, the host's `bolt/x` is still `10e4791`, and the branch's log has one `protected` line from `10e4791` to `8079db3`, by git
 
 #### Scenario: A branch with no remote is judged the same way
 - **WHEN** `bolt/x` has no `remote` and someone runs `git reset --hard` in a worktree on it, then `git reset --hard unit/a` there
 - **THEN** the first passes, the second is refused, and `bolt/x` is where it was
+
+### Requirement: sluice alone deletes a branch in the host's own files
+
+The protection SHALL refuse a deletion of a protected branch whose policy
+names no remote, whether a submission needs the branch or not. It SHALL
+refuse one of the host's copy of a branch on a remote only while a
+submission still needs the branch. git's packing SHALL pass, and so SHALL
+`sluice branch delete` and `sluice branch set-aside`, and a deletion or a
+rename of a branch that sluice does not land on
+(`the-protection-refuses-a-deletion-of-a-branch-in-the-hosts-own-files@4316dea4e7dd`).
+
+#### Scenario: A branch that no submission needs
+
+- **WHEN** `bolt/x` has no `remote` and nothing in its queue, and someone
+  runs `git branch -D bolt/x`, `git update-ref -d refs/heads/bolt/x` or
+  `git branch -m bolt/x unit/moved`
+- **THEN** git fails, `bolt/x` is where it was, loose or packed, and the
+  refusal says that sluice alone deletes it, once its work has landed into
+  another branch, by `sluice branch delete bolt/x --into <branch>`
+  (`sluice_alone_deletes_a_protected_branch_against_real_git` in
+  `crates/sluice/tests/end_to_end/git.rs`)
+
+#### Scenario: sluice deletes the branch, or moves it aside
+
+- **WHEN** the protection is installed, and someone runs `sluice branch
+  delete bolt/x --into main` once `main` holds its work, or `sluice branch
+  set-aside bolt/y`
+- **THEN** `bolt/x` is gone, and `bolt/y` is `ended/bolt/y` (the same test)
+
+#### Scenario: A branch that sluice does not land on
+
+- **WHEN** a tool renames `fix/a`, which no `[branches]` table names, and
+  then deletes it, as flume does with a place's branch
+- **THEN** both pass (the same test)
+
+#### Scenario: A copy that no submission needs
+
+- **WHEN** `bolt/x` names `remote = "origin"`, and someone deletes the
+  host's copy of it
+- **THEN** it is refused while a submission needs `bolt/x`, and passes once
+  none does (`a_copy_that_no_submission_needs_may_go` in
+  `crates/sluice/src/protect.rs`)
+
+### Requirement: A write is judged as one of the branch whose ref it moves
+
+The protection SHALL judge a write as one of each branch whose ref it
+moves on the host: where the file system that keeps the refs joins two
+names, a write by the one is a write of the branch kept by the other, loose
+or packed, and of the branch that the policy names. The refusal SHALL say
+both names to whoever ran the command, and the records SHALL hold the
+branch's own (`the-protection-refuses-a-change-of-a-guarded-refs-value@0e772c166197`).
+
+#### Scenario: A name in other letters
+
+- **WHEN** `bolt/x` is protected on a host whose file system joins large
+  and small letters, and a write asks to move `refs/heads/Bolt/X`
+- **THEN** it is refused as a write of `bolt/x`, says that the one name is
+  the other there, and is counted in `bolt/x`'s records
+  (`a_name_in_other_letters_is_judged_as_the_branch_it_is_there` in
+  `crates/sluice/src/protect.rs`)
+
+#### Scenario: A packed branch
+
+- **WHEN** `main` is protected and in `packed-refs` alone on such a host,
+  and a write asks to move `refs/heads/Main`
+- **THEN** it is refused as a write of `main`
+  (`a_repositorys_own_file_system_says_which_names_are_one` in
+  `crates/sluice/src/protect.rs`)
+
+#### Scenario: A new branch
+
+- **WHEN** someone makes `bolt/New` on such a host, where no branch is
+  `bolt/new` in any letters
+- **THEN** it is made; and where a protected `bolt/new` is there, at
+  another commit, the write is refused as a move of it
+
+#### Scenario: A deletion by the other name
+
+- **WHEN** a deletion names a protected branch in another spelling, and
+  `packed-refs` holds the branch
+- **THEN** it is judged as a move to the packed value, which the branch
+  then has: it passes where that is the value the branch has now
+  (`a_deletion_by_another_spelling_is_judged_by_what_it_leaves` in
+  `crates/sluice/src/protect.rs`)
+
+### Requirement: The file system says which names are one
+
+`sluice host` SHALL find which names are joined from the file system that
+keeps the refs, never from git's `core.ignorecase`. Large and small letters
+are joined where it joins them, and the forms in which Unicode writes one
+letter there and on macOS. Where it joins no names, and in a repository
+that keeps its refs in git's reftable, each name SHALL be a branch of its
+own.
+
+#### Scenario: Two forms of a letter
+
+- **WHEN** `café` is protected with its `é` as one character, on macOS, and
+  a write names it with `e` and an accent
+- **THEN** it is refused as a write of the protected branch
+  (`a_name_in_another_form_of_unicode_is_judged_as_the_branch_it_is_there`
+  in `crates/sluice/src/protect.rs`)
+
+#### Scenario: Refs in a reftable
+
+- **WHEN** a repository keeps its refs in git's reftable, on a disk that
+  joins large and small letters, and someone makes `Main` beside `main`
+- **THEN** the two are two branches, and the write passes
+  (`a_repository_whose_refs_are_no_files_joins_no_names` in
+  `crates/sluice/src/profiles/local_refs.rs`)
+
+#### Scenario: A file system that tells letters apart
+
+- **WHEN** `main` is protected on a host whose file system joins no names,
+  and someone moves `Main`
+- **THEN** the write passes, `main` is where it was, and no record says
+  anything of it
 
 ### Requirement: The protection judges the repository git names
 The protection SHALL judge a transaction in the repository it is of, as
@@ -39,7 +155,8 @@ git names it, wherever the command was run from: the repository
 `GIT_DIR` names when git sets it, and otherwise the one holding the
 folder the command ran in. It SHALL refuse nothing of a ref it does not
 guard. A transaction it cannot read for a reason of its own SHALL pass,
-with one warning saying why, rather than aborting git's write (124).
+with one warning saying why, but for those that check-credentials has
+refused.
 
 #### Scenario: A fetch into a bare repository run from outside it
 - **WHEN** sluice's protection is installed in the bare repository `x.git`, whose `bolt/x` sluice lands on, and from a folder that is no repository someone runs `git --git-dir=<path to x.git> fetch origin` that updates a remote-tracking ref and a branch sluice does not guard
@@ -47,7 +164,7 @@ with one warning saying why, rather than aborting git's write (124).
 
 #### Scenario: A write to a protected branch through `--git-dir` from outside is refused
 - **WHEN** from that same outside folder someone runs `git --git-dir=<path to x.git> update-ref refs/heads/bolt/x <another revision>`
-- **THEN** git fails, `x.git`'s `bolt/x` is where it was, and `bolt/x`'s log in `x.git` has one `protected` line naming the command
+- **THEN** git fails, `x.git`'s `bolt/x` is where it was, and `bolt/x`'s log in `x.git` has one `protected` line
 
 #### Scenario: Run from inside another repository, the named one is judged
 - **WHEN** a second repository `y`, whose policy protects `main`, holds the folder the command runs in, and from there someone runs `git --git-dir=<path to x.git> update-ref refs/heads/main <another revision>`, where `x.git`'s policy guards no `main`
@@ -57,14 +174,38 @@ with one warning saying why, rather than aborting git's write (124).
 - **WHEN** the policy at `bolt/x`'s revision and at `bolt/y`'s cannot be parsed, and someone runs `git update-ref --stdin` with one transaction moving both
 - **THEN** the update succeeds, git's error output holds exactly one warning from sluice saying its branch protection let the transaction through and why, and no log has a `protected` line
 
-### Requirement: A refusal is recorded with the command and both revisions
+### Requirement: A sandboxed run's writes are judged wherever sluice lands
+
+At a sandboxed run's door the protection SHALL judge the repository of the
+run's checkout and each other that this host has a queue for, wherever it
+lies, and record each refusal as any other. It SHALL let a write in any
+other repository pass, unjudged and unrecorded.
+
+#### Scenario: A repository that the host lands on, inside another's checkout
+
+- **WHEN** a sandboxed check writes to a protected branch of a repository
+  that the host has a queue for, cloned inside the check's own checkout
+- **THEN** the write is refused, the branch stays where it was, and that
+  repository's records count the refusal
+  (`a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
+
+#### Scenario: A repository that a test makes in its checkout
+
+- **WHEN** a sandboxed check commits in a repository in its checkout's
+  `target` folder, where sluice's hook runs
+- **THEN** the commit passes, and no record says anything of it
+  (`a_runs_door_judges_its_own_repository_and_each_that_the_host_lands_on` in
+  `crates/sluice/src/host_process/transaction.rs`)
+
+### Requirement: A refusal is recorded with what wrote and both revisions
 
 A refused write whose cause does not stand SHALL be recorded in the
 branch's log as `protected`, with the branch's ref, the value it held on
-the host, the value the write would have set or none for a deletion, the
-command that tried it as git ran it, and the host. A refused write whose
-cause stands SHALL add no line and SHALL be counted with its cause in
-the branch's records, as refused writes are kept (1, 124, 148).
+the host, the value the write would have set or none for a deletion, what
+wrote and the kind of rule that refused it, and the host, with no word of the one
+that asked. A refused write whose cause stands SHALL add no line and SHALL
+be counted with its cause in the branch's records (1, 124, 148).
 
 #### Scenario: The log line of a refused move
 
@@ -72,18 +213,19 @@ the branch's records, as refused writes are kept (1, 124, 148).
   unit/a` is refused
 - **THEN** the branch's log has a `protected` line with `ref`
   `refs/heads/bolt/x`, `from` `10e4791`, `to` `unit/a`'s revision, `by`
-  naming `git branch -f bolt/x unit/a`, and `host` the host's name
+  `git, under a [branches] pattern`, and `host` the host's name
 
-#### Scenario: The same command refused again
+#### Scenario: git refused again
 
 - **WHEN** `git -C <repository> update-ref refs/heads/bolt/x <new>
-  <old>` is refused, and then again with two other full revisions
+  <old>` is refused, and then `git reset --hard` to another commit
 - **THEN** the branch's log has one `protected` line, for the first, and
   the branch's records have one cause for it, counted twice
 
 ### Requirement: A refusal tells whoever ran it in sluice's words
 Whoever ran a refused command SHALL be told, before git's own error,
-that the branch is protected by sluice, the command that tried, the
+that the branch is protected by sluice, the command that tried, which is
+said to that caller alone and kept in no record, the
 revision the branch holds on the host and the one the write would have
 set, and how to bring the worktree level again. On a branch whose
 policy names a remote, it SHALL also say that sluice levels the host's
@@ -92,6 +234,10 @@ copy of the branch itself, at each landing (1, 124).
 #### Scenario: The refusal names the command and both revisions
 - **WHEN** the host's `bolt/x` is at `10e4791`, origin's at `8079db3`, and a tool runs `git update-ref refs/heads/bolt/x 8079db3`
 - **THEN** git's error output starts with sluice's lines saying `bolt/x is protected by sluice`, naming `git update-ref refs/heads/bolt/x 8079db3`, `10e4791` and `8079db3`, and saying sluice levels this host's `bolt/x` at each landing; git's own `fatal` line comes after them
+
+#### Scenario: A commit that the host does not hold is said back
+- **WHEN** a write asks to set `bolt/x` to a commit that this host does not hold
+- **THEN** its refusal says that commit back to whoever ran it, as they gave it, `which this host does not hold`, and no record holds it (`a_record_holds_no_word_of_the_one_that_asks` in `crates/sluice/src/protect.rs`)
 
 #### Scenario: A deletion's refusal says what still needs the branch
 - **WHEN** `bolt/x` holds submission #1 in its queue and someone runs `git branch -D bolt/x`
@@ -160,11 +306,17 @@ Host settings or a policy the protection cannot read at all, whether not
 TOML or holding a field guarding needs that is of the wrong kind, SHALL
 be a reason of its own: the transaction SHALL pass, with one warning
 naming what could not be read and why, and nothing SHALL be refused or
-recorded for it (124).
+recorded for it (`the-protection-passes-what-it-cannot-read-said-once`). At a
+sandboxed run's door the transaction SHALL be refused, naming the same, and
+nothing recorded for it.
 
 #### Scenario: Host settings that are not TOML pass the transaction
 - **WHEN** the host's `~/.config/sluice/config.toml` is not TOML and someone runs `git update-ref refs/heads/bolt/x <unit/a's revision>`
 - **THEN** the update succeeds, git's error output holds exactly one warning from sluice saying its branch protection let the transaction through and naming the settings file, and `bolt/x`'s log has no `protected` line
+
+#### Scenario: A sandboxed run's write under a policy that does not read
+- **WHEN** the policy at a branch's revision is not TOML, and a sandboxed check moves that branch, then a check under the open executor does
+- **THEN** the first is refused in words that name the policy, and the branch stays where it was; the second succeeds with one warning; neither is recorded (`a_refusal_is_said_and_recorded_in_the_branchs_log` in `crates/sluice/src/protect.rs`, and `a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own` in `crates/sluice/tests/end_to_end/processes.rs`)
 
 #### Scenario: A remote of the wrong kind passes the transaction
 - **WHEN** the policy at `bolt/x`'s revision gives `[branches."bolt/*"]` `remote = 1` and someone runs `git update-ref refs/heads/bolt/x <unit/a's revision>`

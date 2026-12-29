@@ -338,11 +338,12 @@ jobs:
 - **sign**, after it, once every step of the checks job succeeded. A check
   that failed is a result, and fails no step. It runs none of the
   combination's code. It keeps only the results whose keys the
-  combination's tree bears out, pushes the files of the passed checks
-  where
+  combination's tree bears out, and signs them with the workflow's own
+  identity. Then it pushes the files of the passed checks, with the signed
+  result beside them, where
   [`[cache]`](/reference/configuration/#cache-the-push-of-a-runs-files)
-  names a push at the commit the workflow runs from, signs the results
-  with the workflow's own identity, and leaves them as the run's artifact
+  names a push at the commit the workflow runs from. Only once that push
+  ends well does it leave the signed result as the run's artifact
   `sluice-signed`. It holds no key of the app's and names no environment.
 
 The host that runs the branch's queue reads the tree's setup before it

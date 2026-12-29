@@ -331,6 +331,7 @@ pub(crate) fn cli_of(request: Request) -> Option<Cli> {
                 wait: false,
                 timeout: None,
                 status: true,
+                again: false,
                 json,
             }),
             false,

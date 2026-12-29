@@ -6,6 +6,7 @@
 //! share, so the room admits as one counting every run would, and it
 //! counts no run it started.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -142,6 +143,10 @@ impl Tests for Roomed<'_> {
         self.inner.bound()
     }
 
+    fn workflow_branch(&self, signer: &(String, sluice_seams::Setting)) -> Option<String> {
+        self.inner.workflow_branch(signer)
+    }
+
     fn cannot_ask(&self, kind: &str) -> Option<String> {
         self.inner.cannot_ask(kind)
     }
@@ -202,14 +207,31 @@ impl Tests for Roomed<'_> {
         self.inner.keep_files(run, report, dir)
     }
 
+    fn files(
+        &self,
+        run: &RunHandle,
+        report: &RunReport,
+    ) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
+        self.inner.files(run, report)
+    }
+
+    fn end(
+        &self,
+        run: &RunHandle,
+        ending: &sluice_seams::RunEnding<'_>,
+    ) -> Result<sluice_seams::Ending> {
+        self.inner.end(run, ending)
+    }
+
     fn proven_from(
         &self,
         dir: &Path,
+        files: &Path,
         revision: &sluice_seams::Rev,
         tests: &sluice_seams::Settings,
         report: &RunReport,
     ) -> Result<Proof> {
-        self.inner.proven_from(dir, revision, tests, report)
+        self.inner.proven_from(dir, files, revision, tests, report)
     }
 
     fn session_runs(&self) -> Result<Vec<HostRun>> {

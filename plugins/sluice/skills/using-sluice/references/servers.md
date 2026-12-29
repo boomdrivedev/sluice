@@ -12,11 +12,18 @@ sluice release                           # runs the policy's [tests] release and
   every run, and `SLUICE_PLACE`, a short name unique to the worktree.
 - It hands what stays up to a tool that keeps it, a container engine
   (`docker compose -p "$SLUICE_PLACE" up -d --wait`) or a process manager
-  started detached (`devenv up -d`), and exits. What is left in its own
+  started detached, and exits. What is left in its own
   process group ends when it exits, so `npm run dev &` does not stay up.
 - Never run a server in the foreground under `sluice exec`: it holds one of
   the host's runs for as long as it serves, and the branch's time limit
   ends it.
+- On macOS, choose a process manager that stops when asked over its socket
+  or port. Each `sluice exec`, and the release command, is a run of its own
+  and signals nothing that an earlier run started, so `kill` by a pid file,
+  `pg_ctl stop` and `devenv processes down` (after `devenv up -d`) are refused
+  there: `Operation not permitted`. Never hide that with `|| true`: the
+  server stays up. On Linux, what a run itself started ends with the run,
+  a detached manager too, so keep a stack in a container engine there.
 - The policy's `[tests] release` stops what the script handed off.
   `wt submit` releases before worktrunk removes the worktree. On plain git,
   run `sluice release` before `git worktree remove`. A worktree removed

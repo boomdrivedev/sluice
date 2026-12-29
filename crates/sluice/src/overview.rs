@@ -793,10 +793,10 @@ fn write_refused_writes(branch: &str, causes: &[RefusedWrite], out: &mut dyn Wri
     Ok(())
 }
 
-/// How many characters of a refused write's command a line shows.
+/// How many characters a line shows of what a refused write is told by.
 const COMMAND_SHOWN: usize = 100;
 
-/// A refused write's command as a line shows it: its first line, cut
+/// What a refused write is told by, as a line shows it: its first line, cut
 /// after a hundred characters, `…` where anything of it is left out.
 /// `--json` carries it whole.
 pub(crate) fn command_line(command: &str) -> String {

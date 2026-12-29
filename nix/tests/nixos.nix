@@ -177,7 +177,8 @@ in
 
   "The flake's sluice" =
     t.expect (t.failures base == [ ]) "the system fails: ${toString (t.failures base)}"
-    ++ installs base "the flake's sluice for x86_64-linux" flakes;
+    ++ installs base "the flake's sluice for x86_64-linux" flakes
+    ++ installs base "bubblewrap" base.pkgs.bubblewrap;
 
   "A host's own sluice" =
     installs own "the host's own sluice" own.config.services.sluice.package

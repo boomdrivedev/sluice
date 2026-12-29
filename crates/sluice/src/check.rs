@@ -14,7 +14,7 @@ use sluice_core::{Answer, AskRefusal, Asked, CheckAnswer, Clock, RunAnswer, Slui
 use crate::exec::Host;
 use crate::host_process::protocol::CheckAsk;
 use crate::told::{self, Kind};
-use crate::{Pause, CONFLICT, FAILED, LANDED, STOPPED, WAITING};
+use crate::{Pause, CONFLICT, FAILED, LANDED, STOPPED, USAGE, WAITING};
 
 /// Why `sluice check` asked for nothing: its words, and the commands that
 /// would ask.
@@ -25,7 +25,8 @@ pub struct Refused {
 
 impl Refused {
     /// `refusal` of `ask`; each command it names is a status where `status`
-    /// is, so that following one asks for nothing.
+    /// is, so that following one asks for nothing, and has `--again` where
+    /// the ask has it.
     fn of(refusal: &AskRefusal, ask: &CheckAsk, status: bool) -> Refused {
         let branches: &[String] = match refusal {
             AskRefusal::NotHeld { held_by, .. } => held_by,
@@ -36,7 +37,11 @@ impl Refused {
             .iter()
             .map(|c| format!(" --check '{c}'"))
             .collect();
-        let flag = if status { " --status" } else { "" };
+        let flag = match (status, ask.again) {
+            (true, _) => " --status",
+            (_, true) => " --again",
+            _ => "",
+        };
         let next = branches
             .iter()
             .map(|b| format!("sluice check {}{checks} --branch {b}{flag}", ask.revision))
@@ -52,6 +57,16 @@ impl Refused {
         told::tell(out, json, Kind::Refused, &self.words, &self.next)?;
         Ok(CONFLICT)
     }
+}
+
+/// `--again` with no `--check`, refused on `out`: it names what runs once
+/// more, and a revision has no checks of its own.
+pub fn unnamed(out: &mut dyn Write) -> Result<i32> {
+    writeln!(
+        out,
+        "sluice check: --again needs --check with a name: it runs a named check once more"
+    )?;
+    Ok(USAGE)
 }
 
 /// The branch that `ask` names, the repository's default where it names
@@ -83,6 +98,10 @@ pub fn read(
         Err(refused) => return Ok(Err(refused)),
     };
     let read = s.read_ask(&branch, &ask.revision, &ask.checks)?;
+    let read = read.map(|asked| Asked {
+        again: ask.again,
+        ..asked
+    });
     Ok(read.map_err(|refusal| Refused::of(&refusal, ask, false)))
 }
 

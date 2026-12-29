@@ -9,7 +9,8 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
-    Contested, Formed, Holder, HostCopy, Rev, Session, SettingsRefusal, Snapshot, Submitter,
+    Contested, Formed, Holder, HostCopy, Rev, Session, SettingsRefusal, Snapshot, Spelling,
+    Submitter,
 };
 use tracing::debug;
 
@@ -26,6 +27,7 @@ use crate::order::{self, Entry};
 use crate::overview::{after_landed, BranchView};
 use crate::records::WayBack;
 use crate::records::{CandidateState, Event, RunState, State, Submission};
+use crate::refused_writes::GuardedBy;
 use crate::settings::{branch_lacks, mended_by, unread_keys, GateEntry, SettingsRead};
 use crate::step::passes_through;
 use crate::takes::OpenTake;
@@ -269,6 +271,14 @@ pub enum SubmitRefusal {
         base: String,
         /// Its open takes of `base`, in its order of submission.
         takes: Vec<OpenTake>,
+    },
+    /// The head is the base that the branch submitted to follows, and that
+    /// base holds all of the branch's work: a take of it has no use.
+    Over {
+        /// The branch submitted to.
+        branch: String,
+        /// The base it follows, which was submitted.
+        base: String,
     },
     /// A host whose store does not sync with this one's leads the branch, so
     /// two queues would land on it
@@ -968,9 +978,15 @@ impl Sluice<'_> {
                 launch_event: req.launch.as_ref().and_then(|l| l.launch_event),
                 span: crate::life::span_of(req.trace.as_deref()),
                 takes: Vec::new(),
+                over: false,
             });
         }
         submit.read.tip = self.seams.branch.fetch(&req.branch)?;
+        if let Some(why) = self.misspelled(&req.branch)? {
+            let heads = req.heads.iter();
+            let refused = heads.map(|h| (h.name().to_string(), why.clone()));
+            return Ok(Some(Err(refused.collect())));
+        }
         submit.managed = match &submit.read.tip {
             Some(tip) => self.rules_in_force(&req.branch, tip)?.is_some(),
             None => false,
@@ -995,6 +1011,7 @@ impl Sluice<'_> {
             return Ok(Some(Err(refused)));
         }
         self.read_takes(&req.branch, &mut submit.heads)?;
+        self.read_over(&line, &mut submit)?;
         let refused = queue::refused(&line, &submit);
         if !refused.is_empty() {
             return Ok(Some(Err(refused)));
@@ -1023,6 +1040,8 @@ impl Sluice<'_> {
         if !refused.is_empty() {
             return Ok(Some(Err(refused)));
         }
+        let no_push = self.names_no_push(&req.branch);
+        warnings.iter_mut().for_each(|w| w.extend(no_push.clone()));
         // Each place's runner is asked which of the gate's required checks
         // it keeps out of CI; a place that keeps one out is refused, and
         // the act with it. A branch named has no worktree to ask, so is
@@ -1151,6 +1170,28 @@ impl Sluice<'_> {
         Ok(())
     }
 
+    /// Read which heads of `submit` are takes, asked for by name, of the base
+    /// that the branch of `line` follows, where the branch is over for it
+    /// ([`Sluice::over`]). A submit that has its own id is looked up where one
+    /// is, since the same one delivered again is given back.
+    fn read_over(&self, line: &Line, submit: &mut queue::Submit) -> Result<()> {
+        let Some(tip) = &submit.read.tip else {
+            return Ok(());
+        };
+        let Some(base) = self.follows_by(&line.branch, &line.doc)? else {
+            return Ok(());
+        };
+        for head in &mut submit.heads {
+            head.over = queue::takes_in(line, &head.session.from).is_some()
+                && self.over(line, tip, &base, &head.submitted.head)?;
+        }
+        if let (Some(by_id), Some(head)) = (&mut submit.by_id, submit.heads.iter().find(|h| h.over))
+        {
+            by_id.there = self.seams.state.number_of(&line.branch, &head.id)?;
+        }
+        Ok(())
+    }
+
     /// A submit that is written, by the numbers that the store's order gave its
     /// submissions: another branch's can have come first and taken the ones
     /// that it was decided with.
@@ -1206,6 +1247,9 @@ impl Sluice<'_> {
         let Some(at) = self.seams.branch.fetch(branch)? else {
             return Ok(Err(SubmitRefusal::NoHead(branch.into())));
         };
+        if let Some(why) = self.misspelled(branch)? {
+            return Ok(Err(why));
+        }
         if self.rules_in_force(branch, &at)?.is_none() {
             return Ok(Err(SubmitRefusal::NotLandedOn));
         }
@@ -1296,6 +1340,25 @@ impl Sluice<'_> {
             return refused(own);
         }
         Ok(Ok(waits(held)))
+    }
+
+    /// The warning of a submit to `branch` where the policy of the
+    /// repository's default branch names a push and that of `branch` names
+    /// none; none where both or neither do, and where either is not read.
+    pub fn names_no_push(&self, branch: &str) -> Option<String> {
+        let names = |of: &str| {
+            let at = self.seams.branch.held(of).ok()??;
+            Some(self.policy_at(&at).ok()??.cache.is_some())
+        };
+        let default = self.seams.quarantine.default_branch()?;
+        let lacks = default != branch && names(&default)? && !names(branch)?;
+        lacks.then(|| {
+            format!(
+                "{branch}'s .config/sluice.toml names no [cache] push, and {default}'s does: a \
+                 pass of a check that makes files answers nothing on {default}; add the line to \
+                 {branch}"
+            )
+        })
     }
 
     /// The revision of `branch` that `head` was cut from, its merge base with
@@ -2058,6 +2121,48 @@ impl Sluice<'_> {
         Ok(self.rules_in_force(branch, at)?.is_some())
     }
 
+    /// The kind of `[branches]` table by which sluice guards `branch` at its
+    /// revision `at`, as [`Sluice::protects`] reads it; `None` where none does.
+    pub fn guarded_by(&self, branch: &str, at: &Rev) -> Result<Option<GuardedBy>> {
+        if !self.protects(branch, at)? {
+            return Ok(None);
+        }
+        let Some(policy) = self.policy_of(branch, at)? else {
+            return Ok(None);
+        };
+        Ok(policy
+            .table_for(branch)?
+            .map(|i| match policy.branches[i].0 == branch {
+                true => GuardedBy::Name,
+                false => GuardedBy::Pattern,
+            }))
+    }
+
+    /// The branch that the policy at `at`, a revision of `branch`, names, and
+    /// that `branch` is where names are joined as `spelling` joins them.
+    pub fn named_by_policy(
+        &self,
+        branch: &str,
+        at: &Rev,
+        spelling: Spelling,
+    ) -> Result<Option<String>> {
+        let policy = self.policy_of(branch, at)?;
+        Ok(policy.and_then(|p| p.spelled(branch, spelling)))
+    }
+
+    /// Why a submit does not take `branch`, a branch's name in another
+    /// spelling than the one that this host holds it under: its queue is that
+    /// name's, and one branch has one.
+    fn misspelled(&self, branch: &str) -> Result<Option<SubmitRefusal>> {
+        let there = self.seams.branch.spelled(branch)?;
+        Ok(there.map(|there| {
+            SubmitRefusal::Unfit(format!(
+                "{branch} is {there} on this host, whose file system joins the two names: name it \
+                 {there}"
+            ))
+        }))
+    }
+
     /// The submissions that still need `branch`: in a chain, or landing.
     /// Its deletion is refused while there are any. Read from the records
     /// as the host holds them, with no fetch, since the protection that
@@ -2072,8 +2177,8 @@ impl Sluice<'_> {
     }
 
     /// Report an update to `branch` that protection refused on this host:
-    /// logged once for each cause while it stands, its command with each full
-    /// revision as `<revision>`, and counted in the branch's document after
+    /// logged once for each cause while it stands, `by` the host process's
+    /// words of what wrote and which rule refused it, and counted in the branch's document after
     /// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
     /// The caller holds the branch's lock.
     pub fn record_protected(
@@ -2871,6 +2976,10 @@ mod tests {
             unreachable!("a submit reads no history")
         }
 
+        fn message(&self, _: &Rev) -> Result<String> {
+            unreachable!("a submit reads no commit's message")
+        }
+
         fn lacked(&self, _: &Rev, _: &Rev) -> Result<Vec<Rev>> {
             unreachable!("a submit reads no history")
         }
@@ -3073,6 +3182,10 @@ mod tests {
 
         fn shows(&self, _: sluice_seams::Alive) -> Result<()> {
             unreachable!("a submit shows no sign of life")
+        }
+
+        fn counted(&self, _: &str, _: Vec<sluice_seams::SignedRun>) -> Result<Signed> {
+            unreachable!("a submit counts no result")
         }
 
         fn signed(&self, _: &str, _: &[u8]) -> Result<Signed> {
@@ -4211,6 +4324,9 @@ mod tests {
         let tip = Rev::new("tip");
         assert!(h.sluice().guarding().protects(BRANCH, &tip).unwrap());
         assert!(!h.sluice().guarding().protects("unit/x", &tip).unwrap());
+        let guarded_by = |branch| h.sluice().guarding().guarded_by(branch, &tip).unwrap();
+        assert_eq!(guarded_by(BRANCH), Some(GuardedBy::Name));
+        assert_eq!(guarded_by("unit/x"), None);
         let e = format!("{:#}", h.sluice().protects(BRANCH, &tip).unwrap_err());
         assert!(e.contains("later"), "{e}");
     }
