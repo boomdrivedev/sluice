@@ -153,7 +153,9 @@ from the runner's cache SHALL name no file.
 
 A host SHALL copy a run's files into a folder that no check can write. The
 copy SHALL be able to read only what the run's checks could read, and to
-write that folder alone.
+write that folder alone. A file that moon keeps by digest SHALL be read only
+as a regular file inside moon's store, every link followed, and taken only
+with the digest and the size that moon's manifest gives it.
 
 #### Scenario: A file that the check could not read
 

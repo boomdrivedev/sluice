@@ -4835,6 +4835,7 @@ dependencies = [
  "sluice-store",
  "ssh-key",
  "sysinfo",
+ "tar",
  "tempfile",
  "time",
  "tokio",
@@ -5212,6 +5213,16 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-io-kit",
  "windows",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
+ "libc",
 ]
 
 [[package]]

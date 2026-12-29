@@ -90,7 +90,7 @@ fn moon_runs_with_otel_while_telemetry_is_on() {
             replay: true,
             listing: None,
             system: None,
-            pushes: false,
+            signed: false,
         };
         let env = BTreeMap::new();
         // The plan asks moon through `OneTask`, so it runs no command through

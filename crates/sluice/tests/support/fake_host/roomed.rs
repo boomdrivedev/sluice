@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use sluice::host_process::room::{Asked, Asker, Holding, Shared};
 use sluice_seams::{
-    AtBound, Cost, DeclaredCost, Equip, Equipped, HostRun, KeptOutTask, Launch, Limits, Part,
-    Platform, Progress, Proof, Reading, Reads, Refusals, RunHandle, RunKind, RunLogs, RunReport,
-    RunRequest, Running, Setting, Settings, TaskProgress, Tests,
+    AtBound, Cost, DeclaredCost, Equip, Equipped, HostRun, KeptOutTask, Launch, Limits, NotRun,
+    Part, Platform, Progress, Proof, Reading, Reads, Refusals, RunHandle, RunKind, RunLogs,
+    RunReport, RunRequest, Running, Setting, Settings, TaskProgress, Tests,
 };
 use tokio::time::Instant;
 
@@ -203,7 +203,7 @@ impl Tests for Roomed<'_> {
         self.inner.keep_proof(run, report, dir)
     }
 
-    fn keep_files(&self, run: &RunHandle, report: &RunReport, dir: &Path) -> Result<()> {
+    fn keep_files(&self, run: &RunHandle, report: &RunReport, dir: &Path) -> Result<Vec<NotRun>> {
         self.inner.keep_files(run, report, dir)
     }
 

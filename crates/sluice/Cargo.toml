@@ -83,6 +83,7 @@ notify-debouncer-full.workspace = true
 url.workspace = true
 zip.workspace = true
 flate2.workspace = true
+tar.workspace = true
 sigstore-verify.workspace = true
 sigstore-trust-root.workspace = true
 # The reading of a file sluice writes by its parse: the file and what sluice

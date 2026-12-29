@@ -372,6 +372,104 @@ mod moon {
             );
         });
     }
+
+    /// satisfies: `a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`:
+    /// under real moon with its shared store on, a run that signs its files
+    /// builds them itself and hands over the bytes that a run with no shared
+    /// store does, whatever the shared store holds under the same key.
+    #[test]
+    fn a_run_that_signs_takes_no_file_of_the_shared_store() {
+        crate::support::in_kit(|kit| {
+            let repo = support::moon_workspace(&kit, "e2e-moon-signs");
+            change(
+                &repo,
+                &[
+                    (
+                        "alpha/moon.yml",
+                        "tasks:\n  build:\n    command: 'sh build.sh'\n    \
+                         inputs: ['build.sh']\n    outputs: ['dist/out.txt']\n  \
+                         test:\n    command: 'sh test.sh'\n    inputs: ['test.sh', 'value.txt']\n",
+                    ),
+                    (
+                        "alpha/build.sh",
+                        "mkdir -p dist; echo built > dist/out.txt\n",
+                    ),
+                    (".gitignore", ".moon/cache/\ndist/\n"),
+                ],
+            );
+            let scratch = support::folder(&kit, "e2e-moon-signs-bare");
+            let bare = scratch.join("repo.git");
+            let home = scratch.join("moon-home");
+            let shared = home.join("cache/shared");
+            let git_dir = bare.to_str().unwrap();
+            repo.git(&["clone", "-q", "--bare", ".", git_dir]);
+            let fleet = support::moon_checks(&kit, &bare);
+            let run = |name: &str, signed: bool, sharing: bool| {
+                let place = scratch.join(name);
+                let at = place.to_str().unwrap();
+                let add = ["worktree", "add", "-q", "--detach", at, "main"];
+                repo.git(&[&["--git-dir", git_dir][..], &add].concat());
+                let mut req = support::moon_request(&repo, name, &["alpha:build"], None);
+                req.place.path = place.clone();
+                req.signed = signed;
+                let toolchain = match sharing {
+                    true => home_toolchain(&home),
+                    false => Setting::List(vec![
+                        "echo".into(),
+                        format!(
+                            "export MOON_HOME='{}' MOON_EXPERIMENT_CAS_OUTPUTS_CACHE=true",
+                            home.display()
+                        ),
+                    ]),
+                };
+                req.tests.insert("toolchain".into(), toolchain);
+                let (run, report) = support::run_to_its_end(&fleet, &req);
+                let out = std::fs::read_to_string(place.join("alpha/dist/out.txt")).unwrap();
+                (run, report, out)
+            };
+            // The shared store's manifest of the key names other bytes.
+            let (_, first, _) = run("p1", false, true);
+            let key = first.tasks[0].hash.clone();
+            let at = |kind: &str, of: &str| shared.join(kind).join(&of[..2]).join(&of[2..]);
+            let replace = |text: &str| {
+                let path = at("manifests", &key);
+                let mut manifest: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                let file = manifest["files"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|f| f["path"] == "alpha/dist/out.txt")
+                    .unwrap();
+                let digest = hex(text.as_bytes());
+                file["digest"] = serde_json::json!({"hash": digest, "size": text.len()});
+                std::fs::write(&path, manifest.to_string()).unwrap();
+                let blob = at("blobs", &digest);
+                std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+                std::fs::write(blob, text).unwrap();
+            };
+            replace("other\n");
+            let (_, replayed, out) = run("p2", false, true);
+            assert!(tasks(&replayed)[0].2, "an unsigned run shares");
+            assert_eq!(out, "other\n");
+
+            let (alone, report, _) = run("p3", true, false);
+            let want = fleet.files(&alone, &report).unwrap();
+            assert_eq!(want[&key].len(), 1);
+
+            let (signs, report, out) = run("p4", true, true);
+            let built = [("alpha:build".to_string(), Outcome::Pass, false)];
+            assert_eq!((tasks(&report), out.as_str()), (built.to_vec(), "built\n"));
+            let proof = fleet.proven(&signs, &report).unwrap();
+            assert_eq!(proof.makes_files, ["alpha:build"]);
+            replace("replaced after the check\n");
+            assert_eq!(fleet.files(&signs, &report).unwrap(), want);
+            let taken = scratch.join("taken");
+            assert_eq!(fleet.keep_files(&signs, &report, &taken).unwrap(), []);
+            let archive = std::fs::read(taken.join(format!("{key}.tar.gz"))).unwrap();
+            assert_eq!(want[&key][&format!("{key}.tar.gz")], hex(&archive));
+        });
+    }
 }
 
 /// What the end-to-end tests of the commands that run in `sluice host`

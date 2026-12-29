@@ -554,9 +554,16 @@ impl Work {
                 std::fs::create_dir_all(dir)
                     .with_context(|| format!("making the job's directory {}", dir.display()))?;
                 tests.keep_proof(run, report, &dir.join(PROOF))?;
-                tests.keep_files(run, report, &dir.join(FILES))?;
-                shown(report, out)?;
-                leave(dir, given, RunEnd::Reported(Box::new(report.clone())))
+                let untaken = tests.keep_files(run, report, &dir.join(FILES))?;
+                // A pass whose files cannot be taken has no outcome, and the
+                // sign job, which has the report alone, reads why there.
+                let mut report = report.clone();
+                report
+                    .tasks
+                    .retain(|t| !untaken.iter().any(|n| n.task == t.task));
+                report.not_run.extend(untaken);
+                shown(&report, out)?;
+                leave(dir, given, RunEnd::Reported(Box::new(report)))
             }
             Work::Head { .. } => {
                 shown(report, out)?;
@@ -942,9 +949,9 @@ mod entering {
     use anyhow::Result;
     use sluice_seams::{
         DeclaredCost, Equip, Equipped, Found, HostRoom, HostRun, Job, KeptOutTask, Launch, Limits,
-        Listed, Listing, Part, Platform, Progress, Proof, Reading, Reads, Refusals, Rev, RunHandle,
-        RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings, SettingsRefusal,
-        TaskProgress, TasksHeld, TasksOf, Tests, WorkflowsOf,
+        Listed, Listing, NotRun, Part, Platform, Progress, Proof, Reading, Reads, Refusals, Rev,
+        RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings,
+        SettingsRefusal, TaskProgress, TasksHeld, TasksOf, Tests, WorkflowsOf,
     };
 
     pub(super) struct Entering<'a> {
@@ -1066,7 +1073,12 @@ mod entering {
             self.inner.keep_proof(run, report, dir)
         }
 
-        fn keep_files(&self, run: &RunHandle, report: &RunReport, dir: &Path) -> Result<()> {
+        fn keep_files(
+            &self,
+            run: &RunHandle,
+            report: &RunReport,
+            dir: &Path,
+        ) -> Result<Vec<NotRun>> {
             self.inner.keep_files(run, report, dir)
         }
 
