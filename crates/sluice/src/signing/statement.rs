@@ -1070,7 +1070,16 @@ pub(crate) mod tests {
         says(&|s| s.push(notes.clone()), "\"notes.txt\"");
         says(&|s| s.swap(0, 1), "comes before any check");
         says(&|s| s.insert(1, s[1].clone()), "subjects are not");
-        says(&|s| drop(s.remove(1)), "names no file");
+        // Its file, after another check's subject.
+        says(&|s| s.swap(1, 2), "cli:test names the file");
+
+        // With no subject of a file it is a run that names none: a result
+        // says which files a check made, and nothing beside it says that it
+        // made one. The signature is over the subjects, so only the signer
+        // can leave one out.
+        let mut none = named();
+        none["subject"].as_array_mut().unwrap().remove(1);
+        assert_eq!(Statement::read(none).unwrap().run().unwrap(), run());
     }
 
     /// The push comes after the signature, so a signed run says nothing of it,

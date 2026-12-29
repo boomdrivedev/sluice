@@ -510,8 +510,8 @@ claim as its one subject, by the SHA-256 of the claim's text.
 - **WHEN** a signed run has one more subject, `notes.txt`
 - **THEN** the run counts for nothing, each of its checks reads as missing, and the reading process's warning names `notes.txt`
 
-#### Scenario: A file before its check
-- **WHEN** a signed run's first subject is a file
+#### Scenario: A file out of its place
+- **WHEN** a signed run's first subject is a file, or a file of `cli:build` stands after the subject of `cli:test`
 - **THEN** the run counts for nothing (`a_files_subject_out_of_its_place_is_refused` in `crates/sluice/src/signing/statement.rs`)
 
 ### Requirement: Only a check that ran and passed names files
