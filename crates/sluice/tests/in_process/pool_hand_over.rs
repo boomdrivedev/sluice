@@ -681,6 +681,7 @@ fn a_run_job_runs_the_checks_that_no_trailer_names() {
         f.world.task("a:test", "a/");
         f.world.task("b:test", "b/");
         f.world.makes_files("b:test");
+        f.world.platform("macos", "aarch64");
         f.world.be_host("a");
         f.world.signs_as("box");
         let policy = format!("{POLICY}\n[cache]\npush = \"push {{folder}}\"\n");
