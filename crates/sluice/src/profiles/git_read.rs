@@ -15,6 +15,20 @@ pub fn open(folder: &Path) -> Result<gix::Repository> {
     Ok(gix::discover(folder)?)
 }
 
+/// The common git directory of the repository that holds `folder`, by its real
+/// path, found as [`open`] finds it and with the repository not opened: one
+/// whose configuration does not read, or of a format that gix does not know, has
+/// one all the same.
+pub fn common_unopened(folder: &Path) -> Result<PathBuf> {
+    let (found, _) = gix::discover::upwards(folder)?;
+    let (own, _) = found.into_repository_and_work_tree_directories();
+    let common = match gix::discover::path::from_plain_file(&own.join("commondir")) {
+        Some(common) => own.join(common?),
+        None => own,
+    };
+    Ok(std::fs::canonicalize(common)?)
+}
+
 /// The repository that holds `folder`, as [`open`] finds it; `None` where
 /// no folder from `folder` up holds one. Any other failure is an error.
 pub fn found(folder: &Path) -> Result<Option<gix::Repository>> {

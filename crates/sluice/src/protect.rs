@@ -34,7 +34,8 @@
 //! was, passes before any record is read, and what still needs a branch is
 //! read from its records as last fetched. It judges the repository git
 //! names, wherever the command ran, and lets through, said once, a
-//! transaction it cannot read for a reason of its own.
+//! transaction it cannot read for a reason of its own, but refuses one that
+//! came by a sandboxed run's door.
 //!
 //! It reads of the host's settings and the policy only what guarding needs,
 //! and passes over every other field, known to it or not
@@ -333,6 +334,15 @@ const NO_DESCRIPTOR: &str = "error: sluice's host process has as many files open
     lets it, so it cannot judge this write, and sluice's branch protection refuses it\n  \
     try again once other runs on this computer have ended";
 
+/// What the hook says of a write at a sandboxed run's door that was not judged
+/// for `why`: it is refused.
+fn refused_unread(why: &anyhow::Error) -> String {
+    format!(
+        "error: sluice's host process cannot judge this write, so sluice's branch protection \
+         refuses it in a sandboxed run: {why:#}"
+    )
+}
+
 /// Whether `why`, or the system now, says that this process may open no more
 /// files. A library may tell of that as of a file that is not there, so the
 /// system is asked too.
@@ -343,15 +353,18 @@ fn out_of_descriptors(why: &anyhow::Error) -> bool {
 }
 
 /// What the hook is told of a transaction that the host process could not
-/// judge for `why`, and its exit. One that cannot be read passes, said once
+/// judge for `why`, and its exit. One at a sandboxed run's door is refused,
+/// whatever the reason, since a run can bring it about; any other that cannot be
+/// read passes, said once
 /// (`the-protection-passes-what-it-cannot-read-said-once`). One that the host
-/// process had no descriptor to read is refused, as one that it does not answer
-/// is (`the-git-hook-asks-sluice-host@33bf194a52c8`): that says nothing of the
-/// repository, and a run can bring it about.
-pub fn unjudged(why: &anyhow::Error) -> (String, i32) {
-    match out_of_descriptors(why) {
-        true => (NO_DESCRIPTOR.to_string(), 1),
-        false => (unread(why), 0),
+/// process had no descriptor to read is refused on each socket, as one that it
+/// does not answer is (`the-git-hook-asks-sluice-host@33bf194a52c8`): that says
+/// nothing of the repository.
+pub fn unjudged(why: &anyhow::Error, sandboxed: bool) -> (String, i32) {
+    match (out_of_descriptors(why), sandboxed) {
+        (true, _) => (NO_DESCRIPTOR.to_string(), 1),
+        (false, true) => (refused_unread(why), 1),
+        (false, false) => (unread(why), 0),
     }
 }
 
@@ -677,7 +690,8 @@ fn asked_within(
 /// (`the-protection-refuses-a-change-of-a-guarded-refs-value`), as
 /// `sluice host` judges what the hook sends. Returns the exit: 0 allows, 1
 /// refuses. A transaction it cannot read for a reason of its own passes,
-/// said once, but for want of a descriptor ([`unjudged`]). Each refusal is said, then recorded under the branch's lock,
+/// said once, but at a sandboxed run's door or for want of a descriptor
+/// ([`unjudged`]). Each refusal is said, then recorded under the branch's lock,
 /// logged where its cause does not stand and otherwise counted with its
 /// cause, whose words are the host process's own ([`told`]): a refusal is
 /// logged once per cause
@@ -699,7 +713,7 @@ fn judged_in(
     let refused = match judge(s, repository, text) {
         Ok(refused) => refused,
         Err(e) => {
-            let (said, code) = unjudged(&e);
+            let (said, code) = unjudged(&e, asker.sandboxed);
             crate::telemetry::say(&said);
             return code;
         }
@@ -1276,7 +1290,8 @@ mod tests {
     /// `sluice host`'s judgment of a transaction says each refusal and
     /// records it for the branch, with the ref, both revisions, what wrote and
     /// the kind of the rule that refused it, and the host that judged it, and refuses; one that moves no protected branch is let go with nothing
-    /// said or recorded; one it cannot read is let go, said once.
+    /// said or recorded; one it cannot read is let go, said once, and refused where
+    /// it came by a sandboxed run's door, recorded in neither case.
     #[test]
     fn a_refusal_is_said_and_recorded_in_the_branchs_log() {
         crate::in_kit(|kit, _| {
@@ -1358,36 +1373,60 @@ mod tests {
                 )],
             );
             f.world.set_branch("bolt/p", &broken);
-            let (code, said) = judged(
-                &update(broken.as_str(), head.as_str(), "refs/heads/bolt/p"),
-                "git branch -f bolt/p",
+            let move_it = update(broken.as_str(), head.as_str(), "refs/heads/bolt/p");
+            let (code, said) = judged(&move_it, "git branch -f bolt/p");
+            assert_eq!((code, said.len()), (1, 1), "{said:?}");
+            assert!(
+                said[0].starts_with("error: sluice's host process cannot judge this write"),
+                "{said:?}"
             );
-            assert_eq!(code, 0);
-            assert_eq!(said.len(), 1, "{said:?}");
+            // It names the policy that did not read.
+            assert!(said[0].contains(".config/sluice.toml"), "{said:?}");
+            let (code, said) = crate::telemetry::capturing(|| {
+                let person = Asker::default();
+                judged_in(&s, &|| Ok(repository.clone()), &move_it, "git", person)
+            });
+            assert_eq!((code, said.len()), (0, 1), "{said:?}");
             assert!(said[0]
                 .starts_with("warning: sluice's branch protection let this through unread: "));
+            assert_eq!(protected_lines().len(), 1);
         })
     }
 
     /// A transaction that the host process has no descriptor to read is refused,
-    /// in words that say why, whichever part of its reading ends so; any other
-    /// that it cannot read passes.
+    /// in words that say why, whichever part of its reading ends so and whoever
+    /// asks; any other that it cannot read passes, but at a sandboxed run's door.
     #[test]
     fn a_transaction_with_no_descriptor_to_read_it_is_refused() {
-        for (errno, code) in [(libc::EMFILE, 1), (libc::ENFILE, 1), (libc::EACCES, 0)] {
+        for (errno, sandboxed, code) in [
+            (libc::EMFILE, false, 1),
+            (libc::ENFILE, false, 1),
+            (libc::EACCES, false, 0),
+            (libc::EMFILE, true, 1),
+            (libc::EACCES, true, 1),
+        ] {
             let why = || {
                 anyhow::Error::from(std::io::Error::from_raw_os_error(errno))
                     .context("reading the repository")
             };
-            let (said, exit) = unjudged(&why());
+            let (said, exit) = unjudged(&why(), sandboxed);
             assert_eq!(exit, code, "{said}");
-            assert_eq!(said == NO_DESCRIPTOR, code == 1, "{said}");
+            let want = match (errno, sandboxed) {
+                (libc::EACCES, true) => refused_unread(&why()),
+                (libc::EACCES, false) => unread(&why()),
+                _ => NO_DESCRIPTOR.to_string(),
+            };
+            assert_eq!(said, want);
             // In the judgment itself, as it looks for git's own packing.
             let (f, tip, _) = protected();
             let s = f.sluice().guarding();
             let delete = update(tip.as_str(), ZERO, "refs/heads/bolt/x");
+            let asker = Asker {
+                hook: None,
+                sandboxed,
+            };
             let (exit, told) = crate::telemetry::capturing(|| {
-                judged_in(&s, &|| Err(why()), &delete, "git", Asker::default())
+                judged_in(&s, &|| Err(why()), &delete, "git", asker)
             });
             assert_eq!((exit, &told[..]), (code, &[said][..]));
         }

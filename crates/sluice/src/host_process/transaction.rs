@@ -20,6 +20,7 @@ use super::index::{identity, Identity};
 use super::protocol::Output;
 use super::Hosting;
 use crate::exec::Host as _;
+use crate::profiles::git_read::common_unopened;
 use crate::protect::Asker;
 
 /// The folder git names: `folder`, where git ran the hook, joined with
@@ -48,13 +49,6 @@ pub(crate) struct Asked {
     pub lines: String,
 }
 
-/// The common git directory of the repository that `dir` is in, by its real
-/// path.
-fn common_of(dir: &Path) -> anyhow::Result<PathBuf> {
-    let repo = crate::profiles::git_read::open(dir)?;
-    Ok(std::fs::canonicalize(repo.common_dir())?)
-}
-
 /// A repository to judge.
 struct Found {
     /// Where it is opened.
@@ -80,11 +74,12 @@ fn at_its_path(id: Identity, known: PathBuf, found: &Path) -> Found {
     }
 }
 
-/// The answer for a transaction that was not judged for `why`: let go, or
-/// refused where the host process had no descriptor to read it with
+/// The answer for a transaction that was not judged for `why`: refused at a
+/// sandboxed run's door, `sandboxed`, or where the host process had no
+/// descriptor to read it with, and let go otherwise
 /// ([`crate::protect::unjudged`]).
-fn unjudged(why: &anyhow::Error) -> Output {
-    let (said, code) = crate::protect::unjudged(why);
+fn unjudged(why: &anyhow::Error, sandboxed: bool) -> Output {
+    let (said, code) = crate::protect::unjudged(why, sandboxed);
     Output {
         stdout: String::new(),
         stderr: vec![said],
@@ -129,10 +124,10 @@ pub(crate) async fn answer(
 /// `judge` as a core call of `tasks`, with no wait for a round or a reading.
 /// `served` gives the path at which this host serves a repository, by what its
 /// common git directory is, `None` for one that it has no queue for, and is
-/// asked at a door alone. Where it cannot say for any reason but the want of a
-/// descriptor, the transaction goes with one warning. A
-/// panic of the judgment is said to the hook, which lets the transaction go,
-/// as a transaction it cannot read is
+/// asked at a door alone. Where it cannot say, or no repository is found, the
+/// transaction at a door is refused, since it may be of one that this host
+/// serves. A panic of the judgment is said to the hook as a transaction it
+/// cannot read is: let go, but refused at a door
 /// (`the-protection-passes-what-it-cannot-read-said-once`). The line names the
 /// repository as the host found it, at a door by the path that the host knows
 /// it at, and holds none of `asked`'s words.
@@ -144,12 +139,13 @@ async fn answered(
     judge: impl FnOnce(&Found, &str, &str) -> Output + Send + 'static,
 ) -> (Output, Option<String>) {
     let began = std::time::Instant::now();
+    let sandboxed = own.is_some();
     let (output, of) = match names_a_branch(&asked.lines) {
         false => (Output::default(), Some("one of no branch".to_string())),
         true => tasks
             .core_caught(move |_| {
                 let dir = named(&asked.folder, asked.git_dir.as_deref());
-                let common = common_of(&dir);
+                let common = common_unopened(&dir);
                 let named = |at: &Path| format!("{:?}", at.display().to_string());
                 let asked_at = |at| Found { at, known: None };
                 let (found, of) = match (own, &common) {
@@ -176,20 +172,23 @@ async fn answered(
                             Ok(None) => return (Output::default(), None),
                             Err(e) => {
                                 let of = "one whose repository the host cannot look up";
-                                return (unjudged(&e), Some(of.to_string()));
+                                return (unjudged(&e, sandboxed), Some(of.to_string()));
                             }
                         }
                     }
                     (Some(_), Err(e)) => {
                         let of = "one of a repository that cannot be read".to_string();
-                        return (unjudged(e), Some(of));
+                        return (unjudged(e, sandboxed), Some(of));
                     }
                 };
                 (judge(&found, &asked.by, &asked.lines), Some(of))
             })
             .await
             .unwrap_or_else(|panicked| {
-                let output = unjudged(&anyhow::anyhow!("the judgment ended: {panicked}"));
+                let output = unjudged(
+                    &anyhow::anyhow!("the judgment ended: {panicked}"),
+                    sandboxed,
+                );
                 (output, Some("one whose judgment ended".to_string()))
             }),
     };
@@ -210,8 +209,8 @@ async fn answered(
 /// host holds it, judge `lines`, write each refusal, and give what it said
 /// and its exit. A repository it cannot bind is let go, said once, as a
 /// transaction it cannot read is
-/// (`the-protection-passes-what-it-cannot-read-said-once`), but where it has no
-/// descriptor to read it with.
+/// (`the-protection-passes-what-it-cannot-read-said-once`), but at a sandboxed
+/// run's door or where it has no descriptor to read it with.
 fn judge(hosting: &Hosting, found: &Found, by: &str, lines: &str, asker: Asker) -> Output {
     let (code, stderr) = crate::telemetry::capturing(|| {
         let program = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sluice"));
@@ -226,7 +225,7 @@ fn judge(hosting: &Hosting, found: &Found, by: &str, lines: &str, asker: Asker) 
         ) {
             Ok(bound) => bound,
             Err(e) => {
-                let (said, code) = crate::protect::unjudged(&e);
+                let (said, code) = crate::protect::unjudged(&e, asker.sandboxed);
                 crate::telemetry::say(&said);
                 return code;
             }
@@ -353,10 +352,11 @@ mod tests {
     /// itself. So is one of a repository that this host has a queue for, in the
     /// run's own checkout too. One of any other repository goes and never
     /// reaches the judgment or the host's log, wherever it lies and whatever it
-    /// updates; one whose repository cannot be read or looked up goes too, said
-    /// once. Each is known by what it is: by another path to it, and by the
-    /// name that a run gave it since its door opened. At the common socket, where an open run asks, each repository's is
-    /// judged and none is looked up.
+    /// updates, one that gix cannot open too; one whose repository cannot be
+    /// found or looked up, or whose judgment ends, is refused, saying why. Each
+    /// is known by what it is: by another path to it, and by the name that a run
+    /// gave it since its door opened. At the common socket, where an open run
+    /// asks, each repository's is judged and none is looked up.
     #[test]
     fn a_runs_door_judges_its_own_repository_and_each_that_the_host_lands_on() {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
@@ -461,27 +461,62 @@ mod tests {
                 |_, _, _| panic!("judged"),
             )
             .await;
-            assert_eq!(output.code, 0);
-            assert_eq!(output.stderr.len(), 1, "{:?}", output.stderr);
-            assert!(output.stderr[0].contains("let this through unread"));
+            let refused = |output: &Output, why: &str| {
+                assert_eq!(output.code, 1, "{output:?}");
+                assert_eq!(output.stderr.len(), 1, "{output:?}");
+                let said = &output.stderr[0];
+                assert!(said.contains("cannot judge this write"), "{said}");
+                assert!(said.contains(why), "{said}");
+            };
+            refused(&output, "");
             assert!(line.unwrap().contains("cannot be read"));
-            // The host's list does not read: said once, and the run's own
-            // repository is judged without it.
-            for (folder, code) in [(&other, 0), (&own, 1)] {
+            // The host's list does not read: a write that may be of one on it is
+            // refused, and the run's own repository is judged without it.
+            for (folder, listed) in [(&other, true), (&own, false)] {
                 let (output, line) = answered(
                     kit.tasks(),
                     asked(folder, None, &branch),
                     door.clone(),
                     |_| anyhow::bail!("the list does not read"),
                     |_, _, _| Output {
-                        code: 1,
+                        code: 7,
                         ..Output::default()
                     },
                 )
                 .await;
-                assert_eq!(output.code, code);
-                assert_eq!(output.stderr.len(), usize::from(code == 0));
-                assert_eq!(line.unwrap().contains("cannot look up"), code == 0);
+                match listed {
+                    true => refused(&output, "the list does not read"),
+                    false => assert_eq!((output.code, output.stderr.len()), (7, 0)),
+                }
+                assert_eq!(line.unwrap().contains("cannot look up"), listed);
+            }
+            let (output, _) = answered(
+                kit.tasks(),
+                asked(&own, None, &branch),
+                door.clone(),
+                |_| panic!("looked up"),
+                |_, _, _| panic!("a record the judgment cannot read"),
+            )
+            .await;
+            refused(&output, "a record the judgment cannot read");
+            // A repository whose configuration does not read is known all the
+            // same: one that the host does not serve goes, and the run's own
+            // reaches the judgment, which says what it cannot read.
+            for (folder, code) in [(&other, 0), (&own, 7)] {
+                std::fs::write(folder.join("config"), "[core\n").unwrap();
+                assert!(crate::profiles::git_read::open(folder).is_err());
+                let (output, _) = answered(
+                    kit.tasks(),
+                    asked(folder, None, &branch),
+                    door.clone(),
+                    |_| Ok(None),
+                    |_, _, _| Output {
+                        code: 7,
+                        ..Output::default()
+                    },
+                )
+                .await;
+                assert_eq!((output.code, output.stderr.len()), (code, 0));
             }
         });
     }

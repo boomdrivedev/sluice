@@ -1056,7 +1056,9 @@ fn an_open_run_is_kept_from_a_listed_socket_bound_again() {
 /// A write to a protected branch of a repository that the host has a queue
 /// for, cloned inside the checkout, is refused and counted in that
 /// repository's records; the same write in a clone that the check makes beside
-/// it, which the host has none for, passes at the run's door.
+/// it, which the host has none for, passes at the run's door. A write to a
+/// branch whose policy does not read is refused there, saying so, and an open
+/// run's passes with one warning.
 /// A write in a second repository of the host, to a protected branch or
 /// another, is refused by the system as git takes the ref's lock: the hook is
 /// not asked for a decision, the ref stays where it was and no record says
@@ -1083,6 +1085,12 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
             let policy = format!("{policy}\n[executor]\n{executor}\n");
             repo.branch(base, "main", &[(".config/sluice.toml", Some(&policy))]);
         }
+        let unread = [(
+            ".config/sluice.toml",
+            Some("[branches.\"bolt/*\"\nnot toml"),
+        )];
+        repo.branch("unit/unread", "main", &unread);
+        let unread = repo.rev("unit/unread");
         repo.git(&["switch", "-q", "main"]);
         let like = sluice_command(&repo, sluice_bin(), "no-state", &[]);
         let _host = support::daemon_like(&kit, &like);
@@ -1235,11 +1243,18 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
                         &format!("git -C '{}' branch -f bolt/x unit/a", other.dir().display()),
                         "bolt/x is protected by sluice",
                     ),
+                    "said=$(git branch -f unit/unread unit/a 2>&1) || exit 1; echo \"$said\"; \
+                     case \"$said\" in *'let this through unread'*) exit 0;; esac; exit 1"
+                        .into(),
                     common.clone(),
                     "[ -z \"${SLUICE_RUN_DOOR:-}\" ]".into(),
                 ],
                 false => vec![
                     beside.clone(),
+                    refused(
+                        "git branch -f unit/unread unit/a",
+                        "cannot judge this write",
+                    ),
                     // By the path through its volume, and renamed for the write.
                     refused(
                         "git --git-dir=\"/System/Volumes/Data$PWD/target/landed/.git\" \
@@ -1272,6 +1287,11 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
                 "{base}"
             );
             assert_eq!(repo.rev("bolt/x"), tip, "{base}: a protected branch moved");
+            let at = match open {
+                true => repo.rev("unit/a"),
+                false => unread.clone(),
+            };
+            assert_eq!(repo.rev("unit/unread"), at, "{base}");
             assert_eq!([other.rev("bolt/x"), other.rev("unit/a")], theirs, "{base}");
             assert_eq!(recorded(other.dir()), [0, u64::from(open)], "{base}");
             let at = repo.git(&["-C", "target/landed", "rev-parse", "refs/heads/bolt/x"]);

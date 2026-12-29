@@ -39,9 +39,8 @@ git names it, wherever the command was run from: the repository
 `GIT_DIR` names when git sets it, and otherwise the one holding the
 folder the command ran in. It SHALL refuse nothing of a ref it does not
 guard. A transaction it cannot read for a reason of its own SHALL pass,
-with one warning saying why, rather than aborting git's write (124). One
-that the host process may open no file to judge is refused
-(check-credentials).
+with one warning saying why, but for those that check-credentials has
+refused.
 
 #### Scenario: A fetch into a bare repository run from outside it
 - **WHEN** sluice's protection is installed in the bare repository `x.git`, whose `bolt/x` sluice lands on, and from a folder that is no repository someone runs `git --git-dir=<path to x.git> fetch origin` that updates a remote-tracking ref and a branch sluice does not guard
@@ -191,11 +190,17 @@ Host settings or a policy the protection cannot read at all, whether not
 TOML or holding a field guarding needs that is of the wrong kind, SHALL
 be a reason of its own: the transaction SHALL pass, with one warning
 naming what could not be read and why, and nothing SHALL be refused or
-recorded for it (124).
+recorded for it (`the-protection-passes-what-it-cannot-read-said-once`). At a
+sandboxed run's door the transaction SHALL be refused, naming the same, and
+nothing recorded for it.
 
 #### Scenario: Host settings that are not TOML pass the transaction
 - **WHEN** the host's `~/.config/sluice/config.toml` is not TOML and someone runs `git update-ref refs/heads/bolt/x <unit/a's revision>`
 - **THEN** the update succeeds, git's error output holds exactly one warning from sluice saying its branch protection let the transaction through and naming the settings file, and `bolt/x`'s log has no `protected` line
+
+#### Scenario: A sandboxed run's write under a policy that does not read
+- **WHEN** the policy at a branch's revision is not TOML, and a sandboxed check moves that branch, then a check under the open executor does
+- **THEN** the first is refused in words that name the policy, and the branch stays where it was; the second succeeds with one warning; neither is recorded (`a_refusal_is_said_and_recorded_in_the_branchs_log` in `crates/sluice/src/protect.rs`, and `a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own` in `crates/sluice/tests/end_to_end/processes.rs`)
 
 #### Scenario: A remote of the wrong kind passes the transaction
 - **WHEN** the policy at `bolt/x`'s revision gives `[branches."bolt/*"]` `remote = 1` and someone runs `git update-ref refs/heads/bolt/x <unit/a's revision>`

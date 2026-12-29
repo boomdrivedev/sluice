@@ -208,8 +208,10 @@ digits>-<ten digits of the run's folder>.sock`, there while the run or its
 release command runs, which judges writes of the run's own repository and
 of each that `host/repositories` lists or a drive registers, and lets those
 of any other pass, unrecorded. Each of those takes sixteen connections at
-once, and the next waits. Where the process may open no more files, it
-refuses a write that it can't judge.
+once, and the next waits. A write there that the process can't judge, since
+the policy, the computer's settings or `host/repositories` doesn't read, is
+refused, saying why. On the second socket such a write passes with one
+warning, but where the process may open no more files it refuses that too.
 No run reaches [the first](/reference/configuration/#a-servers-socket); an
 open run reaches the second, and a sandboxed one its own. The process
 removes a socket a process before it left, and its own as it ends. One process runs for each user: a second one started while the

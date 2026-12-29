@@ -218,13 +218,12 @@ here: the write passes, unjudged and unrecorded.
   `crates/sluice/src/host_process/transaction.rs`, and
   `a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own`)
 
-#### Scenario: A repository that cannot be read
+#### Scenario: A repository that the host lands on none of and cannot open
 
-- **WHEN** the host process, with files to open, cannot read the repository
-  that a transaction at a door is of, or its own list of those it has a queue
-  for
-- **THEN** the write passes with one warning saying why, and the run's own
-  repository is judged without that list
+- **WHEN** a check writes in a repository of its own whose configuration the
+  host process cannot read
+- **THEN** the write passes, unjudged, since what the repository is needs none
+  of its configuration
   (`a_runs_door_judges_its_own_repository_and_each_that_the_host_lands_on`)
 
 #### Scenario: A second repository of the host
@@ -250,6 +249,33 @@ refuse its write where it is not answered in ten seconds.
   another run's door answers meanwhile
   (`a_door_takes_so_many_connections_at_once_and_no_more` in
   `crates/sluice/src/host_process/doors.rs`)
+
+### Requirement: A sandboxed run's write that cannot be judged is refused
+
+A write at a run's door that the host process cannot judge SHALL be refused,
+whatever the reason, and whoever ran it told what the host process found
+(`the-protection-passes-what-it-cannot-read-said-once`). A repository that it
+cannot find, or cannot look up in its own list, SHALL count as one that it
+serves. No record SHALL hold such a refusal.
+
+#### Scenario: Settings, a policy or a repository that does not read
+
+- **WHEN** the host's settings, the branch's policy or the repository does not
+  read, or the judgment ends, for a write that a sandboxed check makes in a
+  repository that the host serves
+- **THEN** the write is refused in the words of what the host process found
+  (`a_transaction_with_no_descriptor_to_read_it_is_refused` and
+  `a_refusal_is_said_and_recorded_in_the_branchs_log` in
+  `crates/sluice/src/protect.rs`, and
+  `a_runs_door_judges_its_own_repository_and_each_that_the_host_lands_on`)
+
+#### Scenario: The host's list does not read
+
+- **WHEN** the host process cannot read its own list, and a transaction of
+  another repository than the run's own comes to its door, then one of its own
+- **THEN** the first is refused in words that say so, and the second is judged
+  without that list
+  (`a_runs_door_judges_its_own_repository_and_each_that_the_host_lands_on`)
 
 ### Requirement: A write that the host has no descriptor to judge is refused
 
