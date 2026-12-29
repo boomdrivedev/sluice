@@ -1377,7 +1377,11 @@ folder holds:
 - each file that a passed check of the run made, named by the check's key.
   With moon, that is the archive of a task that declares `outputs`, without
   the log that moon keeps in it. What the check printed stays on the machine
-  that ran it, so a check restored from the cache shows no log.
+  that ran it, so a check restored from the cache shows no log. Where moon
+  keeps outputs by digest (`experiments.casOutputsCache`) and writes no
+  archive, sluice packs one from the files moon keeps. A check with a file that
+  is missing from moon's store, or isn't the one moon recorded, has no result,
+  and sluice names the file.
 - `signed-result.json`, the run's signed result, which names each file with
   its SHA-256.
 
@@ -1976,6 +1980,15 @@ sees in a run, with `[tests] toolchain` sourced: a toolchain that sets
 wherever the repository moves moon's home and whatever `dir` says, and
 sluice reads there the manifest by which a host proves a task's key.
 The cache's `dir` need not name it.
+
+What a signed run hands over was made in its own checkout. On a branch whose
+results are signed, a run with a check that declares `outputs` has moon's
+shared worktree setting off, `cache.unstable_sharedWorktreeCache` in
+`.moon/workspace.yml` and `MOON_CACHE_SHARED_WORKTREE_CACHE` alike, whatever
+the toolchain and `[[caches]]` say. moon keeps the run's archives, manifests
+and blobs in that checkout's `.moon/cache`, where a folder takes the place of
+each link to a shared one. Every check of such a run, and every task they
+depend on, runs in it.
 
 `MOON_CACHE_DIR` moves nothing of moon's. moon 2.6.1 reads no such
 variable: it sets it for the tasks it runs, naming the workspace's own

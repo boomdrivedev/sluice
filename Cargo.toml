@@ -303,6 +303,9 @@ zip = { version = "=9.2.1", default-features = false, features = [
 flate2 = { version = "=1.1.11", default-features = false, features = [
   "zlib-rs",
 ] }
+# The archive of a task whose files moon keeps by digest alone, packed with
+# the crate that Timber packs it with, so both give the same bytes.
+tar = { version = "0.4.46", default-features = false }
 
 # Every sluice process raises its soft limit on open files to its hard
 # limit as it starts, as far as the system lets one process open (macOS's

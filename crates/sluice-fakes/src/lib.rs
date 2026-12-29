@@ -8336,7 +8336,7 @@ mod tests {
                 replay: false,
                 listing: None,
                 system: None,
-                pushes: false,
+                signed: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             match f.tests.progress(&h).unwrap() {
@@ -8453,7 +8453,7 @@ mod tests {
                 replay: true,
                 listing: None,
                 system: None,
-                pushes: false,
+                signed: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             match f.tests.progress(&h).unwrap() {
@@ -8530,7 +8530,7 @@ mod tests {
             replay: true,
             listing: None,
             system: None,
-            pushes: false,
+            signed: false,
         };
         let h = f.tests.start(&request, queue_part(&f)).unwrap();
         let Progress::Finished(r) = f.tests.progress(&h).unwrap() else {
@@ -8575,7 +8575,7 @@ mod tests {
                 replay: false,
                 listing: None,
                 system: None,
-                pushes: false,
+                signed: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             match f.tests.progress(&h).unwrap() {
@@ -8639,7 +8639,7 @@ mod tests {
             replay: false,
             listing: None,
             system: None,
-            pushes: false,
+            signed: false,
         };
         let h = f.tests.start(&request, queue_part(&f)).unwrap();
         let Progress::Finished(r) = f.tests.progress(&h).unwrap() else {
@@ -8688,7 +8688,7 @@ mod tests {
                 replay: false,
                 listing: None,
                 system: None,
-                pushes: false,
+                signed: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             let Progress::Finished(r) = f.tests.progress(&h).unwrap() else {
@@ -8796,7 +8796,7 @@ mod tests {
             replay: true,
             listing: None,
             system: None,
-            pushes: false,
+            signed: false,
         }
     }
 
@@ -8959,7 +8959,7 @@ mod tests {
             replay: true,
             listing: None,
             system: None,
-            pushes: false,
+            signed: false,
         };
         f.tests
             .start(&request("sluice/try/main/1"), queue_part(&f))

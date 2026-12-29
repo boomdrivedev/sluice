@@ -1364,7 +1364,7 @@ pub fn moon_request(
         replay: true,
         listing: None,
         system: None,
-        pushes: false,
+        signed: false,
     }
 }
 

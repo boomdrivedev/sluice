@@ -1086,9 +1086,10 @@ pub struct RunRequest {
     /// The system the run is for, by the policy's name; `None` when the
     /// gate names none, or the policy no systems.
     pub system: Option<String>,
-    /// Whether the run's files are pushed once it ends, so that the runner
-    /// keeps them in the checkout alone, where no other run writes them.
-    pub pushes: bool,
+    /// Whether the run's results are signed, so that the files of its checks
+    /// are signed too and may be pushed: the runner of a run that makes files
+    /// keeps them in the checkout alone.
+    pub signed: bool,
 }
 
 /// A run started on a pool: one job, on the runner its system names,
@@ -1670,9 +1671,15 @@ pub trait Tests {
     /// (`a-run-ends-with-the-push-of-its-cache-entries@62a8b66bb680`). A
     /// check whose task declares no outputs makes no file, whatever the
     /// runner archives of it, and a profile whose runner makes no such file
-    /// keeps nothing.
-    fn keep_files(&self, _run: &RunHandle, _report: &RunReport, _dir: &Path) -> Result<()> {
-        Ok(())
+    /// keeps nothing. Each check whose files are there and cannot be taken is
+    /// answered with why, and has no outcome.
+    fn keep_files(
+        &self,
+        _run: &RunHandle,
+        _report: &RunReport,
+        _dir: &Path,
+    ) -> Result<Vec<NotRun>> {
+        Ok(Vec::new())
     }
 
     /// The files that the checks of `report`, run `run`'s, made, by each

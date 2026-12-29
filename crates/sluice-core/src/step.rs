@@ -2854,7 +2854,7 @@ impl Sluice<'_> {
             replay: true,
             listing: None,
             system: system.map(str::to_string),
-            pushes: false,
+            signed: false,
         };
         match self.seams.tests.start(&request, part) {
             Ok(run) => Ok(Started::Running(run)),
@@ -2956,7 +2956,7 @@ impl Sluice<'_> {
             replay: !given.no_replay,
             listing: settings.as_ref().and_then(|s| s.listing()),
             system: given.system.map(str::to_string),
-            pushes: rules.pushes,
+            signed: rules.signed,
         };
         let e = match self.seams.tests.start(&request, part) {
             Ok(run) => return Ok(Started::Running(run)),
@@ -3148,7 +3148,7 @@ impl Sluice<'_> {
                 replay: !r.no_replay,
                 listing: settings.as_ref().and_then(|s| s.listing()),
                 system: r.system.clone(),
-                pushes: from.rules.pushes,
+                signed: from.rules.signed,
             },
             part,
         );

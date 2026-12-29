@@ -468,7 +468,7 @@ impl Sluice<'_> {
             replay: matches!(work, SessionWork::Checks { .. }),
             listing: None,
             system: None,
-            pushes: false,
+            signed: false,
         }
     }
 
