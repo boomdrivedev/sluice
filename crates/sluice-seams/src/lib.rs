@@ -155,7 +155,7 @@ impl StartFailed {
     pub const SETUP: &'static str = "setup";
     /// The start as a whole, where nothing names the step.
     pub const START: &'static str = "start";
-    /// The dispatch of a pool's job, which its forge refused.
+    /// The dispatch of a pool's job, which the pool refused.
     pub const DISPATCH: &'static str = "dispatch";
     /// The steps a pool's run job may hand over.
     pub const OF_A_JOB: [&'static str; 7] = [

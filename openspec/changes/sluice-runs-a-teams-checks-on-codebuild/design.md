@@ -227,8 +227,9 @@ and then asks CodeBuild about the build:
 | a sign build succeeded | `Ended`, recorded |
 
 `Job::Unstarted` is new. The core ends such a run as it ends one whose
-dispatch the forge refused, at the step `dispatch`, which counts toward no
-runs in a row. A result of another run under the same name
+dispatch the pool refused, at the step `dispatch`, which counts toward no
+runs in a row. Each check of either run says `the pool refused its start:` and
+the pool's words, on the round that ends it and as the log is read back. A result of another run under the same name
 counts for nothing by the checks of D12.
 
 Nothing is kept on the host, so another host finds the same. AWS knows a name

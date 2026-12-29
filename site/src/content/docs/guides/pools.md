@@ -143,8 +143,8 @@ run again in a run of their own.
 ### A run the pool couldn't start
 
 A run whose tests never began on the pool's machine is the queue's own
-fault. Its checkout couldn't be equipped, for one, or the forge refused
-the job. No submission is blamed, and the run counts toward no runs in
+fault. Its checkout couldn't be equipped, for one, or GitHub or AWS
+refused the job. No submission is blamed, and the run counts toward no runs in
 a row. `sluice status <branch>` names the pool, the system, the step
 that failed and its words:
 

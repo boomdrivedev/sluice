@@ -14,6 +14,7 @@ starts anything in AWS.
 - [x] 1.5 `p256` joins the workspace, and `crates/sluice/src/signing/kms.rs` comes back from `c2fb3f6d2^` with its tests: the digest of the envelope's encoding, a DER signature in base64, and a check that takes a high S. Check: `sluice exec bolt/sluice-29-december -- cargo nextest run -p sluice --lib signing::kms`.
 - [x] 1.6 `SignerKey::Kms` verifies a signed run with the policy's `public` and calls nobody; `branch_git.rs` makes it from the policy, and a `public` that is no point of the curve is refused by its key. A run that another key signed counts for nothing. Check: `sluice exec bolt/sluice-29-december -- cargo nextest run -p sluice --lib a_kms_signers_run_verifies_from_the_policy_alone`.
 - [x] 1.7 The site's `reference/configuration.md` says `kms`, `public` and `codebuild` in the tables of signers and pools, with the text of design D15, and that `setup` is of each pool that starts jobs. Check: `sluice exec bolt/sluice-29-december -- moon run site:build`.
+- [x] 1.8 The host test of a `kms` signer's run reads it in a clone of the repository that the run names, since a run counts in no other. Check: `sluice exec bolt/sluice-29-december -- cargo nextest run -p sluice --lib a_kms_signers_run_verifies_from_the_policy_alone_on_a_host`.
 
 ## 2. AWS and its fake
 
@@ -46,6 +47,7 @@ starts anything in AWS.
 - [x] 5.6 `job` reads each row of the table of design D6 from the claim alone, and an execution of another run as one that counts for nothing. A second launcher that kept nothing reads the same. Check: `sluice exec bolt/sluice-29-december -- cargo nextest run -p sluice --lib a_claims_build_is_found_by_the_claim_alone`.
 - [x] 5.7 `Job::Unstarted` ends a run as one that could not start, at the step `dispatch`, with the pool's words, counting toward no runs in a row and blaming nobody. Check: `sluice exec bolt/sluice-29-december -- cargo nextest run -p sluice-conformance --test conformance a_pools_start_with_no_job_is_a_run_that_could_not_start`.
 - [x] 5.8 The binding gives `Checks` the launcher where the host has `[aws]`. Without it, and for a remote off github.com, `cannot_ask` says why in the status, and the run goes to the next pool. `cannot_ask` takes the remote for this. Check: `sluice exec bolt/sluice-29-december -- cargo nextest run -p sluice --test in_process a_host_with_no_aws_leaves_a_run_to_the_next_pool`.
+- [x] 5.9 A run that its pool started no job for, refused at its launch or ended as `Job::Unstarted`, says `the pool refused its start:` and the pool's words, the same on the round that ends it and as the log is read back (design D6). Check: `sluice exec bolt/sluice-29-december -- cargo nextest run -p sluice-conformance --test conformance -E 'test(a_pools_start_with_no_job_is_a_run_that_could_not_start) or test(a_refused_launch_fails_the_round_with_nothing_claimed)'`.
 
 ## 6. The build that runs the checks
 

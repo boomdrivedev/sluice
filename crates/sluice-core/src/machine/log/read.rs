@@ -10,7 +10,7 @@ use sluice_seams::{
     TaskTests,
 };
 
-use super::super::checks::{read_runs, PUSH_FAILED};
+use super::super::checks::{read_runs, PUSH_FAILED, START_REFUSED};
 use super::super::record::{Files, Reading, Writer};
 use super::super::{
     form, things, wire, Change, Detail, Discard, Judged, Landed, NewSubmission, RunRead, RunRef,
@@ -1219,7 +1219,7 @@ impl Reads<'_> {
             // What a host lacks is said as it says it.
             Some(step) if step == StartFailed::EXECUTOR => why.clone(),
             Some(step) if step == StartFailed::DISPATCH => {
-                format!("the forge refused its dispatch: {why}")
+                format!("{START_REFUSED}{why}")
             }
             Some(_) if !why.starts_with(NOT_STARTED) => format!("{NOT_STARTED}{why}"),
             None if matches!(e.reason, v8::RunLostReason::PushFailed) => {

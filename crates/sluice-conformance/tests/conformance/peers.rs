@@ -1888,7 +1888,7 @@ fn a_refused_launch_fails_the_round_with_nothing_claimed() {
         .expect("the claim written before its dispatch");
     assert_eq!(refused.state, sluice_core::records::RunState::Closed);
     let why = refused.ended.as_ref().and_then(|e| e.why.clone()).unwrap();
-    assert!(why.contains("the forge refused its dispatch"), "{why}");
+    assert!(why.contains("the pool refused its start"), "{why}");
     assert!(why.contains("404 Not Found"), "{why}");
 
     // It is the pool's fault, on that run's system alone.

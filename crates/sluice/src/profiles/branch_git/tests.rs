@@ -1697,7 +1697,8 @@ fn a_kms_signers_run_verifies_from_the_policy_alone_on_a_host() {
         let run = crate::signing::runs::signed_runs(e).pop().unwrap();
 
         let world = under(&kit, "bg-kms", &policy(&listed(&key)));
-        let a = world.clone("a");
+        // The repository that the signed run names.
+        let a = clone_at(&world, "https://github.com/acme/shop.git");
         let read = host(&world, &a).verified("main", &[run]).unwrap();
         assert_eq!(read[0].len(), of.results.len());
 
