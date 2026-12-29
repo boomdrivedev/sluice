@@ -184,6 +184,7 @@ impl Folder {
 
 #[cfg(test)]
 mod tests {
+    use super::super::watch::tests::reported;
     use super::*;
 
     /// A folder held writes into itself once it is moved and another is
@@ -214,7 +215,9 @@ mod tests {
 
     /// The folder held tells of its own move and of its removal, each as it
     /// comes, so the host process looks at once whether its folder is gone;
-    /// where the system tells of neither, the minute's backstop looks.
+    /// where the system tells of neither, the minute's backstop looks. A
+    /// report that does not come fails the test and names this computer as
+    /// the cause (`reported`).
     #[test]
     fn a_folder_held_tells_of_its_move_and_its_removal() {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
@@ -226,9 +229,13 @@ mod tests {
                 return;
             };
             std::fs::rename(&dir, &aside).unwrap();
-            moves.recv().await.expect("its move");
+            reported("a folder's move", moves.recv(), || {})
+                .await
+                .expect("its move");
             std::fs::remove_dir_all(&aside).unwrap();
-            moves.recv().await.expect("its removal");
+            reported("a folder's removal", moves.recv(), || {})
+                .await
+                .expect("its removal");
         });
     }
 }
