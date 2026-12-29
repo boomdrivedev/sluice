@@ -50,6 +50,12 @@ submits, withdraws or lands anything.
   without`. One another host made says `held on deneb`, and its command
   begins `on deneb:`. A branch with a held place is shown even with
   nothing queued. The popup shows the command; no row runs it.
+- **Checks that failed after a merge**, under FAILED AFTER A MERGE, next:
+  each check of the branch's `after_merge` list that failed at a merged
+  commit and hasn't passed since, in the board's words:
+  `✗ #e2e at 4f1c9ae · app:e2e failed`, then
+  `sluice status main has its log`. A branch with one is shown even with
+  nothing queued. No row runs anything.
 - **Agents' checks**, under CHECKING in the popup: each worktree whose
   agent is running `sluice exec`, with how many of its tasks have ended
   (`fix-cards → main 3/8 ▓▓▓░░░░░░░ 1m10s`), and one that finished in the

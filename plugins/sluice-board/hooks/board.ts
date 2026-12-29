@@ -3,6 +3,7 @@
 
 import type {
   Cost,
+  FailedAfterMerge,
   Flaky,
   Followed,
   Forecast,
@@ -319,6 +320,22 @@ export function heldLines(p: HeldPlace): [string, string] {
   ];
 }
 
+/** What failed after a merge into a branch and has not passed since; none from an older sluice. */
+export function failedAfterMerge(b: OverviewBranch): FailedAfterMerge[] {
+  return b.after_merge?.failed ?? [];
+}
+
+/**
+ * Such a failure's two rows under FAILED AFTER A MERGE, in the herdr popup's
+ * words: the check, its commit and what failed, then what shows its log.
+ */
+export function failedAfterMergeLines(branch: string, f: FailedAfterMerge): [string, string] {
+  return [
+    `✗ ${f.check} at ${f.revision.slice(0, 7)}${f.why ? ` · ${f.why}` : ""}`,
+    `sluice status ${branch} has its log`,
+  ];
+}
+
 /** Whether a branch has anything queued or under test; the rest are left out of the band. */
 export function busy(b: OverviewBranch): boolean {
   return b.depth > 0 || testing(b).length > 0;
@@ -328,12 +345,13 @@ export function busy(b: OverviewBranch): boolean {
  * Whether the pane shows a branch: one busy, or whose last event is under a
  * quarter of an hour old, so a host with many idle branches shows its queues
  * and a landing is still seen once its queue is empty; or one with `held`
- * places held because their release failed.
+ * places held because their release failed, or a check that failed after a
+ * merge.
  */
 export function shown(b: OverviewBranch, now: number, held = 0): boolean {
   const last = b.recent[b.recent.length - 1];
   const age = last ? since(last.at, now) : undefined;
-  return busy(b) || held > 0 || (age !== undefined && age < 900);
+  return busy(b) || held > 0 || failedAfterMerge(b).length > 0 || (age !== undefined && age < 900);
 }
 
 /**

@@ -9,6 +9,7 @@ import {
   overview,
   withChecks,
   withConflict,
+  withFailedAfterMerge,
   withHeld,
   withLinks,
   withPreviews,
@@ -1038,6 +1039,38 @@ test("RELEASE FAILED: each held place first under its branch, its command beneat
   // Rows that open are buttons; a held place's are not.
   expect(await pane.find({ type: "Button", text: /blamed on 4f1c2aa/ })).toBeDefined();
   expect(await pane.find({ type: "Button", text: /held|--accept-failure/ })).toBeUndefined();
+  await pane.unmount();
+});
+
+test("FAILED AFTER A MERGE: after RELEASE FAILED, its log's command beneath, nothing to press", async ($, on) => {
+  const d = withHeld();
+  d.branches[0]!.after_merge = withFailedAfterMerge().branches[0]!.after_merge;
+  const pane = await paneOf($, on, d);
+  const heads = await pane.findAll({
+    type: "Text",
+    text: /^(RELEASE FAILED|FAILED AFTER A MERGE|TESTING)$/,
+  });
+  expect(heads.map((h) => h.text)).toEqual(["RELEASE FAILED", "FAILED AFTER A MERGE", "TESTING"]);
+  const what = await pane.find({ type: "Text", text: "  ✗ #e2e at 4f1c9ae · app:e2e failed" });
+  expect(what?.props.color).toBe("red");
+  const how = await pane.find({ type: "Text", text: "    sluice status main has its log" });
+  expect(how?.props.dimColor).toBe(true);
+  expect(await pane.find({ type: "Button", text: /#e2e|has its log/ })).toBeUndefined();
+  await pane.unmount();
+});
+
+test("an idle branch with a failure after a merge is shown", async ($, on) => {
+  const d = withFailedAfterMerge();
+  d.branches[0] = { ...d.branches[0]!, depth: 0, candidates: [], submissions: [], recent: [] };
+  const pane = await paneOf($, on, d);
+  expect(await pane.find({ type: "Text", text: /^main at / })).toBeDefined();
+  expect(await pane.find({ type: "Text", text: "FAILED AFTER A MERGE" })).toBeDefined();
+  await pane.unmount();
+});
+
+test("an overview with no after_merge draws no FAILED AFTER A MERGE", async ($, on) => {
+  const pane = await paneOf($, on, overview());
+  expect(await pane.find({ type: "Text", text: "FAILED AFTER A MERGE" })).toBeUndefined();
   await pane.unmount();
 });
 

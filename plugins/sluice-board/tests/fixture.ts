@@ -335,6 +335,25 @@ export function withRelease(): Overview {
 }
 
 /**
+ * The fixture with `#e2e` of main's list failed at the merge 4f1c9ae and not
+ * passed since. The herdr plugin's tests name the same failure and expect the
+ * same words.
+ */
+export function withFailedAfterMerge(): Overview {
+  const doc = overview();
+  doc.branches[0]!.after_merge = {
+    failed: [
+      {
+        check: "#e2e",
+        revision: "4f1c9ae2b7d05c3e8a61f94d20b8e7c3a5d6f018",
+        why: "app:e2e failed",
+      },
+    ],
+  };
+  return doc;
+}
+
+/**
  * The fixture with main's checkout sluice/try/main/48 held after four
  * failed releases, sluice/try/main/51 still being tried, and the worktree
  * unit-a, whose runs are held to main, held after its one. The herdr
