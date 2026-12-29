@@ -249,13 +249,21 @@ pub fn run(kit: &Kit, what: &str, mut command: Command) -> (u32, Output) {
     )
 }
 
+/// How long a wait of [`Watched`] goes with no report before it looks at
+/// its path itself, and how long a new watch waits for the report of its
+/// mark.
+const LOOK: Duration = Duration::from_secs(1);
+
 /// A watch on the file events of the kit's state folder and of all under
-/// it, live once it is made. The system's events begin a moment after a
-/// watch is set, and macOS's FSEvents tells no change made in that moment,
-/// even one made after a look found the path not there yet. So the watch
-/// writes a mark of its own in the folder, and is made only once the
-/// mark's event has come: each change after that is told. A test that
-/// waits on a path waits on this watch, with no bound on time of its own.
+/// it. Each wait looks at its path at each report that comes, and at least
+/// once a second with none, so a report that is late or lost delays a wait
+/// by a second at most and never holds it. The system's events begin a
+/// moment after a watch is set, and macOS's FSEvents tells no change made
+/// in that moment, so a new watch writes a mark of its own in the folder
+/// and waits up to a second for the mark's report: once it comes, each
+/// change after that is told, and where it does not, the waits go on by
+/// looking. A wait has no bound on time of its own: the test's limit ends
+/// one whose fact never comes.
 pub struct Watched {
     _watcher: notify_debouncer_full::notify::RecommendedWatcher,
     events: std::sync::mpsc::Receiver<
@@ -264,10 +272,11 @@ pub struct Watched {
 }
 
 impl Watched {
-    /// A watch of `kit`'s state folder, live.
+    /// A watch of `kit`'s state folder, live where the report of its mark
+    /// came within [`LOOK`].
     pub fn new(kit: &Kit) -> Watched {
         let watched = Watched::set(kit);
-        watched.told_of_a_mark(kit.state(), None);
+        let _live = watched.told_of_a_mark(kit.state(), LOOK);
         watched
     }
 
@@ -290,9 +299,9 @@ impl Watched {
         }
     }
 
-    /// Writes a mark in `folder` and blocks until its event comes: whether
-    /// it came within `limit`, where one is given.
-    fn told_of_a_mark(&self, folder: &Path, limit: Option<Duration>) -> bool {
+    /// Writes a mark in `folder` and blocks until its report comes, or
+    /// `limit` has passed: whether it came.
+    fn told_of_a_mark(&self, folder: &Path, limit: Duration) -> bool {
         use std::sync::mpsc::RecvTimeoutError;
         let folder = std::fs::canonicalize(folder).expect("the mark's folder, resolved");
         let mark = tempfile::Builder::new()
@@ -301,19 +310,29 @@ impl Watched {
             .expect("the watch's mark");
         let since = Instant::now();
         loop {
-            let event = match limit {
-                None => self.events.recv().expect("the folder's events"),
-                Some(limit) => {
-                    let left = limit.saturating_sub(since.elapsed());
-                    match self.events.recv_timeout(left) {
-                        Ok(event) => event,
-                        Err(RecvTimeoutError::Timeout) => return false,
-                        Err(e) => panic!("the folder's events: {e}"),
-                    }
-                }
+            let left = limit.saturating_sub(since.elapsed());
+            if left.is_zero() {
+                return false;
+            }
+            let event = match self.events.recv_timeout(left) {
+                Ok(event) => event,
+                Err(RecvTimeoutError::Timeout) => return false,
+                Err(e) => panic!("the folder's events: {e}"),
             };
             if event.is_ok_and(|e| e.need_rescan() || e.paths.iter().any(|p| p == mark.path())) {
                 return true;
+            }
+        }
+    }
+
+    /// Blocks until `found` holds: looked at first, then at each report,
+    /// and [`LOOK`] after the last look where none came.
+    fn until_found(&self, found: impl Fn() -> bool) {
+        use std::sync::mpsc::RecvTimeoutError;
+        while !found() {
+            match self.events.recv_timeout(LOOK) {
+                Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                Err(e) => panic!("the folder's events: {e}"),
             }
         }
     }
@@ -323,50 +342,41 @@ impl Watched {
     /// made: sluice makes the user's short folder closed to everyone else,
     /// and refuses one made otherwise.
     pub fn until(&self, path: &Path, there: bool) {
-        while path.exists() != there {
-            let _event = self.events.recv().expect("the folder's events");
-        }
+        self.until_found(|| path.exists() == there);
     }
 
     #[cfg(feature = "tools")]
     /// Blocks until the file `path`, under the kit's state folder, holds
     /// other than `was`.
     pub fn until_other(&self, path: &Path, was: &str) {
-        while std::fs::read_to_string(path).unwrap_or_default() == was {
-            let _event = self.events.recv().expect("the folder's events");
-        }
+        self.until_found(|| std::fs::read_to_string(path).unwrap_or_default() != was);
     }
 
     /// Blocks until the file `path`, under the kit's state folder, holds
     /// `words`.
     pub fn until_holds(&self, path: &Path, words: &str) {
-        while !std::fs::read_to_string(path)
-            .unwrap_or_default()
-            .contains(words)
-        {
-            let _event = self.events.recv().expect("the folder's events");
-        }
+        self.until_found(|| {
+            std::fs::read_to_string(path)
+                .unwrap_or_default()
+                .contains(words)
+        });
     }
 }
 
 /// Blocks until `path`, under `kit`'s state folder, is there or gone, as
-/// `there` says, on a live watch of the folder's file events.
+/// `there` says, as [`Watched`] waits.
 pub fn until_path(kit: &Kit, path: &Path, there: bool) {
     Watched::new(kit).until(path, there);
 }
 
-/// How long [`reports_changed_files`] waits in a test that needs the
-/// reports: under a high load a report can be late and still come.
-pub const REPORTED_WITHIN: Duration = Duration::from_secs(120);
-
 /// Proves that this computer reports changed files, on the watch that
 /// [`until_path`] waits on: writes a file in `folder`, and fails the test
-/// where no report of it comes within `limit`. A test that waits on such
-/// reports calls it first, since with none it would hang to its own limit
-/// and read as a fault of the change.
+/// where no report of it comes within `limit`. It is for a test that is
+/// about the reports themselves: one that only waits for a file goes on
+/// without them, as [`Watched`] waits, and does not call it.
 pub fn reports_changed_files(kit: &Kit, folder: &Path, limit: Duration) {
     assert!(
-        Watched::set(kit).told_of_a_mark(folder, Some(limit)),
+        Watched::set(kit).told_of_a_mark(folder, limit),
         "this computer lost its reports of changed files, so this is no fault of the change: \
          no report of a file written in {} came within {limit:?}",
         folder.display()

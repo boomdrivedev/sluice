@@ -110,9 +110,10 @@ fn edge_runs(
     (Runs::new(common, program, programs), told)
 }
 
-/// Where no report of a changed file comes, the check that the tests below
-/// start with fails with words that name this computer's fault. The file is
-/// written outside the folder watched, so its report is withheld.
+/// Where no report of a changed file comes, the check of the reports
+/// (`support::reports_changed_files`) fails with words that name this
+/// computer's fault. The file is written outside the folder watched, so its
+/// report is withheld.
 #[test]
 #[should_panic(
     expected = "this computer lost its reports of changed files, so this is no fault of the change"
@@ -121,6 +122,32 @@ fn a_computer_that_reports_no_changed_file_is_named_as_the_cause() {
     support::in_kit(|kit| {
         let unwatched = tempfile::tempdir().unwrap();
         support::reports_changed_files(&kit, unwatched.path(), std::time::Duration::from_secs(1));
+    });
+}
+
+/// A test's wait for a file goes on where no report of it comes: the file
+/// is outside the folder watched, so its reports are withheld. It is a FIFO
+/// at the wait's first look, whose read waits for the writer, so the words
+/// come only after that look, and a later look alone finds them.
+#[test]
+fn a_wait_for_a_file_goes_on_with_no_report_of_it() {
+    support::in_kit(|kit| {
+        let unwatched = tempfile::tempdir().unwrap();
+        let file = unwatched.path().join("file");
+        let whole = unwatched.path().join("whole");
+        nix::unistd::mkfifo(&file, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+        std::fs::write(&whole, "words").unwrap();
+        let watched = support::Watched::new(&kit);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                // Opens once the first look reads the FIFO, and writes
+                // nothing, so that look finds no words.
+                let writer = File::options().write(true).open(&file).unwrap();
+                std::fs::rename(&whole, &file).unwrap();
+                drop(writer);
+            });
+            watched.until_holds(&file, "words");
+        });
     });
 }
 
@@ -133,12 +160,6 @@ fn a_computer_that_reports_no_changed_file_is_named_as_the_cause() {
 #[test]
 fn a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result() {
     weir_resident::kit::run(crate::support::setup(), |kit| async move {
-        let asked = kit.clone();
-        kit.tasks()
-            .core(move |_| {
-                support::reports_changed_files(&asked, asked.state(), support::REPORTED_WITHIN)
-            })
-            .await;
         let (common, place) = (kit.state().join("repo.git"), kit.state().join("place"));
         std::fs::create_dir_all(&common).unwrap();
         std::fs::create_dir_all(&place).unwrap();
@@ -205,7 +226,6 @@ fn a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result() {
 #[test]
 fn the_run_supervisor_against_real_processes() {
     support::in_kit(|kit| {
-        support::reports_changed_files(&kit, kit.state(), support::REPORTED_WITHIN);
         let dir = support::folder(&kit, "e2e-supervisor");
         std::env::set_var("SLUICE_TEST_LEAK", "leaked");
         let place = dir.join("place");
@@ -322,7 +342,6 @@ fn a_release_ends_no_group_that_its_run_did_not_start() {
 fn a_release_ends_what_is_left_of_a_group_whose_first_process_ended() {
     use nix::sys::signal::Signal::SIGKILL;
     support::in_kit(|kit| {
-        support::reports_changed_files(&kit, kit.state(), support::REPORTED_WITHIN);
         let dir = support::folder(&kit, "e2e-lost");
         let place = dir.join("place");
         std::fs::create_dir_all(&place).unwrap();

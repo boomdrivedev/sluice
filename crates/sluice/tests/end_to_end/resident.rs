@@ -15,12 +15,11 @@
 //! No test here waits on a clock. A host process stopped is waited on by
 //! its stop command, and one killed or ended for being idle by its lock,
 //! which it holds while it lives; a socket or a record by the file
-//! events of the kit's state folder, on a watch that is live before its
-//! first look (`support::Watched`); a landing by `sluice wait`; and a
-//! check of a test says
-//! that it began, and waits for the test's word, on FIFOs. The two tests
-//! whose names hold `speed` measure time, and run only in the `speed`
-//! task, which no gate runs.
+//! events of the kit's state folder, and by a look once a second where no
+//! event comes (`support::Watched`); a landing by `sluice wait`; and a
+//! check of a test says that it began, and waits for the test's word, on
+//! FIFOs. The two tests whose names hold `speed` measure time, and run only
+//! in the `speed` task, which no gate runs.
 
 #![cfg(feature = "tools")]
 
