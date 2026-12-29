@@ -151,6 +151,19 @@ write SHALL be refused with the reason, never let through.
   (`a_command_kept_from_the_socket_says_so_and_starts_no_host`), both in
   `crates/sluice/src/host_process/client.rs`
 
+### Requirement: The host's log holds no word that a connection chose
+
+What a connection sends that does not read SHALL be said on the host's log by
+a phrase of sluice's own and its length alone, on each socket.
+
+#### Scenario: A hello that does not read
+
+- **WHEN** a connection's first line is no hello of sluice's
+- **THEN** the host's log says that a hello of so many bytes does not read, and
+  holds no word of it
+  (`a_hello_that_does_not_read_is_told_by_its_length_alone` in
+  `crates/sluice/src/host_process/mod.rs`)
+
 ### Requirement: A sandboxed run has a door bound to its repository
 
 The host process SHALL open one socket for each sandboxed run, its door.

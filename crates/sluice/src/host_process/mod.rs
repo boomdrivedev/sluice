@@ -2983,8 +2983,7 @@ async fn answer(
     let Some(line) = next_line(&mut lines).await? else {
         anyhow::bail!("the connection closed before its hello");
     };
-    let hello: Hello = serde_json::from_str(line.trim_end())
-        .with_context(|| format!("reading {:?}", line.trim_end()))?;
+    let hello = hello_of(&line)?;
     send(&mut writer, &hosting.named).await?;
     let Some(line) = next_line(&mut lines).await? else {
         return Ok(());
@@ -3346,6 +3345,15 @@ fn guarded(state: &Path, request: Request, claim: Option<claims::Claim>) -> prot
         }
         _ => output(String::new()),
     }
+}
+
+/// The hello `line`, as a client of sluice sends it. A connection's error goes
+/// on the host's log, so the error of one that does not read says its length
+/// and no word of it: whoever connects chose them.
+fn hello_of(line: &str) -> Result<Hello> {
+    let line = line.trim_end();
+    serde_json::from_str(line)
+        .map_err(|_| anyhow::anyhow!("its hello, of {} bytes, does not read", line.len()))
 }
 
 /// The request `line` of a client of sluice `hello`, as this host process,
@@ -4415,6 +4423,25 @@ mod tests {
             assert!(why.contains("and nothing else"), "{line}: {why}");
             assert_eq!(door.refuses(&request), Some(why), "{line}");
             assert_eq!(By::All.refuses(&request), None, "{line}");
+        }
+    }
+
+    /// The error of a hello that does not read, which the host's log says,
+    /// holds its length and no word of it, whatever is wrong with it.
+    #[test]
+    fn a_hello_that_does_not_read_is_told_by_its_length_alone() {
+        assert_eq!(hello_of("{\"hello\":\"0.1.0\"}\n").unwrap().hello, "0.1.0");
+        let long = format!("\"{}\"", "run-this ".repeat(1000));
+        for line in [
+            "run-this",
+            r#""run-this""#,
+            r#"{"hello":{"run-this":1}}"#,
+            r#"{"run-this":"0.1.0"}"#,
+            long.as_str(),
+        ] {
+            let why = format!("{:#}", hello_of(&format!("{line}\n")).unwrap_err());
+            let want = format!("its hello, of {} bytes, does not read", line.len());
+            assert_eq!(why, want);
         }
     }
 
