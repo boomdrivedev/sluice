@@ -2155,6 +2155,8 @@ mod tests {
                 "HOME",
                 "LC_ALL",
                 "PROTO_HOME",
+                "MOON_BUILTIN_REGISTRY_NAMESPACE",
+                "PROTO_BUILTIN_REGISTRY_NAMESPACE",
                 "NIX_CONFIG",
                 "DEVENV_CORES",
                 "DEVENV_MAX_JOBS",
