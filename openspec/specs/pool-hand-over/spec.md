@@ -30,8 +30,8 @@ both run the checks and sign
 
 ### Requirement: The run job hands over an artifact of its run
 
-The run job SHALL hand its report and the files that its run left to the
-sign job as one artifact of their workflow run. The artifact SHALL end
+In a pool on GitHub, the run job SHALL hand its report and the files that
+its run left to the sign job as one artifact of their workflow run. The artifact SHALL end
 after one day.
 
 #### Scenario: The next job
@@ -61,8 +61,8 @@ naming each with why.
 
 ### Requirement: The workflow run holds the signed result
 
-The sign job SHALL leave the signed result as the artifact
-`sluice-signed` of its workflow run. The host that leads the branch
+In a pool on GitHub, the sign job SHALL leave the signed result as the
+artifact `sluice-signed` of its workflow run. The host that leads the branch
 SHALL take it from there and record it whole. A run that is started
 again SHALL leave a result of its own
 (`the-leading-host-records-a-pools-signed-result@493f8781b50e`).
@@ -158,11 +158,11 @@ permission.
 
 ### Requirement: The lead keeps only a bundle that it verified
 
-Before the lead records a pool's signed result, it SHALL verify the
-whole bundle against the workflow that the pool's signer names. It SHALL
+Before the lead records a pool's signed result, it SHALL verify the whole
+of it against the workflow or the key that the pool's signer names. It SHALL
 then record the statement and all that proves its signature in the
 branch's events. What the event says
-of the run SHALL equal what the bundle signed. Where the two differ, the
+of the run SHALL equal what was signed. Where the two differ, the
 result SHALL not count.
 
 #### Scenario: A bundle of another workflow

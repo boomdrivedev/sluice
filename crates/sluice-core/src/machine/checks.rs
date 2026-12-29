@@ -362,6 +362,10 @@ pub(crate) const NO_CLONE: &str = "its host has no clone of the repository any m
 /// have refused.
 pub(crate) const RESULT_REFUSED: &str = "the store did not take its result";
 
+/// What is said before the words of a start that failed, on a host or on a
+/// pool of any kind.
+pub(crate) const NOT_STARTED: &str = "could not start: ";
+
 /// What the words begin with of a run whose push did not finish; what the
 /// command said follows them.
 pub(crate) const PUSH_FAILED: &str = "the push of its files failed: ";

@@ -18,11 +18,14 @@
 
 pub mod documents;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use sluice_core::policy::KmsKey;
+use sluice_seams::Setting;
 
 use crate::profiles::github::keyless::{self, Identity};
 use crate::signing::address::Address;
-use crate::signing::dsse::IN_TOTO;
+use crate::signing::dsse::{Envelope, IN_TOTO};
+use crate::signing::kms;
 
 pub use documents::{
     keep_files, left_by, results_of, unpack, FailedStart, HandOver, Of, RunEnd, RunInputs,
@@ -49,6 +52,25 @@ pub fn verified(
     keyless::verify(&envelope, signer)?;
     let signed = SignedRun::of_statement(&envelope.payload_of(IN_TOTO)?)?;
     signed.run.is_of_repository(repository)?;
+    signed.is_of(of)?;
+    Ok(signed)
+}
+
+/// [`verified`], of a signed result that a pool's own key signed: `bytes` hold
+/// its envelope in the one form that a result is kept in, and `signer` is the
+/// identity of the pool's signer.
+pub fn verified_by_key(
+    bytes: &[u8],
+    signer: &(String, Setting),
+    repository: &Address,
+    of: &Of<'_>,
+) -> Result<SignedRun> {
+    let key = KmsKey::of(signer)?;
+    let envelope: Envelope =
+        serde_json::from_slice(bytes).context("the signed result is no envelope")?;
+    kms::verify(&envelope, &key.text, &kms::public_half(&key.public)?)?;
+    let signed = SignedRun::of_statement(&envelope.payload_of(IN_TOTO)?)?;
+    signed.run.is_of_repository(Some(repository))?;
     signed.is_of(of)?;
     Ok(signed)
 }

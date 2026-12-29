@@ -38,6 +38,11 @@ pub trait Host {
     /// The child call a command's own programs run through: `sluice
     /// host`'s, where every command but a pool's job runs.
     fn programs(&self) -> anyhow::Result<crate::programs::Programs>;
+    /// How this host reaches AWS, as its settings say; none where they name
+    /// no `[aws]`.
+    fn aws(&self) -> Result<Option<Box<dyn crate::profiles::codebuild::aws::Reach>>> {
+        Ok(None)
+    }
     /// sluice's host process, as this command asks it: through its socket,
     /// or, in the host process's own tasks and the tests' host, in place.
     fn host_process(&self) -> &dyn crate::host_process::HostProcess;

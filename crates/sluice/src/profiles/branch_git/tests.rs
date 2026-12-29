@@ -1674,3 +1674,39 @@ fn a_clones_own_branch_that_goes_is_not_the_remotes() {
         });
     });
 }
+
+/// A run that a key of AWS's key service signed is counted on a host from the
+/// branch's own policy, with no call to AWS; and a policy whose `public` is no
+/// point of the curve is refused, naming the key.
+#[test]
+fn a_kms_signers_run_verifies_from_the_policy_alone_on_a_host() {
+    use crate::signing::kms::{sign_with, tests::*};
+    use crate::signing::statement::Statement;
+    let policy = |public: &str| {
+        format!(
+            "[signers.aws]\nkms = \"{KEY}\"\npublic = \"{public}\"\n\n\
+             [branches.main]\nremote = \"origin\"\ntrust = [\"aws\"]\n"
+        )
+    };
+    crate::in_kit(move |kit, _| {
+        let key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+        let mut of = crate::signing::statement::tests::run();
+        of.branch = "main".into();
+        let mut e = Statement::of(&of).unwrap().envelope().unwrap();
+        sign_with(&mut e, "aws", KEY, |d| Ok(service_signs(&key, d))).unwrap();
+        let run = crate::signing::runs::signed_runs(e).pop().unwrap();
+
+        let world = under(&kit, "bg-kms", &policy(&listed(&key)));
+        // The repository that the signed run names.
+        let a = clone_at(&world, "https://github.com/acme/shop.git");
+        let read = host(&world, &a).verified("main", &[run]).unwrap();
+        assert_eq!(read[0].len(), of.results.len());
+
+        let half = "A".repeat(120) + "AA==";
+        let world = under(&kit, "bg-kms-none", &policy(&half));
+        let a = world.clone("a");
+        let e = host(&world, &a).signers_of("main").unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.contains("[signers.aws] public"), "{e}");
+    })
+}

@@ -330,11 +330,11 @@ impl Sluice<'_> {
             let pool = c.runs[i].holder().and_then(|by| by.strip_prefix("pool/"));
             let pool = pool.and_then(|by| by.split('/').next());
             let known = |p: &&crate::policy::Pool| Some(p.name.as_str()) == pool;
-            // A pool on GitHub alone has a setup.
+            // A pool of hosts has no setup.
             let Some(pool) = policy.pools.iter().find(known) else {
                 continue;
             };
-            if pool.kind.0 != "github" {
+            if !pool.starts_jobs() {
                 continue;
             }
             if let Err(why) = self.setup_at(&c.revision, &pool.name)? {
