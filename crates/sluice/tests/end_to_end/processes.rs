@@ -996,6 +996,90 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
     });
 }
 
+/// The outcome of an open check that looks for a socket which was removed and
+/// bound again after the check began, at a path that `[credentials] deny`
+/// keeps from it: its folder's where `whole`, else its own. It passes where it
+/// finds none, at its start and after.
+#[cfg(all(feature = "tools", target_os = "linux"))]
+fn bound_again(kit: &weir_resident::kit::Kit, whole: bool) -> sluice_seams::Outcome {
+    use sluice::instance::{Credentials, Instance};
+    use sluice_seams::Limits;
+    use std::os::unix::net::UnixListener;
+    let repo = crate::git::guarded(kit, "e2e-again");
+    std::env::set_var("HOME", support::folder(kit, "e2e-again-home"));
+    let folder = |name: &str| std::fs::canonicalize(support::folder(kit, name)).unwrap();
+    let (denied, seen) = (folder("ad"), folder("as"));
+    let at = denied.join("s");
+    let first = UnixListener::bind(&at).unwrap();
+    let common = repo.dir().join(".git");
+    let checks = sluice::profiles::checks::Checks::new(
+        &common,
+        support::kit_sluice(kit),
+        Instance {
+            credentials: Credentials {
+                deny: vec![if whole { denied.clone() } else { at.clone() }],
+                give: Vec::new(),
+            },
+            ..instance()
+        },
+        support::programs(kit),
+    )
+    .with_running(common.join("host-running"));
+    let (began, again) = (seen.join("began"), seen.join("again"));
+    let cmd = format!(
+        "[ ! -S '{at}' ] || exit 1; : > '{began}'; n=0; \
+         until [ -e '{again}' ]; do n=$((n+1)); [ $n -lt 300 ] || exit 1; sleep 0.1; done; \
+         [ ! -S '{at}' ]",
+        at = at.display(),
+        began = began.display(),
+        again = again.display(),
+    );
+    let mut req = run_request(&repo, "again", command_tests(&cmd, None));
+    req.limits = Limits {
+        executor: Some("open".into()),
+        ..Limits::default()
+    };
+    let binds = std::thread::spawn(move || {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !began.exists() {
+            assert!(std::time::Instant::now() < until, "the check never began");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        drop(first);
+        std::fs::remove_file(&at).unwrap();
+        let second = UnixListener::bind(&at).unwrap();
+        std::fs::write(&again, "").unwrap();
+        (second, at)
+    });
+    let (_, report) = crate::support::run_to_its_end(&checks, &req);
+    // The computer's own is there again, whatever the check found.
+    let (_second, at) = binds.join().unwrap();
+    std::os::unix::net::UnixStream::connect(at).unwrap();
+    report.tasks[0].outcome
+}
+
+/// On Linux a folder of `[credentials] deny` is hidden whole, so a socket that
+/// its server removes and binds again there stays from an open check that was
+/// running (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+#[cfg(all(feature = "tools", target_os = "linux"))]
+#[test]
+fn an_open_run_is_kept_from_a_socket_bound_again_in_a_listed_folder() {
+    support::in_kit(|kit| {
+        assert_eq!(bound_again(&kit, true), sluice_seams::Outcome::Pass);
+    });
+}
+
+/// So does a socket that `[credentials] deny` names by its own path, whose
+/// server removes it from under what covers it and binds it again
+/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+#[cfg(all(feature = "tools", target_os = "linux"))]
+#[test]
+fn an_open_run_is_kept_from_a_listed_socket_bound_again() {
+    support::in_kit(|kit| {
+        assert_eq!(bound_again(&kit, false), sluice_seams::Outcome::Pass);
+    });
+}
+
 /// A sandboxed run that the host process starts asks at a door of its own,
 /// whatever the policy's `network` says: a commit on a branch of its own
 /// passes and a write to a protected branch is refused. A commit in a

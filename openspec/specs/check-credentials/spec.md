@@ -99,8 +99,8 @@ hook SHALL take and give nothing else.
 ### Requirement: The host's settings name the sockets of the other tools
 
 The host's settings SHALL name the sockets of the other tools, in
-`[credentials] deny`, since sluice names no tool. One that is not there is
-no tool's socket to sluice
+`[credentials] deny`. Sluice names no tool but an agent that holds keys. A
+socket that is not there is no tool's socket to sluice
 (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
 
 #### Scenario: A tool's socket that the settings name
@@ -274,13 +274,9 @@ process gave no answer (`the-git-hook-asks-sluice-host@33bf194a52c8`).
 
 At a door the host process SHALL compare the device and the inode of the
 repository's common git directory with those of the run's own, read as the
-door opened, and with those of the repositories that it serves: each
-that a command which changes one noted on this host, and each that the host's
-drives register. It SHALL read those of each that it serves before a run
-starts, and SHALL keep them while it runs, so one that a run renames is
-known still. It SHALL read no record and no policy to find out. The
-sandbox SHALL keep a run from writing outside its place, whatever a door
-decides (`a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
+door opened, and with those of each repository that it serves: one that a
+command which changes it noted on this host, or that the host's drives
+register. It SHALL read no record and no policy to find out.
 
 #### Scenario: A repository noted by a link
 
@@ -290,6 +286,14 @@ decides (`a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
   that is not on the list are not
   (`a_listed_repository_is_found_by_what_it_is` in
   `crates/sluice/src/host_process/index.rs`)
+
+### Requirement: The host knows a repository that a run renamed
+
+The host process SHALL read what each repository that it serves is before a run
+starts, and SHALL keep it while the host process lives, so one that a run renames is
+known still. The sandbox SHALL keep a run from writing outside its place,
+whatever a door decides
+(`a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
 
 #### Scenario: Another path to a repository
 
@@ -386,8 +390,9 @@ any other socket of its own.
 ### Requirement: An open run is kept from the listed sockets alone
 
 An open run SHALL be kept only from the sockets of the list and of
-`[credentials] deny`, since it is confined in nothing else. sluice SHALL
-name no other tool's socket.
+`[credentials] deny`, since it is confined in nothing else. Sluice names no
+tool but an agent that holds keys. A socket of either that is removed and
+bound again while the run goes on SHALL be kept from it still.
 
 #### Scenario: A server's socket and an open run
 
@@ -395,6 +400,15 @@ name no other tool's socket.
   and to one in a folder of `deny`
 - **THEN** the first answers and the second is refused
   (`a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks`)
+
+#### Scenario: A listed socket bound again during an open run
+
+- **WHEN** a socket in a folder of `deny`, and one that `deny` names itself, is
+  removed and bound again while a check under the open executor runs on Linux
+- **THEN** the check finds no socket there
+  (`an_open_run_is_kept_from_a_socket_bound_again_in_a_listed_folder` and
+  `an_open_run_is_kept_from_a_listed_socket_bound_again` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
 
 ### Requirement: A place is kept wherever its folder is
 
