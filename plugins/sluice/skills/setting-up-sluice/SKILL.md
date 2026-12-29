@@ -726,7 +726,7 @@ public = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE..."
 codebuild = { region = "us-west-2", pool = "acme-pool" }
 signer = "aws"
 runners = { linux-x64 = "linux-x64" }
-setup = "proto"                # where the repository's root holds .prototools
+setup = ["proto"]                # where the repository's root holds .prototools
 ```
 
 Add `aws` to each branch's `trust`, and land it on the default branch too,

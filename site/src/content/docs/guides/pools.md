@@ -245,7 +245,7 @@ github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 github = { workflow = ".github/workflows/sluice.yml" }
 signer = "github"
 runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
-setup = "proto"
+setup = ["proto"]
 ```
 
 Each workflow run keeps its own signed result, as the artifact

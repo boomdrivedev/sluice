@@ -625,7 +625,7 @@ github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 github = { workflow = ".github/workflows/sluice.yml" }
 signer = "github"
 runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
-setup = "proto"
+setup = ["proto"]
 ```
 
 | key | meaning |
@@ -687,7 +687,7 @@ public = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE..."
 codebuild = { region = "us-west-2", pool = "acme-pool" }
 signer = "aws"
 runners = { linux-x64 = "linux-x64", linux-arm64 = "linux-arm64" }
-setup = "proto"
+setup = ["proto"]
 
 [branches.main]
 trust = ["sessions", "aws"]
@@ -699,7 +699,7 @@ trust = ["sessions", "aws"]
 | `codebuild.pool` | The name that you gave the pool when you set it up in AWS: up to 30 lower-case letters, digits and dashes, a letter first. |
 | `signer` | A signer with a `kms` key. No other type of signer can sign for this pool. |
 | `runners` | For each system, the last part of a run machine's name. `linux-x64 = "linux-x64"` runs on `acme-pool-run-linux-x64`. For checks that need an image of your own, name its machine, such as `linux-x64 = "linux-x64-java"`. |
-| `setup` | The [setup](#setup-the-tools-on-a-pools-machine) of its machines. With none, the checks use the tools of the machine's image. |
+| `setup` | The [setups](#setup-the-tools-on-a-pools-machine) of its machines, in the order they are installed. With none, the checks use the tools of the machine's image. |
 
 
 ### `setup`: the tools on a pool's machine

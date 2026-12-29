@@ -65,7 +65,7 @@ public = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE…"
 codebuild = { region = "us-west-2", pool = "acme-pool" }
 signer = "aws"
 runners = { linux-x64 = "linux-x64" }
-setup = "proto"
+setup = ["proto"]
 ```
 
 - `POOL_SIGNERS` gains `("codebuild", "kms")`. A signer's identity stays one
@@ -403,8 +403,9 @@ compared without case.
 The site gains these texts as written here. They are the settings' draft
 documentation
 (`a-settings-names-are-settled-on-its-draft-documentation@0a38fb85ae53`). The
-person reads them before a release, and until then the names go into no other
-repository's settings.
+person approved both settings pages on 29 December 2026, with `setup` written
+as a list in each example. One name with no list is still read
+(`a-pool-names-the-setup-of-its-machines@6f5c735edc51`).
 
 In `reference/configuration.md`, under `[pools."<name>"]`:
 
@@ -423,7 +424,7 @@ In `reference/configuration.md`, under `[pools."<name>"]`:
 > codebuild = { region = "us-west-2", pool = "acme-pool" }
 > signer = "aws"
 > runners = { linux-x64 = "linux-x64", linux-arm64 = "linux-arm64" }
-> setup = "proto"
+> setup = ["proto"]
 >
 > [branches.main]
 > trust = ["sessions", "aws"]
@@ -435,7 +436,7 @@ In `reference/configuration.md`, under `[pools."<name>"]`:
 > | `codebuild.pool` | The name that you gave the pool when you set it up in AWS: up to 30 lower-case letters, digits and dashes, a letter first. |
 > | `signer` | A signer with a `kms` key. No other type of signer can sign for this pool. |
 > | `runners` | For each system, the last part of a run machine's name. `linux-x64 = "linux-x64"` runs on `acme-pool-run-linux-x64`. For checks that need an image of your own, name its machine, such as `linux-x64 = "linux-x64-java"`. |
-> | `setup` | The [setup](#setup-the-tools-on-a-pools-machine) of its machines. With none, the checks use the tools of the machine's image. |
+> | `setup` | The [setups](#setup-the-tools-on-a-pools-machine) of its machines, in the order they are installed. With none, the checks use the tools of the machine's image. |
 >
 > ### `kms`: a key that stays in AWS
 >
