@@ -21,8 +21,16 @@ license = "MIT OR Apache-2.0"
 
 # A failed test names its line, and no build writes more than that for a
 # debugger: each build and each link is smaller.
+#
+# Optimized by one level, so a test's binary stays under what macOS can unwind.
+# The linker's index of unwind records holds a record's place in 24 bits, so it
+# is wrong for each record past 16 MiB, and a backtrace or a panic through such
+# a function can crash the process. With no optimization, the records of
+# sluice's own unit tests take 34 MiB; with this, 9 MiB. The level set for the
+# `sluice` crate alone leaves 18 MiB.
 [profile.dev]
 debug = "line-tables-only"
+opt-level = 1
 
 [profile.dev.package."*"]
 debug = false
