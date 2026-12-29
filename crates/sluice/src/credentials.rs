@@ -54,6 +54,45 @@ pub const HOST: &str = "sluice's host process";
 /// folder ([`crate::host_process::Paths`]).
 const COMMANDS: &str = "$sluice";
 
+/// The variable that tells a run where the state folder of its host's sluice
+/// is, where the person moved it: the home it was moved from and
+/// `XDG_STATE_HOME`, joined as a `PATH` is. A run gets no `XDG_STATE_HOME`,
+/// whose folder is for the person's own programs, and without this one the
+/// hook of a run's git would look for another host process and start it.
+pub const STATE_VAR: &str = "SLUICE_RUN_STATE";
+
+/// The `XDG_STATE_HOME` of the host's sluice that `told`, a run's
+/// [`STATE_VAR`], names for a program whose home is `home`; `None` for
+/// another home, as a check that makes one for itself has.
+pub fn told_state(home: &std::ffi::OsStr, told: &std::ffi::OsStr) -> Option<PathBuf> {
+    let mut parts = std::env::split_paths(told);
+    let (of, state) = (parts.next()?, parts.next()?);
+    (of == Path::new(home)).then_some(state)
+}
+
+/// The sockets on which other host processes of the user's take commands,
+/// each of another state folder, beside `commands`, this one's. One that
+/// nobody answers on is passed over: a check that starts a sluice of its own
+/// may have left it, and binds it again.
+fn others(commands: &Path) -> Vec<PathBuf> {
+    let Some(entries) = commands.parent().and_then(|d| std::fs::read_dir(d).ok()) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("host-") && name.ends_with(".sock")
+        })
+        .map(|e| e.path())
+        .filter(|at| at != commands)
+        .filter(|at| std::os::unix::net::UnixStream::connect(at).is_ok())
+        .collect();
+    found.sort();
+    found
+}
+
 /// What an agent that holds a person's keys is called.
 const AGENT: &str = "an agent that holds keys";
 
@@ -358,6 +397,9 @@ pub struct Kept {
     given: Vec<(String, PathBuf)>,
     /// The socket of sluice's git hook, which every run is left.
     hook: Option<PathBuf>,
+    /// What [`STATE_VAR`] tells a run; `None` where the person moved no
+    /// state folder.
+    state: Option<String>,
 }
 
 impl Kept {
@@ -397,7 +439,11 @@ impl Kept {
             let mut paths = Vec::new();
             for path in listed.paths {
                 if *path == COMMANDS {
-                    paths.extend(sluices.iter().map(|(commands, _)| commands.clone()));
+                    // This host process's first: the grant names it alone.
+                    if let Some((commands, _)) = &sluices {
+                        paths.push(commands.clone());
+                        paths.extend(others(commands));
+                    }
                     continue;
                 }
                 let Some(under) = path.strip_prefix("~/") else {
@@ -443,9 +489,15 @@ impl Kept {
             .filter(|give| give.is_for(common))
             .map(|give| (give.variable.clone(), give.file.clone()))
             .collect();
+        let state = home.zip(set("XDG_STATE_HOME")).and_then(|(home, state)| {
+            let moved = state != home.join(".local/state");
+            let told = std::env::join_paths([home, state.as_path()]).ok()?;
+            moved.then(|| told.into_string().ok()).flatten()
+        });
         Kept {
             places,
             given,
+            state,
             hook: sluices.map(|(_, hook)| hook),
         }
     }
@@ -455,12 +507,25 @@ impl Kept {
         self.hook.as_deref()
     }
 
-    /// `env`, a run's, with the variable of each file that it is given, and
-    /// with none by which it would find an agent.
+    /// Whether `target`, of a refusal, is that socket.
+    pub fn is_hook(&self, target: &str) -> bool {
+        self.hook.as_ref().is_some_and(|hook| {
+            crate::profiles::checks::given_and_resolved(hook)
+                .iter()
+                .any(|at| at == Path::new(target))
+        })
+    }
+
+    /// `env`, a run's, with the variable of each file that it is given, with
+    /// where a moved state folder is ([`STATE_VAR`]), and with none by which
+    /// it would find an agent.
     pub fn environment(&self, env: &mut BTreeMap<String, String>) {
         env.retain(|name, _| !AGENT_VARIABLES.contains(&name.as_str()));
         for (name, file) in &self.given {
             env.insert(name.clone(), file.to_string_lossy().into());
+        }
+        if let Some(state) = &self.state {
+            env.insert(STATE_VAR.into(), state.clone());
         }
     }
 
@@ -1047,6 +1112,64 @@ mod tests {
         }
         assert_ne!(sockets[0], sockets[1]);
         assert_eq!(one.seatbelt(None, true), two.seatbelt(None, true));
+    }
+
+    /// Every run is kept from the socket of each host process of the user's
+    /// that answers, whatever its state folder, and from none that nobody
+    /// answers on, which a check's own sluice left. The grant is the same.
+    #[test]
+    fn a_run_is_kept_from_every_answering_host_process() {
+        crate::in_kit(|kit, _| {
+            let user = kit.state().join("u");
+            std::fs::create_dir_all(&user).unwrap();
+            let user = std::fs::canonicalize(&user).unwrap();
+            let of = || {
+                let var = |name: &str| {
+                    (name == crate::profiles::places::USER_SCRATCH_VAR).then(|| user.clone())
+                };
+                let home = Path::new("/no-such-folder/me");
+                Kept::of(Some(home), var, &plain(), Path::new("/repo/.git"))
+            };
+            let alone = of();
+            let (live, left) = (user.join("host-a.sock"), user.join("host-b.sock"));
+            let _answers = std::os::unix::net::UnixListener::bind(&live).unwrap();
+            drop(std::os::unix::net::UnixListener::bind(&left).unwrap());
+            let kept = of();
+            let asked = |at: &Path| refusal("network-outbound", &at.to_string_lossy());
+            assert_eq!(alone.name_of(&asked(&live)), None);
+            assert_eq!(kept.name_of(&asked(&live)), Some(HOST));
+            assert_eq!(kept.name_of(&asked(&left)), None);
+            assert_eq!(kept.seatbelt(None, true), alone.seatbelt(None, true));
+        })
+    }
+
+    /// A run is told where the person moved the state folder to, and of no
+    /// folder where it is the default one. What it is told holds for the
+    /// host's home, and for no home that a check makes.
+    #[test]
+    fn a_run_is_told_of_a_moved_state_folder() {
+        let home = Path::new("/no-such-folder/me");
+        let told = |state: Option<&str>| {
+            let var = |name: &str| (name == "XDG_STATE_HOME").then(|| state.map(PathBuf::from));
+            let kept = Kept::of(
+                Some(home),
+                |name| var(name).flatten(),
+                &plain(),
+                Path::new("/repo/.git"),
+            );
+            let mut env = BTreeMap::new();
+            kept.environment(&mut env);
+            env.remove(STATE_VAR)
+        };
+        assert_eq!(told(None), None);
+        assert_eq!(told(Some("/no-such-folder/me/.local/state")), None);
+        let moved = told(Some("/no-such-folder/state")).expect("told");
+        let named = |home: &str| told_state(home.as_ref(), moved.as_ref());
+        assert_eq!(
+            named("/no-such-folder/me"),
+            Some("/no-such-folder/state".into())
+        );
+        assert_eq!(named("/no-such-folder/checks-own"), None);
     }
 
     /// Two homes, one with a key of its own to sign with and folders that

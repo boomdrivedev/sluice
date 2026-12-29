@@ -257,7 +257,7 @@ Have it work without root. What needs root belongs to the host's own setup.
 A test that connected to a server's socket is told which, and the way to it:
 
 ```
-sluice's sandbox refused the run network-outbound /private/tmp/db/s (by psql); a check reaches a server's socket that a [[caches]] of the computer's settings names as its `socket`, and the container engine's with `docker = true` in [executor]
+sluice's sandbox refused the run network-outbound /private/tmp/db/s (by psql); a check reaches a server's socket that a [[caches]] of the computer's settings names as its `socket`, and the container engine's with `docker = true` in [executor] once the branch holds that line: a submission that adds it is tested without it
 the run asked for a socket in ~/.config/tool (by tool), which the computer's settings keep from every check: only the person who keeps them opens it, by taking it out of [credentials] deny
 the run asked sluice's host process at /private/tmp/sluice-501/host-0123456789.sock (by sluice): no check reaches it and no setting gives it, so run that command outside the run
 ```

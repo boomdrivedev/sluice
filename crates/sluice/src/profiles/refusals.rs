@@ -99,7 +99,13 @@ const OWN: &str = "a check that needs one gets its own, made for it and only to 
 /// How a check in the sandbox gets a server's socket that it was refused.
 const SOCKET: &str = "a check reaches a server's socket that a [[caches]] of the computer's \
                       settings names as its `socket`, and the container engine's with \
-                      `docker = true` in [executor]";
+                      `docker = true` in [executor] once the branch holds that line: a \
+                      submission that adds it is tested without it";
+
+/// How a check whose git asked sluice's branch protection, in a sandbox that
+/// lets it reach no such socket, goes on.
+const HOOK: &str = "a sandboxed run asks it only where `network` in [executor] is unset or true, \
+                    so have the check write in a repository of its own";
 
 /// Whether `refusal` is of a connection to a unix socket: its target is a
 /// path, and any other connection's is an address.
@@ -117,17 +123,25 @@ fn is_denied(name: &str) -> bool {
 /// comes first, by its name alone, with the program that reached for it and
 /// never where it lies or what it holds, and with how a check gets one of its
 /// own; then a socket that every run is kept from, by the path or the name
-/// that says which, with who may open it; then another user's rights, which
+/// that says which, with who may open it; then the socket of sluice's git
+/// hook, with what a check does without it; then another user's rights, which
 /// no setting gives a check; then whatever else the sandbox refused, with how
 /// a check gets a socket.
 pub fn words(refusals: &[Refusal], kept: &Kept) -> String {
     let mut reached: Vec<String> = Vec::new();
     let mut hosts: Vec<String> = Vec::new();
     let mut denied: Vec<String> = Vec::new();
+    let mut hooks: Vec<String> = Vec::new();
     let mut raised: Vec<&str> = Vec::new();
     let mut others = Vec::new();
     for refusal in refusals {
         match kept.name_of(refusal) {
+            None if is_socket(refusal) && kept.is_hook(&refusal.target) => {
+                let named = format!("{} (by {})", refusal.target, refusal.process);
+                if !hooks.contains(&named) {
+                    hooks.push(named);
+                }
+            }
             None => others.push(refusal),
             Some(RIGHTS) => {
                 if !raised.contains(&refusal.process.as_str()) {
@@ -168,6 +182,12 @@ pub fn words(refusals: &[Refusal], kept: &Kept) -> String {
             denied.join(", ")
         )
     });
+    let hooks = (!hooks.is_empty()).then(|| {
+        format!(
+            "the run's git asked sluice's branch protection at {}: {HOOK}",
+            hooks.join(", ")
+        )
+    });
     let rights = (!raised.is_empty()).then(|| {
         format!(
             "the run asked for {RIGHTS} (by {}): a check runs without administrator rights",
@@ -183,6 +203,7 @@ pub fn words(refusals: &[Refusal], kept: &Kept) -> String {
         .into_iter()
         .chain(hosts)
         .chain(denied)
+        .chain(hooks)
         .chain(rights)
         .chain(others)
         .chain(socket)
@@ -403,11 +424,21 @@ mod tests {
             "sluice's sandbox refused the run network-outbound /private/tmp/db/s (by psql) and \
              network-outbound remote:*:443 (by bun); a check reaches a server's socket that a \
              [[caches]] of the computer's settings names as its `socket`, and the container \
-             engine's with `docker = true` in [executor]"
+             engine's with `docker = true` in [executor] once the branch holds that line: a \
+             submission that adds it is tested without it"
         );
-        let (host, _) =
+        let (host, hook) =
             crate::host_process::Paths::sockets_from_env(|name| std::env::var_os(name)).unwrap();
         let host = host.display().to_string();
+        let hook = hook.display().to_string();
+        assert_eq!(
+            words(&[asks("sluice", &hook), asks("sluice", &hook)], &kept),
+            format!(
+                "the run's git asked sluice's branch protection at {hook} (by sluice): a \
+                 sandboxed run asks it only where `network` in [executor] is unset or true, so \
+                 have the check write in a repository of its own"
+            )
+        );
         assert_eq!(
             words(&[asks("sluice", &host)], &kept),
             format!(

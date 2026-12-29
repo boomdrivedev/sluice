@@ -236,6 +236,19 @@ fn kept_from(socket: &Path, e: &std::io::Error) -> bool {
             && std::fs::metadata(socket).is_ok_and(|m| !m.file_type().is_socket())
 }
 
+/// `name` of a command's environment `var` as the way to its host process
+/// reads it: in a run, which keeps no `XDG_STATE_HOME`, the one that the run
+/// is told of ([`crate::credentials::STATE_VAR`]), unless the check sets its
+/// own.
+fn of_a_run(var: impl Fn(&str) -> Option<OsString>, name: &str) -> Option<OsString> {
+    let set = var(name);
+    if name != "XDG_STATE_HOME" || set.as_ref().is_some_and(|v| !v.is_empty()) {
+        return set;
+    }
+    let told = var(crate::credentials::STATE_VAR)?;
+    crate::credentials::told_state(&var("HOME")?, &told).map(PathBuf::into_os_string)
+}
+
 /// Whether the process `pid` still runs: one of the user's own, a signal
 /// it could be sent, or one it may not be sent.
 fn alive(pid: u32) -> bool {
@@ -287,7 +300,7 @@ impl Client {
         let var = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         Ok(Client {
             program: program.to_path_buf(),
-            paths: Paths::from_env(var)?,
+            paths: Paths::from_env(|k| of_a_run(var, k))?,
             version: crate::version::own().copied(),
             env,
         })
@@ -298,7 +311,7 @@ impl Client {
     pub fn found() -> Result<Option<Client>> {
         let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
         let var = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-        let Some(paths) = Paths::found_from_env(var)? else {
+        let Some(paths) = Paths::found_from_env(|k| of_a_run(var, k))? else {
             return Ok(None);
         };
         Ok(Some(Client {
@@ -358,13 +371,17 @@ impl Client {
         let stream = match UnixStream::connect(socket) {
             Ok(s) => s,
             Err(e) if kept_from(socket, &e) => {
-                return Err(e).with_context(|| {
-                    format!(
-                        "this command may not connect to {}: no run of sluice's reaches \
-                         sluice's host process, so run the command outside the run",
-                        socket.display()
-                    )
-                })
+                let at = socket.display();
+                return Err(e).with_context(|| match socket == self.paths.hook {
+                    true => format!(
+                        "this run may not ask sluice's branch protection at {at}: a sandboxed \
+                         run asks it only where `network` in [executor] is unset or true"
+                    ),
+                    false => format!(
+                        "this command may not connect to {at}: no run of sluice's reaches \
+                         sluice's host process, so run the command outside the run"
+                    ),
+                });
             }
             Err(e)
                 if matches!(
@@ -1877,6 +1894,36 @@ mod tests {
         })
     }
 
+    /// In a run a command looks for the host process at the state folder that
+    /// the run is told of; at the check's own, where the check sets one or has
+    /// a home of its own.
+    #[test]
+    fn a_command_in_a_run_finds_its_hosts_moved_state_folder() {
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "told").0;
+            let (home, moved, own) = (dir.join("home"), dir.join("moved"), dir.join("own"));
+            let told = std::env::join_paths([&home, &moved]).unwrap();
+            let state = |vars: &[(&str, &Path)]| {
+                let mut env = vec![
+                    (crate::credentials::STATE_VAR.into(), told.clone()),
+                    (
+                        crate::profiles::places::USER_SCRATCH_VAR.into(),
+                        dir.join("u").into_os_string(),
+                    ),
+                ];
+                env.extend(vars.iter().map(|(k, v)| (k.into(), v.into())));
+                let client = Client::new(Path::new("/no-such-sluice"), env).unwrap();
+                client.paths().state.clone()
+            };
+            assert_eq!(state(&[("HOME", &home)]), moved.join("sluice"));
+            assert_eq!(
+                state(&[("HOME", &home), ("XDG_STATE_HOME", &own)]),
+                own.join("sluice")
+            );
+            assert_eq!(state(&[("HOME", &own)]), own.join(".local/state/sluice"));
+        })
+    }
+
     /// Inside a run a command is told at once that the run reaches no
     /// `sluice host`, by the socket's path, and starts none. The hook of a
     /// host process with no socket for it is told so too, and its write is
@@ -1910,6 +1957,13 @@ mod tests {
                 assert!(said.contains("run the command outside the run"), "{said}");
             }
             assert!(!c.paths.log().exists(), "it started a host process");
+            // The hook's own socket, kept from a run with no network, is
+            // named with what opens it.
+            std::fs::create_dir_all(c.paths.hook.parent().unwrap()).unwrap();
+            std::fs::write(&c.paths.hook, "").unwrap();
+            let said = format!("{:#}", c.judged(&hook).map(drop).unwrap_err());
+            assert!(said.contains(&c.paths.hook.display().to_string()), "{said}");
+            assert!(said.contains("`network` in [executor]"), "{said}");
             let refused = std::io::Error::from_raw_os_error(nix::errno::Errno::EPERM as i32);
             assert!(kept_from(&c.paths.socket, &refused));
             let none = std::io::Error::from_raw_os_error(nix::errno::Errno::ENOENT as i32);

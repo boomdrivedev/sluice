@@ -42,7 +42,9 @@ The refusal SHALL stand over all else that the run's profile opens.
 The host process SHALL take commands on one socket, which no run reaches
 under any executor, and SHALL judge no asker by the process it is. A
 command that a run keeps from it SHALL fail at once, start no host process,
-and say which socket it is and to run the command outside the run.
+and say which socket it is and to run the command outside the run. A run
+SHALL be kept from the command socket of every host process of the user's
+that answers as the run starts, whatever its state folder.
 
 #### Scenario: A sluice command in a run
 
@@ -54,10 +56,37 @@ and say which socket it is and to run the command outside the run.
   `a_command_kept_from_the_socket_says_so_and_starts_no_host` in
   `crates/sluice/src/host_process/client.rs`)
 
+#### Scenario: Another state folder's host process
+
+- **WHEN** a second host process of the user's answers, with a state folder
+  of its own, and a run starts
+- **THEN** the run is kept from its socket too, and from none that nobody
+  answers on (`a_run_is_kept_from_every_answering_host_process` in
+  `crates/sluice/src/credentials.rs`)
+
+### Requirement: A run finds its host process where the state folder was moved
+
+A run gets no `XDG_STATE_HOME`. Where the person set one for sluice, a run
+SHALL be told of it in `SLUICE_RUN_STATE`, and sluice's commands and git's
+hook in the run SHALL look for the host process there, so they start no
+other. A check that sets `XDG_STATE_HOME`, or a home of its own, SHALL
+reach the host process of its own.
+
+#### Scenario: A moved state folder
+
+- **WHEN** the host's `XDG_STATE_HOME` is not `~/.local/state` and a run's
+  git or sluice command looks for the host process
+- **THEN** it looks in the moved folder
+  (`a_run_is_told_of_a_moved_state_folder` in
+  `crates/sluice/src/credentials.rs`, and
+  `a_command_in_a_run_finds_its_hosts_moved_state_folder` in
+  `crates/sluice/src/host_process/client.rs`)
+
 ### Requirement: git's hook asks on a socket of its own
 
 The host process SHALL take the transactions of sluice's git hook on a
-second socket, in a folder apart, which SHALL refuse every other request.
+second socket, in a folder apart, which SHALL refuse every other request
+and SHALL answer one request a connection.
 The hook SHALL ask there inside a run and outside it, so a run's write is
 judged as a person's is. Where it reaches no host process, as an older
 sluice's hook in a run does, the write SHALL be refused with the reason,
@@ -76,7 +105,9 @@ never let through.
   socket
 - **THEN** it is refused before anything is made of it
   (`the_hooks_socket_takes_its_transaction_alone` in
-  `crates/sluice/src/host_process/mod.rs`)
+  `crates/sluice/src/host_process/mod.rs`, and
+  `the_hooks_socket_answers_one_transaction_and_nothing_else` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
 
 #### Scenario: A host process with no socket for the hook
 
@@ -325,7 +356,9 @@ to give a check a credential of its own.
 
 Of a server's socket the words SHALL name the socket, or the place of
 `deny` that holds it, and the way to it: a cache's `socket` in the
-computer's settings, or `docker = true` for the container engine; for one
+computer's settings, or, for the container engine, `docker = true` on the
+branch, saying that a submission which adds that line is tested without it;
+for the git hook's, a repository of the check's own; for one
 in `deny`, taking it out there; for sluice's host process none, but to run
 the command outside the run.
 

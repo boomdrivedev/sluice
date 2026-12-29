@@ -963,6 +963,68 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
     });
 }
 
+/// The socket of sluice's git hook, asked by a program that keeps to no
+/// client's manners: a request that is no transaction is refused there and
+/// done nowhere, one kind that sluice does not know too, and a second request
+/// after a transaction is never read
+/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+#[cfg(feature = "tools")]
+#[test]
+fn the_hooks_socket_answers_one_transaction_and_nothing_else() {
+    support::in_kit(|kit| {
+        use crate::git::{guarded, sluice_bin, sluice_command};
+        use std::io::{Read as _, Write as _};
+        let repo = guarded(&kit, "e2e-hooks-door");
+        let like = sluice_command(&repo, sluice_bin(), "no-state", &[]);
+        let _host = support::daemon_like(&kit, &like);
+        let env = support::env_of(&like);
+        let client = sluice::host_process::client::Client::new(sluice_bin(), env).unwrap();
+        // All that is said to one connection: the host process's name, then
+        // its answers.
+        let said = |lines: &[&str]| -> Vec<String> {
+            let mut stream = std::os::unix::net::UnixStream::connect(&client.paths().hook).unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+                .unwrap();
+            let hello = r#"{"hello":"0.1.0"}"#;
+            let asked: String = std::iter::once(&hello)
+                .chain(lines)
+                .map(|l| format!("{l}\n"))
+                .collect();
+            stream.write_all(asked.as_bytes()).unwrap();
+            // A connection closed with a line of ours unread ends in a reset,
+            // which leaves what was read before it.
+            let mut answered = Vec::new();
+            let _ = stream.read_to_end(&mut answered);
+            let answered = String::from_utf8(answered).unwrap();
+            answered.lines().skip(1).map(str::to_string).collect()
+        };
+        let runs = || client.answering().unwrap().expect("a host process").named;
+        let before = runs();
+        let drain = r#"{"ask":"drain"}"#;
+        let ends = r#"{"ask":"hand-over","ends":true}"#;
+        for asked in [drain, ends] {
+            let answers = said(&[asked]);
+            assert_eq!(answers.len(), 1, "{answers:?}");
+            assert!(answers[0].contains("and nothing else"), "{answers:?}");
+        }
+        let answers = said(&[r#"{"ask":"no-such-kind"}"#]);
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert!(answers[0].contains("does not know"), "{answers:?}");
+        let transaction = serde_json::json!({
+            "ask": "reference-transaction",
+            "folder": repo.dir(),
+            "by": "git commit",
+            "lines": "",
+        })
+        .to_string();
+        let answers = said(&[&transaction, ends]);
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert!(answers[0].contains("\"output\""), "{answers:?}");
+        assert_eq!(runs(), before, "the host process went on as it was");
+    });
+}
+
 /// A check, in the sandbox and under the open executor alike, signals no
 /// process outside its run, alone or by its group, and still ends its own: a
 /// child, and a server in a session of its own. sluice, from outside, ends a
