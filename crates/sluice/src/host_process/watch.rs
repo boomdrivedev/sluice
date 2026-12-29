@@ -35,6 +35,12 @@
 //! came for it; and a stream the system would not start is started again a
 //! second later, then after twice as long each time, and read so too.
 //!
+//! A stream that a run loop of its own thread serves, as notify's do, hears
+//! nothing more once fseventsd was restarted, with no error, and a restart
+//! is what a person does for a service that leaks. The upkeep so asks once
+//! a minute which process serves ([`service`]), and each stream is opened
+//! again where it is another ([`Watch::serves`]).
+//!
 //! The watch is synchronous: a change of its paths waits for the system,
 //! which on macOS can take minutes where fseventsd is in trouble. The host
 //! process's upkeep ([`super::upkeep`]) makes each change on a thread that
@@ -291,6 +297,38 @@ fn reads_only(kind: &notify::EventKind) -> bool {
     matches!(kind, EventKind::Access(a) if *a != AccessKind::Close(AccessMode::Write))
 }
 
+/// The process id of macOS's file service, `last` where that one still
+/// serves, so a look costs one call of the system while nothing changed;
+/// `None` where it is not found, or the system has no such service.
+#[cfg(target_os = "macos")]
+pub fn service(last: Option<u32>) -> Option<u32> {
+    let serves = |pid: libc::c_int| {
+        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: the call writes at most the length given into `path`.
+        let n = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+        usize::try_from(n).is_ok_and(|n| path[..n].ends_with(b"/fseventsd"))
+    };
+    if let Some(pid) = last {
+        if serves(pid as libc::c_int) {
+            return Some(pid);
+        }
+    }
+    // SAFETY: with no buffer, the call answers how many processes there are.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    // Some start between the two calls.
+    let mut pids = vec![0 as libc::c_int; usize::try_from(count).ok()? + 256];
+    let size = libc::c_int::try_from(std::mem::size_of_val(pids.as_slice())).ok()?;
+    // SAFETY: the call writes at most `size` bytes into `pids`.
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+    pids.truncate(usize::try_from(count).ok()?);
+    let pid = pids.into_iter().find(|pid| serves(*pid))?;
+    u32::try_from(pid).ok()
+}
+#[cfg(not(target_os = "macos"))]
+pub fn service(_: Option<u32>) -> Option<u32> {
+    None
+}
+
 /// The system's watcher of files: on macOS, a stream for each root.
 #[cfg(target_os = "macos")]
 type System = Roots<RecommendedWatcher>;
@@ -456,6 +494,19 @@ impl<W: Watcher> Watcher for Roots<W> {
         }
     }
 
+    /// Every stream is opened again, each before the one it replaces stops:
+    /// the one call of a debouncer that reaches its watcher and names no
+    /// path. The configuration stays.
+    fn configure(&mut self, _: Config) -> notify::Result<bool> {
+        let old = std::mem::take(&mut self.streams);
+        let failed = self.open();
+        drop(old);
+        match failed.into_iter().find(|(_, e)| stalls(e)) {
+            Some((_, e)) => Err(e),
+            None => Ok(true),
+        }
+    }
+
     fn kind() -> WatcherKind {
         W::kind()
     }
@@ -476,6 +527,8 @@ impl<W: Watcher> Drop for Roots<W> {
 trait Files: Send {
     fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()>;
     fn unwatch(&mut self, path: &Path) -> notify::Result<()>;
+    /// Opens every stream again.
+    fn reopen(&mut self) -> notify::Result<()>;
 }
 
 impl<W: Watcher + Send> Files for Debouncer<W, NoCache> {
@@ -485,6 +538,10 @@ impl<W: Watcher + Send> Files for Debouncer<W, NoCache> {
 
     fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
         Debouncer::unwatch(self, path)
+    }
+
+    fn reopen(&mut self) -> notify::Result<()> {
+        self.configure(Config::default()).map(drop)
     }
 }
 
@@ -497,6 +554,9 @@ pub struct Watch {
     /// `unseen` until [`Watch::revive`] starts it.
     stalled: bool,
     unseen: Seen,
+    /// The process of the system's file service that its streams are of,
+    /// where it is known.
+    service: Option<u32>,
     /// What it may have missed since [`Watch::missed`] last asked.
     missed: Seen,
     /// Each repository watched, and the paths it is watched by.
@@ -563,6 +623,7 @@ impl Watch {
                 paths: BTreeMap::new(),
                 stalled: false,
                 unseen: Seen::default(),
+                service: None,
                 missed: Seen::default(),
                 repositories: BTreeMap::new(),
                 names: BTreeMap::new(),
@@ -672,6 +733,37 @@ impl Watch {
     /// start did not see.
     pub fn missed(&mut self) -> Seen {
         std::mem::take(&mut self.missed)
+    }
+
+    /// The process of the file service its streams are of.
+    pub fn service(&self) -> Option<u32> {
+        self.service
+    }
+
+    /// The file service is the process `now`: where it was another, each
+    /// stream is opened again, as none hears of the new one, and all that
+    /// the watch tells of is read as missed.
+    pub fn serves(&mut self, now: Option<u32>) {
+        let Some(now) = now else {
+            return;
+        };
+        if self.service.replace(now).is_none_or(|was| was == now) {
+            return;
+        }
+        log("sluice host: the system's file service was restarted; it opens its watch of files again");
+        let all = self.all();
+        match self.files.reopen() {
+            Ok(()) => {
+                self.runs_again();
+                self.missed.join(all);
+            }
+            Err(e) => {
+                if stalls(&e) {
+                    self.stalls(&e);
+                }
+                self.unseen.join(all);
+            }
+        }
     }
 
     /// Everything the watch tells of.
@@ -1184,6 +1276,45 @@ pub(crate) mod tests {
 
         drop(watch);
         assert_eq!(count(), (17, 1), "its end asks nothing");
+    }
+
+    /// Once the file service was restarted, each stream is opened again and
+    /// the old one let go, once, and all it tells of is read as missed;
+    /// while the same process serves, or none is found, nothing is asked.
+    #[test]
+    fn a_restart_of_the_file_service_opens_each_stream_again() {
+        use service::{asked, Asked};
+        let folder = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(folder.path()).unwrap();
+        let (state, common) = (root.join("state"), root.join("repo.git"));
+        for p in [&state, &common.join("refs")] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        let count = || (asked(Asked::Start, &root), asked(Asked::Stop, &root));
+        let (mut watch, _bursts) = service::watch::<service::Counted>();
+        watch.state(&state, &state);
+        watch.repositories(std::slice::from_ref(&common));
+        for now in [Some(1), Some(1), None, Some(1)] {
+            watch.serves(now);
+        }
+        watch.missed();
+        assert_eq!(count(), (2, 0));
+        watch.serves(Some(2));
+        assert_eq!(count(), (4, 2));
+        let missed = watch.missed();
+        assert!(missed.state && missed.repositories.contains(&common));
+        watch.serves(Some(2));
+        assert_eq!(count(), (4, 2));
+        assert!(watch.missed().is_empty());
+    }
+
+    /// The file service of this Mac is found, and found again by its id.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_file_service_is_found() {
+        let pid = super::service(None);
+        assert!(pid.is_some());
+        assert_eq!(super::service(pid), pid);
     }
 
     /// A folder still wanted under a root no longer watched gets a stream of

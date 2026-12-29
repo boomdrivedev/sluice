@@ -58,6 +58,8 @@ enum Step {
     Scan,
     /// The registry of running checks.
     Runs,
+    /// The process of the system's file service, looked for again.
+    Service,
     /// One repository's refs and records, its branches' folders as they
     /// stand now.
     Repository(PathBuf),
@@ -91,6 +93,8 @@ enum Change {
     Repository(PathBuf),
     /// The registry of running checks.
     Runs(PathBuf),
+    /// Each stream opened again where another process is the file service.
+    Service,
 }
 
 /// `change` after `changes`, each that it makes needless left out, so they
@@ -123,6 +127,7 @@ fn changed(watch: &mut Watch, changes: Vec<Change>, revive: bool) -> Seen {
                 }
             }
             Change::Runs(registry) => watch.runs(&registry),
+            Change::Service => watch.serves(watch::service(watch.service())),
         }
     }
     let mut seen = watch.missed();
@@ -213,6 +218,11 @@ impl Upkeep {
     /// Watch the registry of running checks.
     pub(crate) fn runs(&self) {
         self.ask(Step::Runs);
+    }
+
+    /// Open the watch again where the system's file service was restarted.
+    pub(crate) fn service(&self) {
+        self.ask(Step::Service);
     }
 
     /// Watch `common`'s refs and records, its branches' folders as they
@@ -505,6 +515,7 @@ impl Taken {
                 let registry = registry.dir().to_path_buf();
                 self.changes.push(Change::Runs(registry));
             }
+            Step::Service => self.changes.push(Change::Service),
             Step::Repository(r) => self.changes.push(Change::Repository(r)),
             Step::State { state, dir } => self.changes.push(Change::State { state, dir }),
             Step::Settings(file) => self.changes.push(Change::Settings(file)),
