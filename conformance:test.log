@@ -1,0 +1,231 @@
+--- stderr ---
+    Blocking waiting for file lock on build directory
+   Compiling smallvec v1.16.3
+   Compiling libc v0.2.189
+   Compiling regex-syntax v0.8.11
+   Compiling rustls v0.23.46
+   Compiling parking_lot_core v0.9.12
+   Compiling regex-automata v0.4.18
+   Compiling parking_lot v0.12.5
+   Compiling icu_normalizer v2.3.0
+   Compiling referencing v0.60.2
+   Compiling regex v1.13.1
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling clang-sys v1.9.1
+   Compiling url v2.5.8
+   Compiling hyper v1.12.0
+   Compiling bindgen v0.72.1
+   Compiling tokio-rustls v0.26.6
+   Compiling hyper-util v0.1.21
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling hyper-rustls v0.27.10
+   Compiling jsonschema v0.60.2
+   Compiling tower-http v0.6.11
+   Compiling tungstenite v0.30.0
+   Compiling reqwest v0.13.5
+   Compiling tlog_tiles v0.2.0
+   Compiling tokio-tungstenite v0.30.0
+   Compiling libsqlite3-sys v0.35.0
+   Compiling weir-tree v0.0.0 (https://github.com/boomdrivedev/weir?rev=0b7ebf94dbe857847322b3e70c6c20575d9bc6c3#0b7ebf94)
+   Compiling rusqlite v0.37.0
+   Compiling livestore-sqlite v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=e25663e62255c4c09cedadc5088c56ec6d2f4d22#e25663e6)
+   Compiling weir-instance v0.0.0 (https://github.com/boomdrivedev/weir?rev=0b7ebf94dbe857847322b3e70c6c20575d9bc6c3#0b7ebf94)
+   Compiling weir-capture v0.0.0 (https://github.com/boomdrivedev/weir?rev=0b7ebf94dbe857847322b3e70c6c20575d9bc6c3#0b7ebf94)
+   Compiling sluice-events v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-29-december+2F8/crates/sluice-events)
+   Compiling weir-attach v0.0.0 (https://github.com/boomdrivedev/weir?rev=0b7ebf94dbe857847322b3e70c6c20575d9bc6c3#0b7ebf94)
+   Compiling livestore-sync v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=e25663e62255c4c09cedadc5088c56ec6d2f4d22#e25663e6)
+   Compiling weir-delivery v0.0.0 (https://github.com/boomdrivedev/weir?rev=0b7ebf94dbe857847322b3e70c6c20575d9bc6c3#0b7ebf94)
+   Compiling livestore v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=e25663e62255c4c09cedadc5088c56ec6d2f4d22#e25663e6)
+   Compiling livestore-sync-cf v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=e25663e62255c4c09cedadc5088c56ec6d2f4d22#e25663e6)
+   Compiling weir-resident v0.0.0 (https://github.com/boomdrivedev/weir?rev=0b7ebf94dbe857847322b3e70c6c20575d9bc6c3#0b7ebf94)
+   Compiling sluice-seams v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-29-december+2F8/crates/sluice-seams)
+   Compiling sluice-core v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-29-december+2F8/crates/sluice-core)
+   Compiling sluice-fakes v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-29-december+2F8/crates/sluice-fakes)
+   Compiling sluice-store v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-29-december+2F8/crates/sluice-store)
+   Compiling sluice-conformance v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-29-december+2F8/crates/sluice-conformance)
+    Finished `test` profile [optimized + debuginfo] target(s) in 3m 46s
+────────────
+ Nextest run ID 5c3358d4-3066-4126-ab26-877a60f56a42 with nextest profile: default
+    Starting 753 tests across 2 binaries
+        PASS [   0.014s] (  1/753) sluice-conformance shared::tests::a_branch_on_a_remote_is_held_as_last_fetched
+        PASS [   0.014s] (  2/753) sluice-conformance shared::tests::a_branch_in_the_hosts_refs_is_held_as_read
+        PASS [   0.014s] (  3/753) sluice-conformance shared::tests::reading_a_branch_as_held_fetches_nothing
+        PASS [   0.020s] (  4/753) sluice-conformance shared::tests::records_held_after_an_ask_are_the_records_read_on_the_fakes
+        PASS [   0.019s] (  5/753) sluice-conformance::conformance acts::a_landings_start_is_recorded_before_its_push
+        PASS [   0.022s] (  6/753) sluice-conformance::conformance acts::a_push_made_again_is_of_the_same_landing
+        PASS [   0.024s] (  7/753) sluice-conformance::conformance acts::a_landing_is_never_done_twice
+        PASS [   0.020s] (  8/753) sluice-conformance::conformance acts::a_withdrawal_during_a_push_waits_for_its_end
+        PASS [   0.017s] (  9/753) sluice-conformance::conformance acts::a_withdrawal_leaves_a_refused_landing_after_a_restart
+        PASS [   0.026s] ( 10/753) sluice-conformance::conformance acts::work_that_git_can_not_merge_holds_nobody_else
+        PASS [   0.047s] ( 11/753) sluice-conformance::conformance acts::a_refused_policy_that_the_branch_left_behind_stops_nothing
+        PASS [   0.015s] ( 12/753) sluice-conformance::conformance approvals::a_combination_holding_a_submission_whose_approval_no_longer_counts_is_dropped_unread
+        PASS [   0.016s] ( 13/753) sluice-conformance::conformance acts::work_that_is_to_leave_begins_no_landing_beside_the_queue
+        PASS [   0.015s] ( 14/753) sluice-conformance::conformance approvals::a_host_that_reads_no_approvals_holds_every_submission_to_a_manual_branch
+        PASS [   0.019s] ( 15/753) sluice-conformance::conformance approvals::a_submission_lands_once_the_approvals_its_gate_asks_for_name_its_head
+        PASS [   0.021s] ( 16/753) sluice-conformance::conformance approvals::a_submission_that_sets_the_policy_to_auto_waits_under_the_gate_it_changes
+        PASS [   0.015s] ( 17/753) sluice-conformance::conformance approvals::a_submission_to_a_manual_branch_waits_untested_and_holds_no_other
+        PASS [   0.015s] ( 18/753) sluice-conformance::conformance approvals::an_approval_counts_only_by_an_approver_the_gate_names_or_any_where_it_names_none
+        PASS [   0.016s] ( 19/753) sluice-conformance::conformance approvals::an_approval_of_an_earlier_head_counts_for_nothing
+        PASS [   0.017s] ( 20/753) sluice-conformance::conformance approvals::an_approver_the_branch_no_longer_names_lets_nothing_through
+        PASS [   0.016s] ( 21/753) sluice-conformance::conformance approvals::docs_land_beside_a_manual_branch_only_once_approved
+        PASS [   0.020s] ( 22/753) sluice-conformance::conformance approvals::approvals_that_cannot_be_read_hold_the_manual_branchs_round_alone
+        PASS [   0.057s] ( 23/753) sluice-conformance::conformance approvals::a_round_asks_once_an_approval_lets_a_waiting_submission_through
+        PASS [   0.017s] ( 24/753) sluice-conformance::conformance approvals::once_its_head_is_approved_a_waiting_submission_is_tested_and_lands
+        PASS [   0.016s] ( 25/753) sluice-conformance::conformance approvals::work_beside_a_branch_that_asks_for_two_lands_once_two_approve
+        PASS [   0.017s] ( 26/753) sluice-conformance::conformance approvals::the_number_raised_drops_a_combination_with_fewer_approvals
+        PASS [   0.019s] ( 27/753) sluice-conformance::conformance approvals::the_number_lowered_by_a_submission_holds_it_under_the_number_it_changes
+        PASS [   0.013s] ( 28/753) sluice-conformance::conformance asked::a_pass_from_outside_a_checks_places_answers_no_ask
+        PASS [   0.026s] ( 29/753) sluice-conformance::conformance asked::a_check_no_machine_may_run_waits_and_never_passes
+        PASS [   0.023s] ( 30/753) sluice-conformance::conformance asked::a_check_that_failed_on_one_system_is_asked_for_again
+        PASS [   0.013s] ( 31/753) sluice-conformance::conformance asked::a_status_changes_nothing
+        PASS [   0.011s] ( 32/753) sluice-conformance::conformance asked::a_status_refuses_a_revision_the_branch_does_not_hold
+        PASS [   0.026s] ( 33/753) sluice-conformance::conformance asked::a_pools_report_tells_how_its_asked_run_ended
+        PASS [   0.018s] ( 34/753) sluice-conformance::conformance asked::a_status_says_where_each_check_stands
+        PASS [   0.015s] ( 35/753) sluice-conformance::conformance asked::a_tag_of_many_tasks_asked_for_again_opens_no_second_run
+        PASS [   0.060s] ( 36/753) sluice-conformance::conformance asked::a_never_cached_asked_check_reads_at_its_revision_alone
+        PASS [   0.020s] ( 37/753) sluice-conformance::conformance asked::a_tag_whose_pool_jobs_are_lost_is_read_by_its_tasks
+        PASS [   0.015s] ( 38/753) sluice-conformance::conformance asked::an_ask_beside_another_checks_retry_is_not_lost
+        PASS [   0.014s] ( 39/753) sluice-conformance::conformance asked::an_ask_on_a_system_that_the_policy_adds_ends_with_why
+        PASS [   0.014s] ( 40/753) sluice-conformance::conformance asked::an_asked_check_kept_to_a_pool_of_hosts_waits_for_one_of_them
+        PASS [   0.016s] ( 41/753) sluice-conformance::conformance asked::an_asked_check_goes_where_runs_on_says
+        PASS [   0.017s] ( 42/753) sluice-conformance::conformance asked::an_ask_opens_only_what_has_not_passed
+        PASS [   0.031s] ( 43/753) sluice-conformance::conformance asked::an_asked_replay_whose_manifest_is_gone_runs_again_with_no_replay
+        PASS [   0.019s] ( 44/753) sluice-conformance::conformance asked::another_host_asks_and_another_runs_it
+        PASS [   0.014s] ( 45/753) sluice-conformance::conformance asked::walks::a_checkout_is_kept_while_its_asked_run_holds_it
+        PASS [   0.015s] ( 46/753) sluice-conformance::conformance asked::walks::a_branch_with_an_ask_alone_is_taken_from_a_quiet_lead
+        PASS [   0.035s] ( 47/753) sluice-conformance::conformance asked::only_a_pass_reads_as_passed
+        PASS [   0.013s] ( 48/753) sluice-conformance::conformance asked::walks::a_claimed_asked_run_is_started_by_the_next_round
+        PASS [   0.014s] ( 49/753) sluice-conformance::conformance asked::walks::a_host_that_does_not_lead_runs_an_asked_run
+        PASS [   0.046s] ( 50/753) sluice-conformance::conformance asked::no_merge_waits_for_an_asked_check
+        PASS [   0.015s] ( 51/753) sluice-conformance::conformance asked::walks::a_host_that_turns_an_asked_run_down_says_so_on_it
+        PASS [   0.014s] ( 52/753) sluice-conformance::conformance asked::walks::a_pools_job_starts_and_ends_an_asked_run
+        PASS [   0.014s] ( 53/753) sluice-conformance::conformance asked::walks::a_round_opens_starts_and_reads_an_asked_run
+        PASS [   0.017s] ( 54/753) sluice-conformance::conformance asked::walks::a_lead_keeps_the_branch_past_a_lease_while_only_an_asked_run_runs
+        PASS [   0.013s] ( 55/753) sluice-conformance::conformance asked::walks::a_round_waits_on_an_asked_run_another_host_holds
+        PASS [   0.015s] ( 56/753) sluice-conformance::conformance asked::walks::an_ask_and_its_run_are_work_in_play
+        PASS [   0.015s] ( 57/753) sluice-conformance::conformance asked::walks::an_asked_run_is_claimed_for_a_pool_before_its_job_is_dispatched
+        PASS [   0.013s] ( 58/753) sluice-conformance::conformance asked::walks::an_ended_asked_runs_checkout_is_released_and_the_run_closed
+        PASS [   0.022s] ( 59/753) sluice-conformance::conformance asked::walks::an_asked_run_that_could_not_start_holds_no_combination
+        PASS [   0.018s] ( 60/753) sluice-conformance::conformance asked_again::a_pool_whose_commit_names_no_push_gets_no_run_that_makes_files
+        PASS [   0.030s] ( 61/753) sluice-conformance::conformance asked_again::a_repair_takes_the_place_of_a_copied_signed_result
+        PASS [   0.032s] ( 62/753) sluice-conformance::conformance asked_again::a_tags_check_is_found_by_the_places_of_its_tag
+        PASS [   0.030s] ( 63/753) sluice-conformance::conformance asked_again::each_request_again_is_one_run_whoever_leads
+        PASS [   0.022s] ( 64/753) sluice-conformance::conformance beside::a_combination_stands_while_git_fails_for_a_while
+        PASS [   0.053s] ( 65/753) sluice-conformance::conformance asked_again::a_run_again_changes_how_no_key_reads
+        PASS [   0.021s] ( 66/753) sluice-conformance::conformance beside::a_combination_that_git_fails_on_for_long_is_formed_again
+        PASS [   0.019s] ( 67/753) sluice-conformance::conformance beside::a_docs_head_after_a_code_head_takes_the_chain
+        PASS [   0.016s] ( 68/753) sluice-conformance::conformance beside::a_groups_leading_docs_heads_land_beside_in_the_acts_order
+        PASS [   0.018s] ( 69/753) sluice-conformance::conformance beside::a_landing_beside_names_its_result_and_the_result_that_covers_it
+        PASS [   0.017s] ( 70/753) sluice-conformance::conformance beside::a_landing_beside_takes_no_window_and_no_run_on_a_one_wide_branch
+        PASS [   0.018s] ( 71/753) sluice-conformance::conformance beside::a_reading_that_fails_takes_the_chain_and_the_round_goes_on
+        PASS [   0.021s] ( 72/753) sluice-conformance::conformance beside::a_landing_beside_that_finds_the_branch_moved_is_refused_and_read_again
+        PASS [   0.020s] ( 73/753) sluice-conformance::conformance beside::a_runner_that_reads_every_check_lands_nothing_beside
+        PASS [   0.024s] ( 74/753) sluice-conformance::conformance beside::docs_a_combinations_checks_would_read_wait_behind_it_and_land_after
+        PASS [   0.014s] ( 75/753) sluice-conformance::conformance beside::nothing_lands_beside_on_a_revision_no_verdict_covers
+        PASS [   0.022s] ( 76/753) sluice-conformance::conformance beside::docs_that_conflict_with_an_entry_ahead_wait_behind_it
+        PASS [   0.025s] ( 77/753) sluice-conformance::conformance beside::docs_land_beside_two_code_submissions_under_test_and_they_land_carrying_them
+        PASS [   0.021s] ( 78/753) sluice-conformance::conformance beside::state_that_names_no_covering_result_takes_the_queue_once
+        PASS [   0.018s] ( 79/753) sluice-conformance::conformance beside::the_policy_never_lands_beside
+        PASS [   0.019s] ( 80/753) sluice-conformance::conformance beside::work_a_check_reads_at_the_branchs_revision_takes_the_chain_whole
+        PASS [   0.023s] ( 81/753) sluice-conformance::conformance beside::two_landings_beside_in_a_row_both_land_with_the_combination
+        PASS [   0.012s] ( 82/753) sluice-conformance::conformance branches::a_branch_in_other_letters_is_the_one_that_is_there
+        PASS [   0.012s] ( 83/753) sluice-conformance::conformance branches::a_branch_is_made_once_at_the_other_branchs_revision
+        PASS [   0.016s] ( 84/753) sluice-conformance::conformance branches::a_branch_in_use_is_never_moved_aside
+        PASS [   0.013s] ( 85/753) sluice-conformance::conformance branches::a_branch_is_made_only_from_and_as_a_branch_sluice_lands_on
+        PASS [   0.027s] ( 86/753) sluice-conformance::conformance beside::work_that_git_can_not_merge_onto_a_combination_holds_nobody_else
+        PASS [   0.016s] ( 87/753) sluice-conformance::conformance branches::a_branch_is_removed_only_once_its_work_has_landed_into_another
+        PASS [   0.012s] ( 88/753) sluice-conformance::conformance branches::a_branch_removed_with_nothing_submitted_here_answers_its_status
+        PASS [   0.018s] ( 89/753) sluice-conformance::conformance branches::a_branch_made_again_stands_on_the_revision_it_was_made_at
+        PASS [   0.015s] ( 90/753) sluice-conformance::conformance branches::a_branch_that_went_with_no_answer_is_said_to_be_gone
+        PASS [   0.015s] ( 91/753) sluice-conformance::conformance branches::a_branch_with_too_long_a_name_takes_no_submission
+        PASS [   0.011s] ( 92/753) sluice-conformance::conformance branches::a_removal_names_a_branch_to_have_landed_into
+        PASS [   0.015s] ( 93/753) sluice-conformance::conformance branches::a_held_branch_removed_leaves_no_hold
+        PASS [   0.016s] ( 94/753) sluice-conformance::conformance branches::a_taken_name_moves_the_old_branch_aside
+        PASS [   0.014s] ( 95/753) sluice-conformance::conformance confirm::a_landing_is_confirmed_by_its_key
+        PASS [   0.015s] ( 96/753) sluice-conformance::conformance confirm::a_key_no_branch_holds_is_not_found
+        PASS [   0.014s] ( 97/753) sluice-conformance::conformance confirm::a_second_confirmation_says_when_and_writes_nothing
+        PASS [   0.016s] ( 98/753) sluice-conformance::conformance confirm::an_expired_blame_is_confirmed_as_an_owed_one
+        PASS [   0.014s] ( 99/753) sluice-conformance::conformance confirm::another_repositorys_key_is_not_found
+        PASS [   0.015s] (100/753) sluice-conformance::conformance confirm::another_readers_outcome_is_refused_naming_it
+        PASS [   0.016s] (101/753) sluice-conformance::conformance confirm::the_operator_confirms_for_the_outcomes_own_reader
+        PASS [   0.015s] (102/753) sluice-conformance::conformance copies::a_branch_in_this_hosts_own_refs_is_never_levelled
+        PASS [   0.015s] (103/753) sluice-conformance::conformance copies::a_copy_ahead_or_apart_is_said_so_and_submits_the_remotes_revision
+        PASS [   0.025s] (104/753) sluice-conformance::conformance confirm::two_keys_are_confirmed_each_on_its_own_branch
+        PASS [   0.019s] (105/753) sluice-conformance::conformance copies::a_copy_two_landings_behind_is_levelled_by_the_next_round
+        PASS [   0.018s] (106/753) sluice-conformance::conformance copies::a_hands_commit_on_the_landing_leaves_the_copy_at_the_landing
+        PASS [   0.020s] (107/753) sluice-conformance::conformance copies::a_group_naming_a_bolts_worktree_submits_the_remotes_revision_for_it
+        PASS [   0.018s] (108/753) sluice-conformance::conformance copies::a_held_branchs_copy_is_left_until_the_operator_accepts
+        PASS [   0.016s] (109/753) sluice-conformance::conformance copies::a_landing_whose_levelling_fails_reads_landed_and_the_next_round_levels_it
+        PASS [   0.019s] (110/753) sluice-conformance::conformance copies::a_led_hosts_copy_follows_the_leads_landings
+        PASS [   0.018s] (111/753) sluice-conformance::conformance copies::a_worktree_on_a_bolt_behind_submits_the_remotes_revision
+        PASS [   0.013s] (112/753) sluice-conformance::conformance copies::a_worktree_on_a_branch_of_its_own_submits_its_head
+        PASS [   0.016s] (113/753) sluice-conformance::conformance copies::a_worktree_on_a_bolt_level_with_the_remote_says_nothing_of_it
+        PASS [   0.014s] (114/753) sluice-conformance::conformance could_not_run::a_check_failed_in_a_refused_run_is_a_fail_that_names_the_refusal
+        PASS [   0.017s] (115/753) sluice-conformance::conformance could_not_run::a_check_failed_after_the_hosts_system_was_switched_has_no_outcome_and_a_pass_stands
+        PASS [   0.018s] (116/753) sluice-conformance::conformance copies::rounds_failing_to_level_for_one_reason_write_one_line
+        PASS [   0.019s] (117/753) sluice-conformance::conformance could_not_run::a_check_failed_after_the_engine_went_has_no_outcome_and_a_pass_stands
+        PASS [   0.013s] (118/753) sluice-conformance::conformance could_not_run::a_command_run_is_held_to_no_not_run_exit
+        PASS [   0.016s] (119/753) sluice-conformance::conformance could_not_run::a_check_that_failed_beside_one_that_could_not_run_fails_as_before
+        PASS [   0.015s] (120/753) sluice-conformance::conformance could_not_run::a_host_nix_does_not_manage_reads_nothing_and_blames_as_before
+        PASS [   0.020s] (121/753) sluice-conformance::conformance could_not_run::a_check_that_could_not_run_records_nothing_and_runs_again
+        PASS [   0.014s] (122/753) sluice-conformance::conformance could_not_run::a_policy_naming_ready_is_tested_once_and_lands
+        PASS [   0.017s] (123/753) sluice-conformance::conformance could_not_run::a_refusal_and_an_engine_gone_name_the_engine
+        PASS [   0.016s] (124/753) sluice-conformance::conformance could_not_run::a_run_its_time_limit_ended_never_looks_at_the_engine
+        PASS [   0.022s] (125/753) sluice-conformance::conformance could_not_run::a_host_that_keeps_switching_blames_with_why_after_three_runs
+        PASS [   0.017s] (126/753) sluice-conformance::conformance could_not_run::a_run_its_time_limit_ended_never_reads_the_system
+        PASS [   0.015s] (127/753) sluice-conformance::conformance could_not_run::a_run_whose_checks_all_passed_never_reads_the_system
+        PASS [   0.016s] (128/753) sluice-conformance::conformance could_not_run::a_run_whose_checks_all_passed_never_looks_at_the_engine
+        PASS [   0.017s] (129/753) sluice-conformance::conformance could_not_run::a_run_that_passed_or_timed_out_never_reads_its_refusals
+        PASS [   0.012s] (130/753) sluice-conformance::conformance could_not_run::a_session_run_refused_something_records_its_fail
+        PASS [   0.013s] (131/753) sluice-conformance::conformance could_not_run::a_session_run_failed_after_the_engine_went_records_no_fail
+        PASS [   0.013s] (132/753) sluice-conformance::conformance could_not_run::a_session_run_failed_after_a_switch_records_no_fail
+        PASS [   0.016s] (133/753) sluice-conformance::conformance could_not_run::a_run_whose_refusals_could_not_be_read_is_read_as_before_and_says_so
+        PASS [   0.015s] (134/753) sluice-conformance::conformance could_not_run::a_switch_and_an_engine_gone_name_the_switch
+        PASS [   0.015s] (135/753) sluice-conformance::conformance could_not_run::a_switch_is_read_whatever_the_policy_asks_of_the_host
+        PASS [   0.016s] (136/753) sluice-conformance::conformance could_not_run::a_switch_and_a_refusal_name_the_switch
+        PASS [   0.014s] (137/753) sluice-conformance::conformance could_not_run::a_switched_run_is_tested_again_in_a_new_checkout_once_its_own_is_released
+        PASS [   0.016s] (138/753) sluice-conformance::conformance could_not_run::a_switched_run_whose_release_fails_is_tested_again_in_a_new_checkout
+        PASS [   0.017s] (139/753) sluice-conformance::conformance could_not_run::s43_a_session_run_whose_check_could_not_run_records_only_what_ran
+        PASS [   0.018s] (140/753) sluice-conformance::conformance could_not_run::an_earlier_releases_set_aside_is_read_by_nothing
+        PASS [   0.021s] (141/753) sluice-conformance::conformance could_not_run::checks_that_could_not_run_three_runs_in_a_row_are_blamed_with_why
+        PASS [   0.016s] (142/753) sluice-conformance::conformance could_not_start::a_check_asked_for_while_a_trees_setup_waits_gets_its_job
+        PASS [   0.016s] (143/753) sluice-conformance::conformance could_not_start::a_claimed_run_whose_combination_the_remote_no_longer_holds_never_began
+        PASS [   0.021s] (144/753) sluice-conformance::conformance could_not_start::a_codebuild_pools_setup_is_read_from_the_tree_under_test
+        PASS [   0.026s] (145/753) sluice-conformance::conformance could_not_start::a_change_of_the_first_combination_ends_the_wait
+        PASS [   0.016s] (146/753) sluice-conformance::conformance could_not_start::a_host_that_holds_the_combination_fetches_nothing_more
+        PASS [   0.025s] (147/753) sluice-conformance::conformance could_not_start::a_host_waits_before_it_tries_a_branch_again
+        PASS [   0.020s] (148/753) sluice-conformance::conformance could_not_start::a_pools_fault_stands_until_a_run_of_it_starts
+        PASS [   0.028s] (149/753) sluice-conformance::conformance could_not_start::a_mend_that_drops_the_pool_waits_for_a_host_and_blames_no_one
+        PASS [   0.016s] (150/753) sluice-conformance::conformance could_not_start::a_pools_job_makes_its_place_at_a_combination_only_the_remote_holds
+        PASS [   0.038s] (151/753) sluice-conformance::conformance could_not_start::a_pool_waits_before_it_gets_a_branchs_run_again
+        FAIL [   0.014s] (152/753) sluice-conformance::conformance could_not_start::a_pools_start_with_no_job_is_a_run_that_could_not_start
+  stdout ───
+
+    running 1 test
+    test could_not_start::a_pools_start_with_no_job_is_a_run_that_could_not_start ... FAILED
+
+    failures:
+
+    failures:
+        could_not_start::a_pools_start_with_no_job_is_a_run_that_could_not_start
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 748 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'could_not_start::a_pools_start_with_no_job_is_a_run_that_could_not_start' (525387310) panicked at crates/sluice-conformance/tests/conformance/could_not_start.rs:367:5:
+    assertion `left == right` failed
+      left: [[("#gate", "the forge refused its dispatch: AccountLimitExceededException: no more builds")]]
+     right: [[("#gate", "could not start: AccountLimitExceededException: no more builds")]]
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  Cancelling due to test failure: 3 tests still running
+        PASS [   0.012s] (153/753) sluice-conformance::conformance could_not_start::a_run_its_executor_turns_down_at_its_start_is_recorded_with_its_words
+        PASS [   0.019s] (154/753) sluice-conformance::conformance could_not_start::a_run_another_sluice_claimed_is_not_blamed_for_the_branchs_own_fault
+        PASS [   0.016s] (155/753) sluice-conformance::conformance could_not_start::a_run_one_signing_host_could_not_start_is_taken_by_another
+────────────
+     Summary [   0.739s] 155/753 tests run: 154 passed, 1 failed, 0 skipped
+        FAIL [   0.014s] (152/753) sluice-conformance::conformance could_not_start::a_pools_start_with_no_job_is_a_run_that_could_not_start
+warning: 598/753 tests were not run due to test failure (run with --no-fail-fast to run all tests, or run with --max-fail)
+error: test run failed

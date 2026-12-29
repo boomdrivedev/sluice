@@ -1,0 +1,664 @@
+   Compiling rand_chacha v0.9.0
+   Compiling gix-worktree v0.58.0
+   Compiling sluice-seams v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-29-december+2F8/crates/sluice-seams)
+   Compiling livestore-sync v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=e25663e62255c4c09cedadc5088c56ec6d2f4d22#e25663e6)
+   Compiling tungstenite v0.30.0
+   Compiling camino v1.2.6
+   Compiling sluice-core v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-29-december+2F8/crates/sluice-core)
+   Compiling crossbeam-epoch v0.9.21
+   Compiling signed_note v0.2.0
+   Compiling tlog_tiles v0.2.0
+   Compiling aws-smithy-xml v0.64.3
+   Compiling webpki-roots v0.26.11
+   Compiling gix-url v0.40.0
+   Compiling cargo-platform v0.3.3
+   Compiling arrayvec v0.7.8
+   Compiling ciborium-io v0.2.2
+   Compiling minimal-lexical v0.2.1
+   Compiling utf8parse v0.2.2
+   Compiling anstyle-parse v1.0.0
+   Compiling nom v7.1.3
+   Compiling ciborium-ll v0.2.2
+   Compiling uluru v3.1.0
+   Compiling cargo_metadata v0.23.1
+   Compiling tokio-tungstenite v0.30.0
+   Compiling weir-tree v0.0.0 (https://github.com/boomdrivedev/weir?rev=0b7ebf94dbe857847322b3e70c6c20575d9bc6c3#0b7ebf94)
+   Compiling crossbeam-deque v0.8.8
+   Compiling rand v0.9.5
+   Compiling nix v0.31.3
+   Compiling gix-filter v0.36.0
+   Compiling gix-zlib v0.3.0
+   Compiling clru v0.6.3
+   Compiling gix-discover v0.57.0
+   Compiling weir-bounded v0.0.0 (https://github.com/boomdrivedev/weir?rev=0b7ebf94dbe857847322b3e70c6c20575d9bc6c3#0b7ebf94)
+   Compiling backon v1.6.0
+   Compiling gix-imara-diff v0.3.1
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle v1.0.14
+   Compiling diff v0.1.13
+   Compiling anstyle-query v1.1.5
+   Compiling bs58 v0.5.1
+   Compiling separator v0.4.1
+   Compiling spin v0.10.1
+   Compiling urlencoding v2.1.3
+   Compiling yansi v1.0.1
+   Compiling colorchoice v1.0.5
+   Compiling aws-smithy-query v0.64.1
+   Compiling anstream v1.0.0
+   Compiling pretty_assertions v1.4.1
+   Compiling cbor-diag v0.1.12
+   Compiling crc-fast v1.10.0
+   Compiling gix-diff v0.69.0
+   Compiling tracing-subscriber v0.3.23
+   Compiling weir-attach v0.0.0 (https://github.com/boomdrivedev/weir?rev=0b7ebf94dbe857847322b3e70c6c20575d9bc6c3#0b7ebf94)
+   Compiling gix-dir v0.31.0
+   Compiling gix-pack v0.76.0
+   Compiling opentelemetry_sdk v0.33.1
+   Compiling process-wrap v11.0.0
+   Compiling livestore-sync-cf v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=e25663e62255c4c09cedadc5088c56ec6d2f4d22#e25663e6)
+   Compiling prost v0.14.4
+   Compiling octocrab v0.54.9
+   Compiling ciborium v0.2.2
+   Compiling gix-transport v0.61.0
+   Compiling livestore v0.0.0 (https://github.com/afterthought/livestore-contrib?rev=e25663e62255c4c09cedadc5088c56ec6d2f4d22#e25663e6)
+   Compiling objc2-core-services v0.3.2
+   Compiling sigstore-merkle v0.15.1
+   Compiling gix-config v0.62.0
+   Compiling cms v0.2.3
+   Compiling roxmltree v0.14.1
+   Compiling gix-shallow v0.15.0
+   Compiling gix-refspec v0.47.0
+   Compiling md-5 v0.11.0
+   Compiling assert-json-diff v2.0.2
+   Compiling notify-types v2.3.1
+   Compiling clap_lex v1.1.0
+   Compiling aws-smithy-protocol-test v0.64.0
+   Compiling clap_builder v4.6.6
+   Compiling weir-resident v0.0.0 (https://github.com/boomdrivedev/weir?rev=0b7ebf94dbe857847322b3e70c6c20575d9bc6c3#0b7ebf94)
+   Compiling opentelemetry-http v0.33.1
+   Compiling gix-protocol v0.67.0
+   Compiling pin-project v1.2.0
+   Compiling notify v8.2.2
+   Compiling aws-smithy-checksums v0.65.4
+   Compiling gix-submodule v0.36.0
+   Compiling snafu v0.8.9
+   Compiling sigstore-tsa v0.15.1
+   Compiling sigstore-rekor v0.15.1
+   Compiling sluice-forge v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-29-december+2F8/crates/sluice-forge)
+   Compiling opentelemetry-proto v0.33.1
+   Compiling gix-odb v0.86.0
+   Compiling gix-status v0.36.0
+   Compiling aws-sdk-sts v1.135.0
+   Compiling objc2-io-kit v0.3.2
+   Compiling sigstore-trust-root v0.15.1
+   Compiling flate2 v1.1.11
+   Compiling hashlink v0.11.1
+   Compiling sigstore-bundle v0.15.1
+   Compiling gix-revision v0.51.0
+   Compiling aws-sdk-sso v1.127.0
+   Compiling aws-sdk-ssooidc v1.129.0
+   Compiling pem v3.0.6
+   Compiling simple_asn1 v0.6.4
+   Compiling serde_urlencoded v0.7.1
+   Compiling sha1 v0.10.7
+   Compiling http-serde v2.1.1
+   Compiling secrecy v0.10.3
+   Compiling lru v0.18.5
+   Compiling serde_path_to_error v0.1.20
+   Compiling file-id v0.2.3
+   Compiling arraydeque v0.5.1
+   Compiling httpdate v1.0.3
+   Compiling web-time v1.1.0
+   Compiling typed-path v0.13.0
+   Compiling sluice v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-29-december+2F8/crates/sluice)
+   Compiling zip v9.2.1
+   Compiling jsonwebtoken v9.3.1
+   Compiling ureq v3.4.2
+   Compiling opentelemetry-otlp v0.33.1
+   Compiling yaml-rust2 v0.11.1
+   Compiling aws-sdk-s3 v1.167.0
+   Compiling notify-debouncer-full v0.6.0
+   Compiling aws-config v1.15.0
+   Compiling clap v4.6.6
+   Compiling gix v0.89.0
+   Compiling sigstore-verify v0.15.1
+   Compiling sysinfo v0.37.2
+   Compiling sluice-store v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-29-december+2F8/crates/sluice-store)
+   Compiling aws-smithy-http-client v1.6.2
+   Compiling rlimit v0.11.0
+   Compiling opentelemetry-appender-tracing v0.33.1
+   Compiling tracing-opentelemetry v0.34.0
+   Compiling aws-sdk-secretsmanager v1.134.0
+   Compiling aws-sdk-kms v1.139.0
+   Compiling aws-sdk-sfn v1.133.0
+   Compiling aws-sdk-codebuild v1.147.0
+   Compiling tokio-stream v0.1.19
+   Compiling sluice-fakes v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-29-december+2F8/crates/sluice-fakes)
+   Compiling yasna v0.6.0
+   Compiling rcgen v0.14.10
+   Compiling sluice-forge-fake v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-29-december+2F8/crates/sluice-forge-fake)
+   Compiling sluice-conformance v0.0.0 (/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice/.places/sluice+2Ftry+2Fbolt+2Fsluice-29-december+2F8/crates/sluice-conformance)
+    Finished `test` profile [optimized + debuginfo] target(s) in 5m 41s
+────────────
+ Nextest run ID e1ae4239-e895-4baa-95d3-6168c45c53f0 with nextest profile: default
+    Starting 2018 tests across 6 binaries (5 tests skipped)
+        PASS [   0.014s] (   1/2018) sluice asks::tests::a_path_from_the_folder_holds_no_dot
+        PASS [   0.014s] (   2/2018) sluice asks::tests::a_command_its_host_process_left_exits_3_saying_why
+        PASS [   0.014s] (   3/2018) sluice asks::tests::a_read_no_host_process_answers_exits_3_saying_so
+        PASS [   0.016s] (   4/2018) sluice asks::tests::a_read_asks_for_its_folder_and_a_change_asks_no_read
+        PASS [   0.012s] (   5/2018) sluice asks::tests::a_submit_sends_its_callers_trace
+        PASS [   0.012s] (   6/2018) sluice asks::tests::refresh_asks_sluice_host_with_its_folder_and_arguments
+        PASS [   0.014s] (   7/2018) sluice asks::tests::a_status_of_checks_is_sent_as_a_read
+        PASS [   0.014s] (   8/2018) sluice asks::tests::each_command_of_a_repository_is_a_request_to_sluice_host
+        PASS [   0.014s] (   9/2018) sluice caller::tests::a_calls_trace_and_paths_are_its_callers
+        PASS [   0.013s] (  10/2018) sluice cgroups::tests::a_runs_cgroup_holds_its_memory
+        PASS [   0.014s] (  11/2018) sluice caller::tests::a_wait_says_a_pause_once_over_its_steps
+        PASS [   0.013s] (  12/2018) sluice cgroups::tests::a_units_cgroup_is_readied
+        PASS [   0.012s] (  13/2018) sluice cgroups::tests::memory_events_say_how_the_run_was_killed
+        PASS [   0.012s] (  14/2018) sluice cgroups::tests::the_delegated_cgroup_is_the_marked_one_or_the_parent_of_host
+        PASS [   0.011s] (  15/2018) sluice cgroups::tests::the_unified_line_names_the_cgroup
+        PASS [   0.012s] (  16/2018) sluice credentials::tests::a_refusal_names_the_credential_that_it_kept
+        PASS [   0.014s] (  17/2018) sluice credentials::tests::a_held_command_starts_under_its_profile
+        PASS [   0.026s] (  18/2018) sluice credentials::tests::a_computer_that_cannot_hold_a_run_starts_none
+        PASS [   0.020s] (  19/2018) sluice credentials::tests::a_given_file_is_told_to_one_repository_and_every_run_is_kept_from_the_same
+        PASS [   0.014s] (  20/2018) sluice credentials::tests::a_run_is_kept_from_every_answering_host_process
+        PASS [   0.013s] (  21/2018) sluice credentials::tests::a_run_is_kept_from_the_hosts_socket_and_left_the_hooks
+        PASS [   0.013s] (  22/2018) sluice credentials::tests::a_run_is_told_of_a_moved_state_folder
+        PASS [   0.011s] (  23/2018) sluice credentials::tests::bubblewrap_hides_what_is_there
+        PASS [   0.010s] (  24/2018) sluice credentials::tests::each_place_of_the_list_has_its_reason
+        PASS [   0.011s] (  25/2018) sluice descriptors::tests::a_failure_keeps_the_shortage_that_it_came_of
+        PASS [   0.015s] (  26/2018) sluice credentials::tests::one_list_is_one_text_of_the_grant_wherever_the_home_is
+        PASS [   0.014s] (  27/2018) sluice credentials::tests::the_profile_refuses_every_place_of_the_list
+        PASS [   0.034s] (  28/2018) sluice earlier::tests::a_clone_with_no_earlier_record_has_nothing_said
+        PASS [   0.065s] (  29/2018) sluice earlier::tests::a_fresh_clone_marks_what_its_remote_holds
+        PASS [   0.073s] (  30/2018) sluice earlier::tests::a_remote_that_no_policy_names_keeps_its_record
+        PASS [   0.045s] (  31/2018) sluice earlier::tests::an_older_sluice_refuses_at_the_mark
+        PASS [   0.012s] (  32/2018) sluice equip::tests::equip_refuses_a_folder_in_no_worktree
+        PASS [   0.012s] (  33/2018) sluice equip::tests::equip_equips_the_top_of_the_worktree
+        PASS [   0.011s] (  34/2018) sluice equip::tests::equip_refuses_a_revision_it_cannot_read
+        PASS [   0.011s] (  35/2018) sluice exec::tests::a_changed_worktree_is_named_without_blame
+        PASS [   0.010s] (  36/2018) sluice exec::tests::a_run_opens_with_where_the_worktree_left_its_branch
+        PASS [   0.012s] (  37/2018) sluice failed_output::tests::a_failed_checks_last_lines_are_given_under_its_name
+        PASS [   0.053s] (  38/2018) sluice earlier::tests::every_table_of_the_default_branchs_policy_names_its_remote
+        PASS [   0.013s] (  39/2018) sluice failed_output::tests::an_output_that_is_not_here_adds_nothing
+        PASS [   0.011s] (  40/2018) sluice failed_output::tests::no_secret_of_the_output_is_given
+        PASS [   0.013s] (  41/2018) sluice failed_output::tests::failed_checks_share_one_bound
+        PASS [   0.132s] (  42/2018) sluice earlier::tests::an_earlier_record_is_named_and_never_read
+        PASS [   0.010s] (  43/2018) sluice guard::tests::a_calls_words_are_read_as_the_shell_splits_them
+        PASS [   0.011s] (  44/2018) sluice guard::tests::a_policys_patterns_are_its_tables
+        PASS [   0.010s] (  45/2018) sluice guard::tests::the_guard_refuses_what_moves_a_protected_branch
+        PASS [   0.010s] (  46/2018) sluice hand_over::tests::the_run_started_afresh_is_the_one_that_started
+        PASS [   0.012s] (  47/2018) sluice hand_over::tests::a_hand_over_that_cannot_start_says_why
+        PASS [   0.013s] (  48/2018) sluice hand_over::tests::a_hand_over_that_cannot_start_leaves_the_process_as_it_was
+        PASS [   0.055s] (  49/2018) sluice failed_output::tests::an_output_of_five_megabytes_gives_two_kilobytes
+        PASS [   0.014s] (  50/2018) sluice host_count::tests::an_entry_whose_hold_and_run_are_free_counts_nothing_and_goes
+        PASS [   0.016s] (  51/2018) sluice host_count::tests::a_new_room_counts_the_runs_still_supervised
+        PASS [   0.016s] (  52/2018) sluice host_count::tests::an_admission_under_the_limit_is_granted_and_one_at_it_refused
+        PASS [   0.015s] (  53/2018) sluice host_count::tests::an_entry_with_no_cost_counts_as_the_even_share
+        PASS [   0.009s] (  54/2018) sluice host_process::ask::tests::a_read_says_when_the_host_process_last_read_the_repository
+        PASS [   0.015s] (  55/2018) sluice host_count::tests::the_decision_reads_only_the_entries_and_the_limit
+        PASS [   0.010s] (  56/2018) sluice host_process::asks::tests::a_repository_is_found_without_regard_to_case
+        PASS [   0.034s] (  57/2018) sluice host_count::tests::two_threads_admitting_against_a_limit_of_one_leave_one_admitted
+        PASS [   0.066s] (  58/2018) sluice host_process::asks::tests::a_lease_timer_wakes_its_repository
+        PASS [   0.070s] (  59/2018) sluice host_process::asks::tests::an_ask_for_another_host_is_left
+        PASS [   0.069s] (  60/2018) sluice host_process::asks::tests::an_ask_for_this_host_wakes_its_repository
+        PASS [   0.012s] (  61/2018) sluice host_process::asks::tests::one_call_apart_acts_on_a_repositorys_asks
+        PASS [   0.010s] (  62/2018) sluice host_process::changes::tests::a_change_answered_at_once_sends_its_answer_alone
+        PASS [   0.010s] (  63/2018) sluice host_process::changes::tests::a_change_slower_than_its_clients_bound_for_a_line_is_answered
+        PASS [   0.008s] (  64/2018) sluice host_process::changes::tests::a_client_that_leaves_stops_no_change
+        PASS [   0.008s] (  65/2018) sluice host_process::changes::tests::an_amend_and_a_withdrawal_run_as_from_their_clients_folder
+        PASS [   0.135s] (  66/2018) sluice host_process::asks::tests::an_ask_is_heard_after_its_store_shut_and_opened_again
+        PASS [   0.153s] (  67/2018) sluice host_process::asks::tests::an_ask_of_a_repository_the_host_does_not_hold_is_declined
+        PASS [   0.152s] (  68/2018) sluice host_process::claims::tests::a_claim_by_another_process_is_refused
+        PASS [   0.138s] (  69/2018) sluice host_process::claims::tests::a_claim_by_the_process_serving_its_socket_is_taken
+        PASS [   0.324s] (  70/2018) sluice host_process::asks::tests::an_ask_whose_preview_stands_is_kept_as_its_repository_leaves_the_drive
+        PASS [   0.208s] (  71/2018) sluice host_process::claims::tests::a_claim_by_the_same_socket_takes_its_new_branch
+        PASS [   0.148s] (  72/2018) sluice host_process::claims::tests::a_claim_of_a_folder_that_is_no_worktrees_top_is_refused
+        PASS [   0.079s] (  73/2018) sluice host_process::claims::tests::a_claim_of_a_socket_no_process_serves_is_refused
+        PASS [   0.081s] (  74/2018) sluice host_process::claims::tests::a_claim_of_a_worktree_another_socket_holds_is_refused
+        PASS [   0.015s] (  75/2018) sluice host_process::claims::tests::a_submit_by_the_submitter_is_taken
+        PASS [   0.082s] (  76/2018) sluice host_process::claims::tests::a_release_by_another_process_is_refused
+        PASS [   0.017s] (  77/2018) sluice host_process::claims::tests::a_submit_from_a_claimed_worktree_gathers_its_claim_whatever_it_names
+        PASS [   0.016s] (  78/2018) sluice host_process::claims::tests::a_submit_from_an_unclaimed_worktree_gathers_nothing
+        PASS [   0.014s] (  79/2018) sluice host_process::claims::tests::a_submit_naming_a_claimed_worktree_gathers_its_claim
+        PASS [   0.276s] (  80/2018) sluice host_process::claims::tests::a_claim_is_an_event_of_the_store_of_the_host_alone
+        PASS [   0.079s] (  81/2018) sluice host_process::claims::tests::a_release_by_its_submitter_ends_the_claim
+        PASS [   0.013s] (  82/2018) sluice host_process::claims::tests::a_submit_of_several_worktrees_refused_names_each_claim
+        PASS [   0.012s] (  83/2018) sluice host_process::claims::tests::a_submit_refused_names_the_worktree_branch_and_socket
+        PASS [   0.027s] (  84/2018) sluice host_process::claims::tests::a_submit_of_a_head_gathers_the_claim_of_that_branch_in_its_repository_alone
+        PASS [   0.012s] (  85/2018) sluice host_process::claims::tests::a_submit_refused_under_json_is_of_kind_claimed
+        PASS [   0.012s] (  86/2018) sluice host_process::claims::tests::a_submit_refused_where_no_process_serves_says_so
+        PASS [   0.009s] (  87/2018) sluice host_process::client::tests::a_changes_lines_before_its_output_come_first
+        PASS [   0.012s] (  88/2018) sluice host_process::claims::tests::an_unclaimed_worktrees_protected_document_has_no_submitter
+        PASS [   0.012s] (  89/2018) sluice host_process::claims::tests::the_protected_document_names_its_submitter
+        PASS [   0.010s] (  90/2018) sluice host_process::client::tests::a_command_hands_over_only_an_older_host_process
+        PASS [   0.010s] (  91/2018) sluice host_process::client::tests::a_command_kept_from_the_socket_says_so_and_starts_no_host
+        PASS [   0.013s] (  92/2018) sluice host_process::client::tests::a_command_in_a_run_finds_its_hosts_moved_state_folder
+        PASS [   0.011s] (  93/2018) sluice host_process::client::tests::a_command_whose_host_process_ends_before_its_output_says_so
+        PASS [   0.010s] (  94/2018) sluice host_process::client::tests::a_drain_goes_on_after_a_hand_over
+        PASS [   0.010s] (  95/2018) sluice host_process::client::tests::a_drain_stopped_says_the_host_stays_drained
+        PASS [   0.010s] (  96/2018) sluice host_process::client::tests::a_drain_whose_host_process_ended_never_says_none_is_left
+        PASS [   0.009s] (  97/2018) sluice host_process::client::tests::a_host_process_that_cannot_start_names_its_log
+        PASS [   0.011s] (  98/2018) sluice host_process::client::tests::a_hand_over_names_the_commands_own_executable
+        PASS [   0.010s] (  99/2018) sluice host_process::client::tests::a_newer_command_waits_out_a_hand_over_and_uses_what_follows
+        PASS [   0.009s] ( 100/2018) sluice host_process::client::tests::a_read_its_host_process_does_not_answer_says_so
+        PASS [   0.012s] ( 101/2018) sluice host_process::client::tests::a_managed_host_starts_no_host_process
+        PASS [   0.010s] ( 102/2018) sluice host_process::client::tests::a_refused_hand_over_fails_in_its_words
+        PASS [   0.010s] ( 103/2018) sluice host_process::client::tests::a_submit_says_each_line_before_its_answer
+        PASS [   0.013s] ( 104/2018) sluice host_process::client::tests::a_read_reaches_only_a_host_that_answers
+        PASS [   0.011s] ( 105/2018) sluice host_process::client::tests::a_submit_whose_answer_is_not_read_says_its_submission_is_unknown
+        PASS [   0.011s] ( 106/2018) sluice host_process::client::tests::a_waiting_check_asks_the_next_host_process
+        PASS [   0.011s] ( 107/2018) sluice host_process::client::tests::a_waiting_check_gives_up_after_three_minutes
+        PASS [   0.012s] ( 108/2018) sluice host_process::client::tests::a_waiting_check_with_no_service_fails
+        PASS [   0.009s] ( 109/2018) sluice host_process::client::tests::sluice_hand_over_is_done_once_another_image_answers
+        PASS [   0.012s] ( 110/2018) sluice host_process::client::tests::the_hook_asks_on_its_own_socket_and_an_older_host_on_its_one
+        PASS [   0.011s] ( 111/2018) sluice host_process::clock::tests::the_cores_time_moves_with_tokios_clock
+        PASS [   0.060s] ( 112/2018) sluice host_process::client::tests::an_ask_past_its_deadline_is_unanswered
+        PASS [   0.031s] ( 113/2018) sluice host_process::clones::tests::a_refresh_moves_the_age_of_the_copy
+        PASS [   0.053s] ( 114/2018) sluice host_process::clones::tests::the_clones_under_the_root_are_its_bare_repositories
+        PASS [   0.079s] ( 115/2018) sluice host_process::clones::tests::a_refused_refresh_holds_back_the_clone_as_an_act_does
+        PASS [   0.039s] ( 116/2018) sluice host_process::clones::tests::the_refresh_passes_over_a_clone_an_act_fetched_within_the_interval
+        PASS [   0.031s] ( 117/2018) sluice host_process::clones::tests::the_refresh_turned_on_is_taken_up
+        PASS [   0.041s] ( 118/2018) sluice host_process::clones::tests::with_the_refresh_off_no_clone_is_fetched
+        PASS [   0.010s] ( 119/2018) sluice host_process::commands::tests::a_client_that_closes_its_side_stops_the_command_and_still_hears_it
+        PASS [   0.009s] ( 120/2018) sluice host_process::commands::tests::a_client_that_is_gone_stops_the_command
+        PASS [   0.009s] ( 121/2018) sluice host_process::commands::tests::a_client_that_stops_a_wait_for_the_store_is_answered_at_once
+        PASS [   0.009s] ( 122/2018) sluice host_process::commands::tests::a_command_handed_over_has_what_it_wrote_sent_and_no_output
+        PASS [   0.010s] ( 123/2018) sluice host_process::commands::tests::a_commands_pause_ends_at_its_stop
+        PASS [   0.009s] ( 124/2018) sluice host_process::commands::tests::a_hand_over_waits_for_each_exec_and_keeps_where_it_had_got
+        PASS [   0.010s] ( 125/2018) sluice host_process::commands::tests::a_host_process_that_stops_stops_the_command_and_sends_no_output
+        PASS [   0.010s] ( 126/2018) sluice host_process::commands::tests::a_slot_given_back_is_asked_for_again_in_its_place
+        PASS [   0.009s] ( 127/2018) sluice host_process::commands::tests::a_stopped_wait_for_a_slot_lets_its_wait_go
+        PASS [   0.010s] ( 128/2018) sluice host_process::commands::tests::a_waiting_check_is_told_it_never_started
+        PASS [   0.010s] ( 129/2018) sluice host_process::commands::tests::where_an_exec_had_got_reads_back_as_written
+        PASS [   0.011s] ( 130/2018) sluice host_process::conflicts::tests::a_check_that_merges_again_replaces_the_conflict
+        PASS [   0.249s] ( 131/2018) sluice host_process::clones::tests::the_refresh_asks_each_clone_once_an_interval_spread_across_it
+        PASS [   0.010s] ( 132/2018) sluice host_process::conflicts::tests::a_finding_names_the_commits_that_contest_its_files
+        PASS [   0.010s] ( 133/2018) sluice host_process::conflicts::tests::a_finding_names_ten_commits_and_counts_the_rest
+        PASS [   0.011s] ( 134/2018) sluice host_process::conflicts::tests::a_head_that_no_longer_merges_is_told_and_nothing_else_changes
+        PASS [   0.012s] ( 135/2018) sluice host_process::conflicts::tests::a_new_base_check_wakes_the_watch
+        PASS [   0.014s] ( 136/2018) sluice host_process::conflicts::tests::a_worktree_at_a_following_branchs_head_is_passed_over
+        PASS [   0.015s] ( 137/2018) sluice host_process::conflicts::tests::a_worktree_at_a_branch_that_follows_no_base_is_checked
+        PASS [   0.011s] ( 138/2018) sluice host_process::conflicts::tests::only_a_worktree_with_work_is_checked
+        PASS [   0.014s] ( 139/2018) sluice host_process::conflicts::tests::a_worktree_past_a_following_branchs_head_is_checked
+        PASS [   0.011s] ( 140/2018) sluice host_process::conflicts::tests::the_check_decides_no_submission
+        PASS [   0.011s] ( 141/2018) sluice host_process::conflicts::tests::the_early_check_asks_each_branch_once_an_interval
+        PASS [   0.009s] ( 142/2018) sluice host_process::conflicts::tests::the_early_check_left_unset_checks_each_worktree_with_work
+        PASS [   0.009s] ( 143/2018) sluice host_process::conflicts::tests::with_the_early_check_off_no_worktree_is_checked
+        PASS [   0.011s] ( 144/2018) sluice host_process::doors::tests::a_door_let_go_late_leaves_the_next_runs
+        PASS [   0.011s] ( 145/2018) sluice host_process::doors::tests::a_door_stays_bound_to_the_repository_it_was_opened_for
+        PASS [   0.012s] ( 146/2018) sluice host_process::doors::tests::a_door_takes_so_many_connections_at_once_and_no_more
+        PASS [   0.010s] ( 147/2018) sluice host_process::doors::tests::a_door_that_nothing_serves_yet_closes_its_connections
+        PASS [   0.011s] ( 148/2018) sluice host_process::doors::tests::a_doors_path_fits_a_socket_whatever_the_runs_folder
+        PASS [   0.011s] ( 149/2018) sluice host_process::doors::tests::a_host_started_afresh_opens_the_doors_of_its_runs_again
+        PASS [   0.012s] ( 150/2018) sluice host_process::doors::tests::a_run_started_with_no_door_has_none
+        PASS [   0.012s] ( 151/2018) sluice host_process::doors::tests::each_run_has_a_door_bound_to_its_repository_and_closed_with_it
+        PASS [   0.010s] ( 152/2018) sluice host_process::drain::tests::a_drain_ends_when_the_host_is_opened
+        PASS [   0.012s] ( 153/2018) sluice host_process::drain::tests::a_drain_counts_a_part_held_and_not_started
+        PASS [   0.011s] ( 154/2018) sluice host_process::drain::tests::a_drain_is_written_before_the_room_closes
+        PASS [   0.011s] ( 155/2018) sluice host_process::drain::tests::a_drain_names_a_check_of_no_branch
+        PASS [   0.010s] ( 156/2018) sluice host_process::drain::tests::a_drain_names_an_asked_check_as_one
+        PASS [   0.012s] ( 157/2018) sluice host_process::drain::tests::a_drain_names_each_check_until_none_is_left
+        PASS [   0.011s] ( 158/2018) sluice host_process::drain::tests::a_drain_names_the_previews_that_stay_up
+        PASS [   0.011s] ( 159/2018) sluice host_process::drain::tests::a_drain_that_cannot_be_written_leaves_the_host_open
+        PASS [   0.013s] ( 160/2018) sluice host_process::drain::tests::a_drain_that_does_not_wait_answers_at_once
+        PASS [   0.013s] ( 161/2018) sluice host_process::drain::tests::a_kept_drain_of_another_boot_opens_the_host
+        PASS [   0.013s] ( 162/2018) sluice host_process::drain::tests::a_start_after_a_kept_drain_is_drained
+        PASS [   0.011s] ( 163/2018) sluice host_process::drain::tests::a_start_after_a_stop_opens_the_host
+        PASS [   0.010s] ( 164/2018) sluice host_process::drain::tests::an_undrain_of_an_open_host_says_so
+        PASS [   0.009s] ( 165/2018) sluice host_process::drain::tests::this_machines_boot_reads_the_same_twice
+        PASS [   0.010s] ( 166/2018) sluice host_process::environment::tests::the_host_process_keeps_no_caller_s_trace_context
+        PASS [   0.010s] ( 167/2018) sluice host_process::environment::tests::the_host_process_keeps_none_of_its_starters_place
+        PASS [   0.011s] ( 168/2018) sluice host_process::environment::tests::the_host_process_keeps_the_hosts_own
+        PASS [   0.012s] ( 169/2018) sluice host_process::folder::tests::a_folder_held_is_written_where_it_went
+        PASS [   0.012s] ( 170/2018) sluice host_process::folder::tests::a_folder_held_tells_of_its_move_and_its_removal
+        PASS [   0.012s] ( 171/2018) sluice host_process::index::tests::a_gone_folder_is_not_made_again
+        PASS [   0.036s] ( 172/2018) sluice host_process::index::tests::a_gone_repository_leaves_the_index
+        PASS [   0.016s] ( 173/2018) sluice host_process::index::tests::a_held_index_writes_nothing_into_a_folder_made_again
+        PASS [   0.018s] ( 174/2018) sluice host_process::index::tests::a_listed_repository_is_found_by_what_it_is
+        PASS [   0.127s] ( 175/2018) sluice host_process::index::tests::a_changes_state_read_asks_no_remote_and_no_forge
+        PASS [   0.015s] ( 176/2018) sluice host_process::index::tests::a_renamed_repository_is_known_to_the_next_image
+        PASS [   0.013s] ( 177/2018) sluice host_process::index::tests::a_repository_is_listed_once
+        PASS [   0.040s] ( 178/2018) sluice host_process::index::tests::a_repository_with_no_sluice_leaves_the_index
+        PASS [   0.125s] ( 179/2018) sluice host_process::index::tests::a_look_pushes_no_held_landing
+        PASS [   0.027s] ( 180/2018) sluice host_process::index::tests::a_starting_host_knows_each_clone_on_its_list
+        PASS [   0.010s] ( 181/2018) sluice host_process::joined::tests::a_key_with_no_ask_leaves_the_map
+        PASS [   0.011s] ( 182/2018) sluice host_process::joined::tests::a_late_ask_reads_the_newest_answer
+        PASS [   0.016s] ( 183/2018) sluice host_process::joined::tests::a_read_after_a_panicked_read_answers
+        PASS [   0.020s] ( 184/2018) sluice host_process::joined::tests::an_ask_after_a_change_makes_one_more_call
+        PASS [   0.072s] ( 185/2018) sluice host_process::index::tests::the_host_lists_its_index_and_what_its_drives_register
+        PASS [   0.012s] ( 186/2018) sluice host_process::joined::tests::asks_in_flight_share_one_call
+        PASS [   0.010s] ( 187/2018) sluice host_process::joined::tests::the_newest_answer_replaces_the_older
+        PASS [   0.009s] ( 188/2018) sluice host_process::no_queue::tests::an_index_that_cannot_be_read_starts_no_queue
+        PASS [   0.052s] ( 189/2018) sluice host_process::no_queue::tests::a_listing_or_a_wait_of_a_repository_with_no_queue_says_so
+        PASS [   0.088s] ( 190/2018) sluice host_process::pass::tests::asked::a_callers_refused_end_is_written_after_a_restart
+        PASS [   0.187s] ( 191/2018) sluice host_process::pass::tests::asked::a_failed_release_at_a_stop_is_not_run_again
+        PASS [   0.224s] ( 192/2018) sluice host_process::pass::tests::asked::a_failure_that_is_no_refusal_is_taken_again
+        PASS [   0.467s] ( 193/2018) sluice host_process::pass::tests::asked::a_failed_previews_words_hold_no_part_of_a_secret
+        PASS [   0.069s] ( 194/2018) sluice host_process::pass::tests::asked::a_lease_ended_before_the_ask_was_taken_makes_nothing
+        PASS [   0.069s] ( 195/2018) sluice host_process::pass::tests::asked::a_pass_leaves_a_release_that_goes_on
+        PASS [   0.181s] ( 196/2018) sluice host_process::pass::tests::asked::a_refused_end_is_written_at_the_next_pass
+        PASS [   0.313s] ( 197/2018) sluice host_process::pass::tests::asked::a_release_whose_checkout_stays_keeps_its_reason
+        PASS [   0.256s] ( 198/2018) sluice host_process::pass::tests::asked::a_started_preview_with_no_record_is_ended_and_not_taken
+        PASS [   0.110s] ( 199/2018) sluice host_process::pass::tests::asked::a_stop_is_why_a_preview_ends_though_its_lease_ended_too
+        PASS [   0.901s] ( 200/2018) sluice host_process::pass::tests::asked::a_release_that_the_host_stopped_in_keeps_its_reason
+        PASS [   2.536s] ( 201/2018) sluice host_process::client::tests::a_subscription_bounds_the_wait_for_a_line
+        PASS [   0.559s] ( 202/2018) sluice host_process::pass::tests::asked::a_stop_of_a_callers_preview_ends_nothing
+        PASS [   3.092s] ( 203/2018) sluice host_process::client::tests::a_client_bounds_the_wait_for_a_line
+        PASS [   0.297s] ( 204/2018) sluice host_process::pass::tests::asked::a_waiting_preview_whose_failed_release_is_accepted_is_not_taken_again
+        PASS [   0.431s] ( 205/2018) sluice host_process::pass::tests::asked::a_waiting_preview_that_a_person_lets_go_is_not_taken_again
+        PASS [   0.961s] ( 206/2018) sluice host_process::pass::tests::asked::a_stopped_release_of_a_preview_that_is_up_is_finished
+        PASS [   0.868s] ( 207/2018) sluice host_process::pass::tests::asked::a_store_that_always_refuses_is_tried_after_a_growing_wait
+        PASS [   0.090s] ( 208/2018) sluice host_process::pass::tests::asked::an_open_ask_is_in_play
+        PASS [   0.090s] ( 209/2018) sluice host_process::pass::tests::asked::an_ask_that_ended_since_it_was_read_is_not_taken
+        PASS [   0.079s] ( 210/2018) sluice host_process::pass::tests::asked::asks_wait_while_the_remote_ask_failed
+        PASS [   0.096s] ( 211/2018) sluice host_process::pass::tests::asked::the_release_declines_a_refused_ask
+        PASS [   0.098s] ( 212/2018) sluice host_process::pass::tests::asked::the_release_ends_a_preview_at_its_lease
+        PASS [   0.162s] ( 213/2018) sluice host_process::pass::tests::asked::the_release_ends_a_stop_of_a_preview_never_started
+        PASS [   0.286s] ( 214/2018) sluice host_process::pass::tests::asked::each_pass_writes_what_the_store_lacks_of_a_standing_preview
+        PASS [   0.190s] ( 215/2018) sluice host_process::pass::tests::asked::the_release_stops_an_asked_preview
+        PASS [   0.013s] ( 216/2018) sluice host_process::pass::tests::the_release_records_a_preview_up
+        PASS [   0.012s] ( 217/2018) sluice host_process::protection::tests::a_finding_that_fails_is_found_again
+        PASS [   0.154s] ( 218/2018) sluice host_process::pass::tests::asked::the_release_takes_an_ask
+        PASS [   0.015s] ( 219/2018) sluice host_process::protection::tests::a_finding_that_panics_answers_its_words_and_is_found_again
+        PASS [   0.012s] ( 220/2018) sluice host_process::protection::tests::two_requests_for_one_folder_find_its_hooks_once
+        PASS [   0.012s] ( 221/2018) sluice host_process::protection::tests::what_each_request_does_with_the_hook
+        PASS [   0.012s] ( 222/2018) sluice host_process::protocol::tests::a_claim_reads_as_its_line
+        PASS [   0.013s] ( 223/2018) sluice host_process::protocol::tests::a_drain_reads_as_its_line
+        PASS [   0.013s] ( 224/2018) sluice host_process::protocol::tests::a_hand_over_naming_a_program_reads_as_a_hand_over
+        PASS [   0.012s] ( 225/2018) sluice host_process::protocol::tests::a_hello_of_an_earlier_release_still_reads
+        PASS [   0.012s] ( 226/2018) sluice host_process::protocol::tests::a_hello_that_names_no_daemon_is_no_daemon
+        PASS [   0.109s] ( 227/2018) sluice host_process::pass::tests::the_release_drops_the_claim_of_a_gone_worktree
+        PASS [   0.012s] ( 228/2018) sluice host_process::protocol::tests::a_hold_is_no_request
+        PASS [   0.282s] ( 229/2018) sluice host_process::pass::tests::asked::the_release_of_a_repository_that_left_ends_its_asked_preview_alone
+        PASS [   0.011s] ( 230/2018) sluice host_process::protocol::tests::a_reference_transaction_reads_back
+        PASS [   0.014s] ( 231/2018) sluice host_process::protocol::tests::a_release_of_a_claim_reads_as_its_line
+        PASS [   0.015s] ( 232/2018) sluice host_process::protocol::tests::a_sessions_commands_and_their_streamed_answers_read_back
+        PASS [   0.013s] ( 233/2018) sluice host_process::protocol::tests::a_subscription_reads_back
+        PASS [   0.014s] ( 234/2018) sluice host_process::protocol::tests::a_submits_launch_is_read_or_refused_with_words
+        PASS [   0.015s] ( 235/2018) sluice host_process::protocol::tests::an_ask_with_no_cost_holds_the_even_share
+        PASS [   0.015s] ( 236/2018) sluice host_process::protocol::tests::the_reads_read_back
+        PASS [   0.015s] ( 237/2018) sluice host_process::protocol::tests::the_changes_read_back
+        PASS [   0.015s] ( 238/2018) sluice host_process::reads::tests::a_pull_step_past_its_waits_time_reads_no_forge
+        PASS [   0.015s] ( 239/2018) sluice host_process::reads::tests::a_status_runs_as_from_its_clients_folder
+        PASS [   0.014s] ( 240/2018) sluice host_process::refresh::tests::a_slow_refresh_sends_a_line_every_ten_seconds
+        PASS [   0.052s] ( 241/2018) sluice host_process::reads::tests::a_wait_that_lasts_gives_a_line_every_ten_seconds
+        PASS [   0.075s] ( 242/2018) sluice host_process::refresh::tests::a_refresh_is_answered_while_a_pass_is_in_flight
+        PASS [   0.066s] ( 243/2018) sluice host_process::registered::tests::a_host_with_no_clone_root_says_so_once
+        PASS [   0.107s] ( 244/2018) sluice host_process::registered::tests::a_file_that_does_not_read_takes_no_repository_away
+        PASS [   0.052s] ( 245/2018) sluice host_process::registered::tests::a_registered_clone_that_does_not_read_is_still_there
+        PASS [   0.012s] ( 246/2018) sluice host_process::results::tests::a_tasks_last_twenty_results
+        PASS [   0.012s] ( 247/2018) sluice host_process::room::tests::a_combination_takes_a_free_run_before_a_waiting_session
+        PASS [   0.012s] ( 248/2018) sluice host_process::room::tests::a_combination_that_cannot_start_keeps_no_room_from_the_sessions
+        PASS [   0.124s] ( 249/2018) sluice host_process::registered::tests::a_read_takes_up_what_the_drives_register_now
+        PASS [   0.012s] ( 250/2018) sluice host_process::room::tests::a_combinations_wait_ends_with_the_pass_that_does_not_ask
+        PASS [   0.012s] ( 251/2018) sluice host_process::room::tests::a_drained_room_starts_no_run_of_any_kind
+        PASS [   0.012s] ( 252/2018) sluice host_process::room::tests::a_freed_part_goes_to_the_repository_with_the_fewest_under_test
+        PASS [   0.012s] ( 253/2018) sluice host_process::room::tests::a_part_dropped_unstarted_frees_its_run_at_once
+        PASS [   0.013s] ( 254/2018) sluice host_process::room::tests::a_part_held_before_the_drain_starts
+        PASS [   0.012s] ( 255/2018) sluice host_process::room::tests::a_pass_ends_the_wait_of_each_branch_it_does_not_ask_for
+        PASS [   0.013s] ( 256/2018) sluice host_process::room::tests::a_pass_of_five_minutes_keeps_no_part
+        PASS [   0.012s] ( 257/2018) sluice host_process::room::tests::a_refused_start_keeps_its_place_in_the_line
+        PASS [   0.013s] ( 258/2018) sluice host_process::room::tests::a_pass_that_asks_for_nothing_hands_its_part_on
+        PASS [   0.013s] ( 259/2018) sluice host_process::room::tests::a_refused_start_whose_command_ends_leaves_the_line
+        PASS [   0.161s] ( 260/2018) sluice host_process::registered::tests::a_registered_repository_is_found_at_its_clone
+        PASS [   0.018s] ( 261/2018) sluice host_process::room::tests::a_release_build_that_outlived_its_host_process_holds_its_cost
+        PASS [   0.012s] ( 262/2018) sluice host_process::room::tests::a_release_build_waiting_first_is_not_passed
+        PASS [   0.012s] ( 263/2018) sluice host_process::room::tests::a_repository_whose_pass_is_long_keeps_its_place_in_the_line
+        PASS [   0.011s] ( 264/2018) sluice host_process::room::tests::a_repositorys_second_branch_comes_after_an_idle_repository
+        PASS [   0.011s] ( 265/2018) sluice host_process::room::tests::a_run_s_wait_for_room_is_measured_by_branch
+        PASS [   0.011s] ( 266/2018) sluice host_process::room::tests::a_waiting_check_says_each_reason_once
+        PASS [   0.014s] ( 267/2018) sluice host_process::room::tests::a_sessions_cost_larger_than_its_part_takes_all_of_it
+        PASS [   0.015s] ( 268/2018) sluice host_process::room::tests::a_waiting_check_says_the_drain_once
+        PASS [   0.156s] ( 269/2018) sluice host_process::registered::tests::finding_the_registered_repositories_changes_nothing
+        PASS [   0.015s] ( 270/2018) sluice host_process::room::tests::among_a_repositorys_branches_the_longest_waiting_goes_first
+        PASS [   0.013s] ( 271/2018) sluice host_process::room::tests::among_equals_the_longest_waiting_goes_first
+        PASS [   0.014s] ( 272/2018) sluice host_process::room::tests::an_asked_run_takes_only_what_the_queue_leaves
+        PASS [   0.013s] ( 273/2018) sluice host_process::room::tests::an_opened_room_starts_what_waited
+        PASS [   0.012s] ( 274/2018) sluice host_process::room::tests::beside_the_reserve_combinations_and_agents_take_turns
+        PASS [   0.012s] ( 275/2018) sluice host_process::room::tests::combinations_take_turns_with_the_line_as_before
+        PASS [   0.014s] ( 276/2018) sluice host_process::room::tests::nothing_under_test_is_stopped_for_the_share
+        PASS [   0.015s] ( 277/2018) sluice host_process::room::tests::memory_fills_before_the_cores
+        PASS [   0.012s] ( 278/2018) sluice host_process::room::tests::sessions_start_in_the_order_they_came_to_wait
+        PASS [   0.012s] ( 279/2018) sluice host_process::room::tests::s75_turns_on_a_bound_of_two
+        PASS [   0.015s] ( 280/2018) sluice host_process::room::tests::the_line_keeps_one_worktrees_order
+        PASS [   0.015s] ( 281/2018) sluice host_process::room::tests::the_line_gives_two_free_runs_to_two_worktrees
+        PASS [   0.015s] ( 282/2018) sluice host_process::room::tests::the_line_gives_each_preview_a_turn
+        PASS [   0.022s] ( 283/2018) sluice host_process::room::tests::the_host_s_running_checks_are_counted_by_branch
+        PASS [   0.014s] ( 284/2018) sluice host_process::room::tests::the_next_contested_run_is_a_waiting_sessions_after_a_combination_took_one
+        PASS [   0.014s] ( 285/2018) sluice host_process::room::tests::the_reserve_is_never_a_sessions
+        PASS [   0.014s] ( 286/2018) sluice host_process::room::tests::the_line_puts_a_later_worktree_behind
+        PASS [   0.012s] ( 287/2018) sluice host_process::room::tests::the_reserve_the_combinations_do_not_hold_is_never_a_sessions
+        PASS [   0.013s] ( 288/2018) sluice host_process::room::tests::worktrees_take_turns_in_the_line
+        PASS [   0.013s] ( 289/2018) sluice host_process::room::tests::twelve_static_checks_go_at_once
+        PASS [   0.013s] ( 290/2018) sluice host_process::room::tests::three_repositories_share_the_hosts_bound_and_each_combination_is_tested
+        PASS [   0.012s] ( 291/2018) sluice host_process::state::tests::a_branch_that_cannot_be_read_is_said_once_and_given_once_it_reads
+        PASS [   0.014s] ( 292/2018) sluice host_process::state::tests::a_repository_gone_ends_the_follow
+        PASS [   0.015s] ( 293/2018) sluice host_process::state::tests::a_connection_gives_the_whole_then_each_change
+        PASS [   0.012s] ( 294/2018) sluice host_process::state::tests::an_outcome_comes_after_the_position_given
+        PASS [   0.018s] ( 295/2018) sluice host_process::state::tests::a_quiet_repository_reads_no_branch
+        PASS [   0.015s] ( 296/2018) sluice host_process::state::tests::sluice_host_keeps_no_position_of_a_subscriber
+        PASS [   0.015s] ( 297/2018) sluice host_process::subscription::tests::a_cancelled_token_ends_the_connection
+        PASS [   0.012s] ( 298/2018) sluice host_process::subscription::tests::a_closed_client_drops_each_follower
+        PASS [   0.015s] ( 299/2018) sluice host_process::state::tests::an_outcome_is_heard_by_each_reader_it_is_owed_to
+        PASS [   0.015s] ( 300/2018) sluice host_process::subscription::tests::a_forecast_is_sent_once_it_is_made_and_holds_nothing_back
+        PASS [   0.015s] ( 301/2018) sluice host_process::subscription::tests::a_folder_that_ends_leaves_and_the_others_stay
+        PASS [   0.015s] ( 302/2018) sluice host_process::subscription::tests::a_removed_folder_leaves_both_maps
+        PASS [   0.013s] ( 303/2018) sluice host_process::subscription::tests::a_worktree_ask_and_line_read_as_written
+        PASS [   0.014s] ( 304/2018) sluice host_process::subscription::tests::a_state_is_followed_until_its_folder_is_removed
+        PASS [   0.014s] ( 305/2018) sluice host_process::subscription::tests::a_report_goes_before_the_document_read_after_it
+        PASS [   0.012s] ( 306/2018) sluice host_process::subscription::tests::an_add_of_a_held_folder_replaces_its_stream
+        PASS [   0.012s] ( 307/2018) sluice host_process::subscription::tests::an_add_keeps_the_folders_worktree_followed
+        PASS [   0.012s] ( 308/2018) sluice host_process::subscription::tests::an_added_folder_gets_its_document_at_once
+        PASS [   0.014s] ( 309/2018) sluice host_process::tasks::tests::a_changes_state_is_read_beside_the_pass_in_flight
+        PASS [   0.016s] ( 310/2018) sluice host_process::tasks::tests::a_document_read_that_ends_late_is_not_sent_after_a_newer_one
+        PASS [   0.016s] ( 311/2018) sluice host_process::tasks::tests::a_document_that_changed_only_its_time_wakes_no_receiver
+        PASS [   0.067s] ( 312/2018) sluice host_process::subscription::tests::a_quiet_subscription_gives_a_line_every_ten_seconds
+        PASS [   0.012s] ( 313/2018) sluice host_process::tasks::tests::a_follower_is_told_of_each_pass_begun_after_it_came
+        PASS [   0.013s] ( 314/2018) sluice host_process::tasks::tests::a_freed_part_wakes_the_repository_it_is_owed_to
+        PASS [   0.018s] ( 315/2018) sluice host_process::tasks::tests::a_failed_state_read_ends_the_reads_wait
+        PASS [   0.017s] ( 316/2018) sluice host_process::tasks::tests::a_held_landing_has_the_backstop_take_a_pass
+        PASS [   0.052s] ( 317/2018) sluice host_process::tasks::tests::a_kept_reading_makes_no_reading_and_no_task
+        PASS [   0.052s] ( 318/2018) sluice host_process::tasks::tests::a_kept_reading_waits_for_a_changes_state_read
+        PASS [   0.022s] ( 319/2018) sluice host_process::tasks::tests::a_look_binds_a_worker_only_where_work_is_in_play
+        PASS [   0.013s] ( 320/2018) sluice host_process::tasks::tests::a_look_that_finds_the_repository_gone_says_so
+        PASS [   0.228s] ( 321/2018) sluice host_process::tasks::tests::a_long_pass_keeps_the_hosts_sign_of_life_on_its_own_clock
+        PASS [   0.013s] ( 322/2018) sluice host_process::tasks::tests::a_pass_asked_as_its_worker_binds_is_the_bindings_reading
+        PASS [   0.011s] ( 323/2018) sluice host_process::tasks::tests::a_read_after_a_change_reads_it
+        PASS [   0.222s] ( 324/2018) sluice host_process::tasks::tests::a_lost_report_of_a_moved_branch_is_made_up_for_at_the_minute
+        PASS [   0.011s] ( 325/2018) sluice host_process::tasks::tests::a_read_is_answered_once_a_reading_is_current
+        PASS [   0.010s] ( 326/2018) sluice host_process::tasks::tests::a_read_takes_no_room
+        PASS [   0.015s] ( 327/2018) sluice host_process::tasks::tests::a_read_past_its_bound_answers_from_the_held_state
+        PASS [   0.010s] ( 328/2018) sluice host_process::tasks::tests::a_reading_under_way_when_told_is_read_again
+        PASS [   0.015s] ( 329/2018) sluice host_process::tasks::tests::a_read_waits_for_no_change_after_its_ask
+        PASS [   0.010s] ( 330/2018) sluice host_process::tasks::tests::a_reads_reading_is_a_look_and_runs_no_round
+        PASS [   0.010s] ( 331/2018) sluice host_process::tasks::tests::a_refused_policy_in_one_repository_holds_no_others_round
+        PASS [   0.011s] ( 332/2018) sluice host_process::tasks::tests::a_release_apart_from_the_passes_holds_none_of_them
+        PASS [   0.045s] ( 333/2018) sluice host_process::tasks::tests::a_repository_served_no_longer_ends_its_state_read_first
+        PASS [   0.499s] ( 334/2018) sluice host_process::tasks::tests::a_head_that_comes_within_the_floor_is_fetched_at_the_floors_end
+        PASS [   0.011s] ( 335/2018) sluice host_process::tasks::tests::a_slow_look_holds_no_command_and_no_other_look
+        PASS [   0.011s] ( 336/2018) sluice host_process::tasks::tests::a_slow_subscriber_gets_the_newest_overview
+        PASS [   0.143s] ( 337/2018) sluice host_process::tasks::tests::a_repositorys_worker_ends_its_waits_with_its_pass_and_its_end
+        PASS [   0.022s] ( 338/2018) sluice host_process::tasks::tests::a_status_read_is_answered_while_a_withdrawals_places_are_released
+        PASS [   0.168s] ( 339/2018) sluice host_process::tasks::tests::a_watch_of_an_unserved_repository_takes_looks_alone
+        PASS [   0.237s] ( 340/2018) sluice host_process::tasks::tests::a_watch_of_a_repository_served_no_longer_goes_on_by_looks
+        PASS [   0.014s] ( 341/2018) sluice host_process::tasks::tests::a_worker_that_finds_its_repository_gone_says_so
+        PASS [   0.012s] ( 342/2018) sluice host_process::tasks::tests::a_worker_that_panics_is_bound_again_at_its_next_tick
+        PASS [   0.014s] ( 343/2018) sluice host_process::tasks::tests::an_event_during_a_binding_starts_no_reading_where_passes_are_asked
+        PASS [   0.013s] ( 344/2018) sluice host_process::tasks::tests::an_event_has_the_repository_read_for_its_followers
+        PASS [   0.469s] ( 345/2018) sluice host_process::tasks::tests::a_repository_served_no_longer_ends_what_is_in_play_and_is_read_no_more
+        PASS [   0.223s] ( 346/2018) sluice host_process::tasks::tests::an_event_of_another_host_has_its_idle_repository_read_at_once
+        PASS [   0.016s] ( 347/2018) sluice host_process::tasks::tests::an_idle_repository_is_looked_at_once_a_minute
+        PASS [   0.054s] ( 348/2018) sluice host_process::tasks::tests::changes_during_a_state_read_make_one_more
+        PASS [   0.486s] ( 349/2018) sluice host_process::tasks::tests::a_watched_idle_repository_is_read_at_its_opening_and_its_events_alone
+        PASS [   0.012s] ( 350/2018) sluice host_process::tasks::tests::triggers_during_a_reading_make_one_more
+        PASS [   0.411s] ( 351/2018) sluice host_process::tasks::tests::an_idle_host_process_wakes_only_for_its_timers
+        PASS [   0.012s] ( 352/2018) sluice host_process::tests::a_change_of_telemetry_is_handed_to_an_image_started_afresh
+        PASS [   0.012s] ( 353/2018) sluice host_process::tests::a_change_that_binds_is_taken_up_between_passes_and_said_once
+        PASS [   0.011s] ( 354/2018) sluice host_process::tests::a_connection_that_ends_by_a_panic_is_not_counted
+        PASS [   0.011s] ( 355/2018) sluice host_process::tests::a_daemon_started_in_no_repository_notes_nothing
+        PASS [   0.010s] ( 356/2018) sluice host_process::tests::a_daemon_waits_behind_a_daemon_and_has_any_other_holder_end
+        PASS [   0.012s] ( 357/2018) sluice host_process::tests::a_folder_gone_or_made_again_is_not_the_host_processs
+        PASS [   0.012s] ( 358/2018) sluice host_process::tests::a_follower_over_a_given_client_reads_its_clients_environment
+        PASS [   0.011s] ( 359/2018) sluice host_process::tests::a_hello_that_does_not_read_is_told_by_its_length_alone
+        PASS [   0.012s] ( 360/2018) sluice host_process::tests::a_host_process_hands_over_to_no_sluice_older_than_the_newest
+        PASS [   0.010s] ( 361/2018) sluice host_process::tests::a_request_of_another_release_is_refused_naming_both_versions
+        PASS [   0.012s] ( 362/2018) sluice host_process::tests::a_sluice_older_than_the_newest_starts_no_host_process_and_says_why
+        PASS [   0.009s] ( 363/2018) sluice host_process::tests::a_start_afresh_runs_its_role_with_its_descriptors
+        PASS [   0.010s] ( 364/2018) sluice host_process::tests::a_start_afresh_waits_for_each_request_it_took_in
+        PASS [   0.022s] ( 365/2018) sluice host_process::tests::an_attached_host_process_does_not_end_when_idle
+        PASS [   0.010s] ( 366/2018) sluice host_process::tests::an_idle_host_s_allocation_is_sent
+        PASS [   0.014s] ( 367/2018) sluice host_process::tests::each_end_keeps_the_drain_or_not
+        PASS [   0.303s] ( 368/2018) sluice host_process::tests::nothing_but_an_ask_starts_an_asked_check
+        PASS [   0.012s] ( 369/2018) sluice host_process::tests::only_a_host_process_that_is_no_daemon_ends_when_idle
+        PASS [   0.011s] ( 370/2018) sluice host_process::tests::passes_are_asked_only_as_the_start_environment_says
+        PASS [   0.018s] ( 371/2018) sluice host_process::tests::the_execs_passed_on_read_back_with_their_connections
+        PASS [   0.012s] ( 372/2018) sluice host_process::tests::the_hooks_socket_is_in_a_folder_apart
+        PASS [   0.012s] ( 373/2018) sluice host_process::tests::the_hooks_socket_takes_its_transaction_alone
+        PASS [   0.011s] ( 374/2018) sluice host_process::tests::the_host_s_allocation_is_sent_once_for_the_host
+        PASS [   0.011s] ( 375/2018) sluice host_process::tests::the_host_s_room_is_measured_by_branch
+        PASS [   0.014s] ( 376/2018) sluice host_process::tests::the_newest_sluice_is_raised_and_never_lowered
+        PASS [   0.023s] ( 377/2018) sluice host_process::transaction::tests::a_door_lets_no_write_go_for_want_of_a_descriptor
+        PASS [   0.011s] ( 378/2018) sluice host_process::transaction::tests::a_judgment_that_panics_is_said_and_the_next_is_judged
+        PASS [   0.046s] ( 379/2018) sluice host_process::transaction::tests::a_runs_door_judges_its_own_repository_and_each_that_the_host_lands_on
+        PASS [   0.028s] ( 380/2018) sluice host_process::transaction::tests::a_runs_door_knows_a_repository_by_any_path_to_it
+        PASS [   0.011s] ( 381/2018) sluice host_process::transaction::tests::a_transaction_is_answered_while_a_round_holds_its_repository
+        PASS [   0.010s] ( 382/2018) sluice host_process::transaction::tests::a_transaction_of_no_branch_is_let_go
+        PASS [   0.010s] ( 383/2018) sluice host_process::transaction::tests::the_folder_is_the_one_git_names
+        PASS [   0.036s] ( 384/2018) sluice host_process::upkeep::tests::a_repository_that_is_back_is_listed_again
+        PASS [   0.046s] ( 385/2018) sluice host_process::upkeep::tests::a_scan_lists_what_the_drives_register_now
+        PASS [   0.009s] ( 386/2018) sluice host_process::upkeep::tests::steps_asked_together_are_taken_once
+        PASS [   0.009s] ( 387/2018) sluice host_process::version::tests::versions_compare_as_release_numbers
+        PASS [   0.009s] ( 388/2018) sluice host_process::watch::tests::a_read_is_no_change
+        PASS [   0.014s] ( 389/2018) sluice host_process::watch::tests::a_repositorys_print_moves_with_its_refs_alone
+        PASS [   0.954s] ( 390/2018) sluice host_process::tasks::tests::under_load_a_repository_asks_its_remote_only_for_an_act
+        PASS [   0.778s] ( 391/2018) sluice host_process::watch::tests::a_streams_start_afresh_is_read_as_missed
+        PASS [   0.011s] ( 392/2018) sluice host_process::watch::tests::an_event_tells_of_refs_alone
+        PASS [   0.031s] ( 393/2018) sluice host_process::worktrees::tests::a_line_walks_only_when_its_head_or_a_branchs_revision_moves
+        PASS [   0.017s] ( 394/2018) sluice host_process::worktrees::tests::a_read_error_ends_no_follow
+        PASS [   0.012s] ( 395/2018) sluice host_process::worktrees::tests::the_backstop_reads_each_followed_worktree_once
+        PASS [   0.012s] ( 396/2018) sluice host_settings::tests::a_changed_file_is_read_once_and_the_same_settings_change_nothing
+        PASS [   0.013s] ( 397/2018) sluice host_settings::tests::a_file_that_does_not_read_leaves_the_settings_held_and_is_said_once
+        PASS [   0.014s] ( 398/2018) sluice host_settings::tests::a_link_moved_to_a_file_of_the_same_size_and_time_is_a_change
+        PASS [   0.013s] ( 399/2018) sluice host_settings::tests::a_look_at_a_file_that_stands_reads_nothing
+        PASS [   0.013s] ( 400/2018) sluice host_settings::tests::a_run_handed_over_holds_what_it_was_handed_and_reads_the_file_once
+        PASS [   0.012s] ( 401/2018) sluice host_settings::tests::the_settings_are_read_from_the_environment_given
+        PASS [   0.012s] ( 402/2018) sluice identity::tests::a_credential_command_is_asked_as_git_asks_a_helper
+        PASS [   0.015s] ( 403/2018) sluice identity::tests::a_credential_command_that_gives_no_token_says_why
+        PASS [   0.011s] ( 404/2018) sluice identity::tests::a_credential_commands_words_carry_no_token
+        PASS [   0.011s] ( 405/2018) sluice identity::tests::a_credential_commands_words_cut_at_their_limit_end_at_a_whole_line
+        PASS [   0.013s] ( 406/2018) sluice identity::tests::erase_tells_the_command_the_refused_token
+        PASS [   0.013s] ( 407/2018) sluice instance::tests::a_cache_entry_sluice_cannot_honour_is_refused
+        PASS [   0.014s] ( 408/2018) sluice instance::tests::a_changed_telemetry_table_is_named_and_taken_up_afresh
+        PASS [   0.010s] ( 409/2018) sluice instance::tests::a_clone_root_that_is_no_absolute_path_is_refused
+        PASS [   0.012s] ( 410/2018) sluice instance::tests::a_command_reads_daemon_managed_alone
+        PASS [   0.014s] ( 411/2018) sluice instance::tests::a_credential_the_settings_cannot_give_is_refused
+        PASS [   0.012s] ( 412/2018) sluice instance::tests::a_host_reaches_aws_as_its_settings_say
+        PASS [   0.017s] ( 413/2018) sluice instance::tests::a_hosts_settings_never_name_the_runs_own_machine
+        PASS [   0.010s] ( 414/2018) sluice instance::tests::a_refresh_with_no_root_is_refused
+        PASS [   0.014s] ( 415/2018) sluice instance::tests::a_telemetry_setting_that_does_not_read_is_refused
+        PASS [   0.011s] ( 416/2018) sluice instance::tests::a_telemetry_table_that_sends_names_its_collector
+        PASS [   2.107s] ( 417/2018) sluice host_process::tasks::tests::three_idle_repositories_are_read_once_a_minute
+        PASS [   0.011s] ( 418/2018) sluice instance::tests::an_alive_as_long_as_the_lease_is_refused
+        PASS [   0.010s] ( 419/2018) sluice instance::tests::an_interval_under_a_minute_is_refused
+        PASS [   0.011s] ( 420/2018) sluice instance::tests::deliveries_expire_after_168h_where_unset
+        PASS [   0.012s] ( 421/2018) sluice instance::tests::deliveries_expire_after_that_does_not_read_is_refused
+        PASS [   0.010s] ( 422/2018) sluice instance::tests::flumes_accounts_folder_follows_xdg_config_home
+        PASS [   0.011s] ( 423/2018) sluice instance::tests::guarding_reads_a_forge_credential
+        PASS [   0.010s] ( 424/2018) sluice instance::tests::no_host_setting_chooses_how_a_queue_runs
+        PASS [   0.017s] ( 425/2018) sluice instance::tests::stated_cores_sluice_cannot_honour
+        PASS [   0.018s] ( 426/2018) sluice instance::tests::signing_peers_and_systems
+        PASS [   0.010s] ( 427/2018) sluice instance::tests::stated_memory_sluice_cannot_honour
+        PASS [   0.011s] ( 428/2018) sluice instance::tests::the_bound_and_each_runs_share
+        PASS [   0.009s] ( 429/2018) sluice instance::tests::the_clone_root_is_read_at_the_home
+        PASS [   0.010s] ( 430/2018) sluice instance::tests::the_cores_sluice_may_use
+        PASS [   0.011s] ( 431/2018) sluice instance::tests::the_daemon_table_says_whether_the_service_manager_keeps_it
+        PASS [   0.009s] ( 432/2018) sluice instance::tests::the_early_check_is_on_where_unset
+        PASS [   0.011s] ( 433/2018) sluice instance::tests::the_forge_table_names_a_key_or_a_command
+        PASS [   0.012s] ( 434/2018) sluice instance::tests::the_forge_table_and_its_key
+        PASS [   0.010s] ( 435/2018) sluice instance::tests::the_host_sets_the_discovery_interval_ten_seconds_at_least
+        PASS [   0.011s] ( 436/2018) sluice instance::tests::the_hook_reads_past_settings_it_does_not_know_and_no_other_command_does
+        PASS [   0.009s] ( 437/2018) sluice instance::tests::the_hosts_cores
+        PASS [   0.011s] ( 438/2018) sluice instance::tests::the_hosts_caches_are_read_from_its_config
+        PASS [   0.010s] ( 439/2018) sluice instance::tests::the_hosts_memory
+        PASS [   0.010s] ( 440/2018) sluice instance::tests::the_memory_sluice_may_use
+        PASS [   1.201s] ( 441/2018) sluice host_process::watch::tests::a_write_to_a_repositorys_refs_is_read_as_its_change
+        PASS [   0.012s] ( 442/2018) sluice instance::tests::the_modules_credential_file_is_read_as_written
+        PASS [   0.019s] ( 443/2018) sluice instance::tests::the_modules_file_is_read_as_written
+        PASS [   0.013s] ( 444/2018) sluice instance::tests::the_tables_a_change_moves_are_named
+        PASS [   0.013s] ( 445/2018) sluice instance::tests::the_telemetry_table_is_read_as_written
+        PASS [   0.010s] ( 446/2018) sluice job::tests::a_claims_name_gives_its_pool
+        PASS [   0.013s] ( 447/2018) sluice job::tests::a_bundle_of_another_run_or_too_large_a_one_is_refused
+        PASS [   0.013s] ( 448/2018) sluice job::tests::a_job_release_on_its_own_machine_binds_its_instance_so
+        PASS [   0.010s] ( 449/2018) sluice job::tests::a_pools_entering_forwards_each_settings_question
+        PASS [   0.011s] ( 450/2018) sluice job::tests::a_job_run_on_its_own_machine_binds_its_instance_so
+        PASS [   0.011s] ( 451/2018) sluice job::tests::only_run_and_release_take_the_runs_own_machine
+        PASS [   0.010s] ( 452/2018) sluice json::tests::each_objects_keys_are_printed_in_order
+        PASS [   0.009s] ( 453/2018) sluice overview::tests::a_copys_line_says_when_it_was_fetched_and_a_refusal_that_stands
+        PASS [   0.010s] ( 454/2018) sluice overview::tests::a_waiting_combination_is_not_in_the_line
+        PASS [   0.010s] ( 455/2018) sluice overview::tests::the_host_line_says_the_host_is_drained
+        PASS [   0.011s] ( 456/2018) sluice overview::tests::a_waiting_preview_is_named_with_its_repository
+        PASS [   0.010s] ( 457/2018) sluice overview::tests::the_overview_gives_when_the_host_was_drained
+        PASS [   0.010s] ( 458/2018) sluice own_steps::tests::a_line_that_leaves_the_room_is_named
+        PASS [   0.010s] ( 459/2018) sluice own_steps::tests::a_room_is_read_emptied_and_carried
+        PASS [   0.010s] ( 460/2018) sluice pool_hand_over::documents::tests::a_run_job_gets_its_inputs_as_they_were_sent
+        PASS [   0.011s] ( 461/2018) sluice pool_hand_over::documents::tests::a_run_with_no_result_is_signed_by_its_claim
+        PASS [   0.013s] ( 462/2018) sluice pool_hand_over::documents::tests::a_run_job_leaves_its_report_and_files_as_one_artifact
+        PASS [   0.012s] ( 463/2018) sluice pool_hand_over::documents::tests::a_sign_job_drops_what_the_run_cannot_bear
+        PASS [   0.012s] ( 464/2018) sluice pool_hand_over::documents::tests::a_signed_result_says_what_its_run_came_to
+        PASS [   0.010s] ( 465/2018) sluice pool_hand_over::documents::tests::a_statement_out_of_its_form_is_no_result
+        PASS [   0.011s] ( 466/2018) sluice pool_hand_over::documents::tests::a_task_that_failed_a_check_is_signed_with_it
+        PASS [   0.012s] ( 467/2018) sluice pool_hand_over::documents::tests::an_artifact_with_a_path_that_leaves_its_folder_is_refused
+        PASS [   0.013s] ( 468/2018) sluice pool_hand_over::documents::tests::an_artifact_past_its_bound_is_refused
+        PASS [   0.012s] ( 469/2018) sluice pool_hand_over::documents::tests::the_sign_command_takes_a_claimed_run_alone
+        PASS [   0.010s] ( 470/2018) sluice pool_hand_over::tests::a_statement_nobody_signed_is_no_result
+        PASS [   0.013s] ( 471/2018) sluice pool_hand_over::tests::a_signature_bears_out_its_own_statement_alone
+        PASS [   0.011s] ( 472/2018) sluice pool_hand_over::tests::the_documents_of_the_pool_hand_over_parse
+        PASS [   0.010s] ( 473/2018) sluice preview::tests::a_caller_is_given_an_asks_preview_as_it_stands
+        PASS [   0.011s] ( 474/2018) sluice preview::tests::an_asks_refusal_is_given_back_with_its_words
+        PASS [   0.034s] ( 475/2018) sluice profiles::branch_git::tests::a_binding_for_protection_verifies_and_signs_nothing
+        PASS [   0.038s] ( 476/2018) sluice profiles::branch_git::tests::a_branch_its_remote_does_not_hold_reads_no_signed_run
+        PASS [   0.047s] ( 477/2018) sluice profiles::branch_git::tests::a_branch_on_no_remote_reads_its_own_list
+        PASS [   0.044s] ( 478/2018) sluice profiles::branch_git::tests::a_branch_the_remote_lacks_leaves_no_revision_of_it
+        PASS [   0.176s] ( 479/2018) sluice profiles::branch_git::tests::a_branch_moved_aside_shows_its_open_move
+        PASS [   0.171s] ( 480/2018) sluice profiles::branch_git::tests::a_branch_that_is_made_is_on_the_remote_that_the_policy_names
+        PASS [   0.218s] ( 481/2018) sluice profiles::branch_git::tests::a_clones_own_branch_that_goes_is_not_the_remotes
+        PASS [   0.253s] ( 482/2018) sluice profiles::branch_git::tests::a_clone_without_the_branch_does_not_tell_that_it_is_gone
+        PASS [   0.059s] ( 483/2018) sluice profiles::branch_git::tests::a_combination_is_fetched_by_its_own_ref
+        PASS [   0.055s] ( 484/2018) sluice profiles::branch_git::tests::a_combination_is_pushed_once_and_removed_once
+        PASS [   0.045s] ( 485/2018) sluice profiles::branch_git::tests::a_github_signers_run_counts_only_with_its_own_bundle
+        PASS [   0.050s] ( 486/2018) sluice profiles::branch_git::tests::a_head_is_pushed_once_and_removed_once
+        PASS [   0.026s] ( 487/2018) sluice profiles::branch_git::tests::a_host_with_no_signing_key_signs_nothing_and_says_so
+        PASS [   0.037s] ( 488/2018) sluice profiles::branch_git::tests::a_host_whose_own_main_is_refused_counts_the_remotes_signers
+        PASS [   0.039s] ( 489/2018) sluice profiles::branch_git::tests::a_hosts_runs_count_only_where_the_branch_lists_its_key
+        PASS [   0.508s] ( 490/2018) sluice profiles::branch_git::tests::a_clone_without_the_branch_cancels_no_landing_of_it
+        FAIL [   0.031s] ( 491/2018) sluice profiles::branch_git::tests::a_kms_signers_run_verifies_from_the_policy_alone_on_a_host
+  stdout ───
+
+    running 1 test
+    test profiles::branch_git::tests::a_kms_signers_run_verifies_from_the_policy_alone_on_a_host ... FAILED
+
+    failures:
+
+    failures:
+        profiles::branch_git::tests::a_kms_signers_run_verifies_from_the_policy_alone_on_a_host
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1319 filtered out; finished in 0.02s
+
+  stderr ───
+
+    thread 'tokio-rt-worker' (525635883) panicked at crates/sluice/src/profiles/branch_git/tests.rs:1702:9:
+    assertion `left == right` failed
+      left: 0
+     right: 2
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  Cancelling due to test failure: 3 tests still running
+        PASS [   0.084s] ( 492/2018) sluice profiles::branch_git::tests::a_hosts_result_counts_only_in_the_repository_that_it_names
+        PASS [   0.047s] ( 493/2018) sluice profiles::branch_git::tests::a_ref_the_remote_no_longer_holds_is_removed
+        PASS [  10.082s] ( 494/2018) sluice host_process::tasks::tests::a_lead_that_left_is_followed_as_its_lease_ends
+────────────
+     Summary [  15.282s] 494/2018 tests run: 493 passed, 1 failed, 5 skipped
+        FAIL [   0.031s] ( 491/2018) sluice profiles::branch_git::tests::a_kms_signers_run_verifies_from_the_policy_alone_on_a_host
+warning: 1524/2018 tests were not run due to test failure (run with --no-fail-fast to run all tests, or run with --max-fail)
+error: test run failed
