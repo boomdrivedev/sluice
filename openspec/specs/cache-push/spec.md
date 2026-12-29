@@ -212,10 +212,6 @@ minutes, or that would write more than 2 GiB of files SHALL be a failed
 push. A host SHALL record the run as lost, `push failed`, with what the
 command said, and sign nothing of it. It SHALL count toward the runs in a
 row and blame nobody. In a pool the job SHALL fail and its claim lapse.
-The runner can still hold the answers of a run that was lost so. A run that
-finds them there SHALL count none of them, since no record holds the run
-that they are of, and SHALL not count toward the runs in a row. A follow-up
-run SHALL then hold those checks with no saved answer.
 
 #### Scenario: The registry refuses
 
@@ -230,17 +226,24 @@ run SHALL then hold those checks with no saved answer.
 - **THEN** no further run starts, `#1` fails, and it is told each check
   with the push's words
 
+#### Scenario: More than 2 GiB
+
+- **WHEN** the files of one run are 3 GiB
+- **THEN** no command runs, and the run is lost with the size and the bound
+
+### Requirement: A saved answer of a run whose push failed does not count
+
+The runner can still hold the answers of a run whose push failed. A run that
+finds them there SHALL count none of them, since no record holds the run
+that they are of, and SHALL NOT count toward the runs in a row. A follow-up
+run SHALL then hold those checks with no saved answer.
+
 #### Scenario: The runner still holds the lost run's answers
 
 - **WHEN** the push of a run failed, and the follow-up run answers each
   check from what the runner saved
 - **THEN** no answer of it counts, it pushes nothing, and the next run
   holds those checks with no saved answer
-
-#### Scenario: More than 2 GiB
-
-- **WHEN** the files of one run are 3 GiB
-- **THEN** no command runs, and the run is lost with the size and the bound
 
 ### Requirement: The branch's records say whether a run pushed
 
