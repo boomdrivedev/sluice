@@ -4780,8 +4780,17 @@ impl Sluice<'_> {
         let made = |l: &ResultLine| {
             l.kind == ResultKind::Ran && l.outcome == Outcome::Pass && makes_files.contains(&l.task)
         };
+        // A replay is signed under the executor of the run it came in, which
+        // its own line does not name: a run of replays alone has no other line
+        // that does, and a pass of its key is weighed with it only under one
+        // grant (`a-keys-results-are-weighed-only-under-one-grant@a4bec44c6cc7`).
         let to_sign = |fresh: &[ResultLine]| -> Vec<u8> {
-            fresh.iter().flat_map(crate::records::to_line).collect()
+            let under = |l: &ResultLine| ResultLine {
+                executor: Some(report.executor.clone()),
+                ..l.clone()
+            };
+            let lines = fresh.iter().map(under);
+            lines.flat_map(|l| crate::records::to_line(&l)).collect()
         };
         let branch = line.branch.as_str();
         if !fresh.iter().any(made) {
