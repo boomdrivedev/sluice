@@ -707,7 +707,7 @@ fn sluices_credential_helper_against_real_git() {
         repo.git(&["config", &header, &format!("AUTHORIZATION: {jobs}")]);
         let identity = Arc::new(FakeIdentity::new(&format!("{at}o/r.git"), "fake-token"));
         as_identity(&repo, &identity)
-            .push_branch(&Rev::new(base.clone()), "unit/u")
+            .push_branch(&Rev::new(base.clone()), "unit/u", None)
             .unwrap();
         let ours = basic("x-fake", "fake-token");
         assert!(
@@ -752,7 +752,7 @@ fn sluices_credential_helper_against_real_git() {
             let err = format!(
                 "{:#}",
                 as_identity(&repo, &identity)
-                    .push_branch(&Rev::new(base.clone()), "agent")
+                    .push_branch(&Rev::new(base.clone()), "agent", None)
                     .unwrap_err()
             );
             assert!(

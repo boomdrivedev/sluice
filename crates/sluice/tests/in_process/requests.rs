@@ -87,6 +87,12 @@ struct FakeRefs {
     moved: Mutex<BTreeMap<String, Rev>>,
     /// The next push of a branch reaches GitHub and gets no answer.
     unanswered: Mutex<bool>,
+    /// Each commit a worktree's own branch stood at on this host, by the
+    /// branch.
+    reflogs: Mutex<BTreeMap<String, Vec<Rev>>>,
+    /// A commit that somebody else pushes to a branch just before this
+    /// host's next push of it arrives.
+    racing: Mutex<BTreeMap<String, Rev>>,
 }
 
 impl FakeRefs {
@@ -161,6 +167,11 @@ impl RequestRefs for FakeRefs {
         Ok(out)
     }
 
+    fn held_by_branch(&self, branch: &str, rev: &Rev) -> Result<bool> {
+        let logs = self.reflogs.locked();
+        Ok(logs.get(branch).is_some_and(|l| l.contains(rev)))
+    }
+
     fn remote(&self, remote: &str) -> Result<Box<dyn ForgeRefs + '_>> {
         self.remote_url(remote)?;
         Ok(Box::new(FakeRemote(self)))
@@ -194,7 +205,16 @@ impl ForgeRefs for FakeRemote<'_> {
         Ok(Some(rev.clone()))
     }
 
-    fn push_branch(&self, rev: &Rev, branch: &str) -> Result<()> {
+    fn push_branch(&self, rev: &Rev, branch: &str, lease: Option<&Rev>) -> Result<()> {
+        if let Some(theirs) = self.0.racing.locked().remove(branch) {
+            self.0.forge.pushed(branch, &theirs.0)?;
+        }
+        if let Some(lease) = lease {
+            let at = self.0.on_github(&format!("refs/heads/{branch}"))?;
+            if at.as_ref() != Some(lease) {
+                bail!("pushing {branch} to origin failed: [rejected] {branch} (stale info)");
+            }
+        }
         self.0.pushed.locked().push((branch.into(), rev.clone()));
         self.0.forge.pushed(branch, &rev.0)?;
         if std::mem::take(&mut *self.0.unanswered.locked()) {
@@ -557,6 +577,8 @@ impl OnGitHub {
             lagging: Mutex::default(),
             moved: Mutex::default(),
             unanswered: Mutex::default(),
+            reflogs: Mutex::default(),
+            racing: Mutex::default(),
         });
         let pulls = Pulls::new(
             refs.clone(),
@@ -894,7 +916,38 @@ impl OnGitHub {
     fn commit(&self, w: &str, changes: &[(&str, Option<&str>)], message: &str) -> Rev {
         let at = self.f.seams().driver.session(w).unwrap().head;
         let head = self.f.world.work_saying(&at, changes, message);
-        self.f.world.session(w, w, &head);
+        self.moves(w, &head);
+        head
+    }
+
+    /// The worktree `w`'s branch stands at `head` from now on, as this
+    /// host's reflog of it says.
+    fn moves(&self, w: &str, head: &Rev) {
+        self.f.world.session(w, w, head);
+        let host = self.host();
+        let mut logs = host.refs.reflogs.locked();
+        logs.entry(w.into()).or_default().push(head.clone());
+    }
+
+    /// The worktree `w` rebased: its work is one commit of `changes` on
+    /// `main`, which holds none of what its branch held. Returns its head.
+    fn rebase(&self, w: &str, changes: &[(&str, Option<&str>)]) -> Rev {
+        let main = self.f.world.tip("main");
+        let head = self
+            .f
+            .world
+            .work_saying(&main, changes, "The same, rebased");
+        self.moves(w, &head);
+        head
+    }
+
+    /// Somebody else pushes a commit of `message` on top of pull request
+    /// `n`'s head to its branch; returns it.
+    fn pushed_by_another(&self, n: u64, message: &str) -> Rev {
+        let at = Rev::new(self.forge.pull(&repo(), n).unwrap().unwrap().head);
+        let theirs = [("lock.txt", Some("fixed\n"))];
+        let head = self.f.world.work_saying(&at, &theirs, message);
+        self.gh().push(n, &head.0).unwrap();
         head
     }
 
@@ -2832,9 +2885,9 @@ fn a_request_opened_before_titles_changed_is_retitled() {
     });
 }
 
-/// A request a person opened keeps their title, whatever the
-/// subject; the submit still writes its description and marks it
-/// ready at the head submitted.
+/// A request a person opened keeps their title and the text of their
+/// description, whatever the subject; the submit adds its marks beneath,
+/// once however often it runs, and marks it ready at the head submitted.
 #[test]
 fn a_subject_on_a_request_opened_by_hand_leaves_its_title() {
     support::in_kit(|kit| {
@@ -2846,21 +2899,271 @@ fn a_subject_on_a_request_opened_by_hand_leaves_its_title() {
             "Change r.txt",
             "Review cards, first pass",
         );
+        g.gh().describe(n, "Reviewers: start at cards.rs").unwrap();
         let head = g.pull_from("unit/review").head;
+        g.submitted(&w, &["--no-wait"]);
         let said = g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
         let pull = g.pull_from("unit/review");
         assert_eq!(pull.number, n);
         assert_eq!(pull.title, "Review cards, first pass");
-        assert!(
-            pull.body.starts_with("Change r.txt\n\n<!-- sluice: agent="),
-            "{}",
-            pull.body
+        assert_eq!(
+            pull.body,
+            "Reviewers: start at cards.rs\n\n<!-- sluice: agent=unit/review -->"
         );
         assert!(!pull.draft && pull.head == head, "{pull:?}");
         assert!(
             said.contains(&format!("updated #{n}: Review cards, first pass")),
             "{said}"
         );
+    });
+}
+
+/// The description of a request a submit opened, once a person edited it,
+/// keeps their text at every later submit, whose marks take the place of the
+/// last; where GitHub would not hold the text and the marks, the text stays
+/// alone.
+#[test]
+fn a_description_a_person_edited_stays() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("edited", &[("e.txt", "e\n")]);
+        g.submitted(&w, &["--no-wait", "--priority", "5"]);
+        let n = g.pull_from(&w).number;
+        g.gh()
+            .describe(n, "Read e.txt first.\n\n<!-- sluice: priority=5 -->")
+            .unwrap();
+        let head = g.commit_in(&w, &[("e2.txt", "e\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from(&w);
+        assert_eq!(pull.head, head.0);
+        assert_eq!(
+            pull.body,
+            "Read e.txt first.\n\n<!-- sluice: agent=unit/edited -->"
+        );
+        let long = "x".repeat(pulls::DESCRIPTION_LIMIT);
+        g.gh().describe(n, &long).unwrap();
+        g.commit_in(&w, &[("e3.txt", "e\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        assert!(g.pull_from(&w).body == long, "the text alone");
+    });
+}
+
+/// Somebody else pushed a commit to the branch of an agent's request, and
+/// the agent's worktree lacks it: its submit is refused, alone and in a
+/// group, naming the commit, and nothing is pushed, edited, marked or
+/// withdrawn for any worktree. Once the worktree takes the commit in, the
+/// submit goes on.
+#[test]
+fn a_submit_that_lacks_the_requests_head_is_refused_and_pushes_nothing() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("lacks", &[("l.txt", "l\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from(&w).number;
+        let theirs = g.pushed_by_another(n, "Fix the lock\n\nIt was open.");
+        let own = g.commit_in(&w, &[("more.txt", "more\n")]);
+        let other = g.session("other", &[("o.txt", "o\n")]);
+        let stands = || -> Vec<(Value, Value)> {
+            let subs = g.of(n);
+            subs.iter()
+                .map(|s| (s["head"].clone(), s["state"].clone()))
+                .collect()
+        };
+        let (pull, subs) = (g.pull_from(&w), stands());
+
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        for part in [
+            "refused: ",
+            &format!("lacks 1 commit of pull request #{n}"),
+            &format!("{} Fix the lock", theirs.short()),
+            "takes it into its branch and submits again",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(!said.contains("It was open"), "its subject alone: {said}");
+        let (code, out) = g.submit_group(&[other.clone(), w.clone()], &["--no-wait", "--json"]);
+        assert_eq!(code, 2, "{out}");
+        let doc = last_document(&out);
+        assert_eq!(doc["error"]["worktrees"], serde_json::json!([w]), "{doc}");
+        assert_eq!(doc["error"]["kind"], "refused", "{doc}");
+        assert!(
+            doc["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("Fix the lock")),
+            "{doc}"
+        );
+        assert_eq!(g.pushed(&other), None);
+        assert_eq!(g.pull_from(&w), pull);
+        assert_eq!(stands(), subs, "its submission stands");
+        assert_eq!(g.word(&own), Value::Null);
+
+        let taken_in = g.f.world.merge_ours(&own, &theirs, "Take the fix in");
+        g.moves(&w, &taken_in);
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.pull_from(&w).head, taken_in.0);
+        assert_eq!(g.word(&taken_in)["offers"], true);
+    });
+}
+
+/// An agent rebases the branch it submitted, in the worktree it submitted it
+/// from: the next submit replaces its own head and offers the rebased one.
+#[test]
+fn an_agent_rebases_its_own_submitted_branch() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("rebased", &[("r.txt", "r\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from(&w).number;
+        let head = g.rebase(&w, &[("r.txt", Some("r\n"))]);
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.pull_from(&w).head, head.0);
+        assert_eq!(g.word(&head)["offers"], true);
+        let subs = g.of_after(n, 1);
+        assert_eq!(subs.last().unwrap()["head"], head.0.as_str(), "{subs:?}");
+    });
+}
+
+/// A person's commit on top of an agent's submitted work is not the agent's
+/// to overwrite: its rebase, which lacks the commit, is refused, and the
+/// branch stays where the person put it.
+#[test]
+fn a_rebase_over_a_persons_commit_is_refused() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("over", &[("o.txt", "o\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from(&w).number;
+        let theirs = g.pushed_by_another(n, "Fix the lock");
+        g.rebase(&w, &[("o.txt", Some("o\n"))]);
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        assert!(
+            said.contains(&format!("{} Fix the lock", theirs.short())),
+            "{said}"
+        );
+        assert_eq!(g.pull_from(&w).head, theirs.0);
+    });
+}
+
+/// Two people on `unit/review` in two repositories, no agent named, go by
+/// one name, their branch's: the second, whose own branch never held what
+/// the first submitted, is refused, naming the first one's commit.
+#[test]
+fn two_submitters_of_one_name_overwrite_nothing() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("review", &[("first.txt", "1\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let first = g.pull_from(&w).head;
+        g.be("b");
+        g.rebase(&w, &[("second.txt", Some("2\n"))]);
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        assert!(said.contains("Change first.txt"), "{said}");
+        assert_eq!(g.pull_from(&w).head, first);
+        assert_eq!(g.word(&Rev::new(&first))["by"], w.as_str());
+    });
+}
+
+/// A commit that reaches the branch after a submit read its head and before
+/// its push arrives refuses the push: the commit stays on the branch, and
+/// the submit's own head is offered to nobody.
+#[test]
+fn a_commit_pushed_during_a_submit_stays_on_the_branch() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("raced", &[("r.txt", "r\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let at = Rev::new(g.pull_from(&w).head);
+        let own = g.commit_in(&w, &[("own.txt", "own\n")]);
+        let theirs = g.f.world.work(&at, &[("theirs.txt", Some("theirs\n"))]);
+        let host = g.host();
+        host.refs.racing.locked().insert(w.clone(), theirs.clone());
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, sluice::INTERNAL, "{said}");
+        assert!(
+            said.contains(&format!("pushing {w} to origin failed")),
+            "{said}"
+        );
+        assert_eq!(g.pull_from(&w).head, theirs.0);
+        assert_eq!(g.word(&own), Value::Null);
+        assert_eq!(g.word(&theirs), Value::Null);
+    });
+}
+
+/// What `wt submit` run again makes of the worktree `w`'s request: whether
+/// it stands, by what `sluice submit --status --json` says of it.
+fn stands(g: &OnGitHub, w: &str) -> bool {
+    use sluice::profiles::worktrunk::{standing, Standing};
+    let (code, out) = g.submit(w, &["--status", "--json"]);
+    match standing(Some(code), out.as_bytes(), b"") {
+        Ok(Standing::Nothing) => false,
+        Ok(_) => true,
+        Err(e) => panic!("{e}: {out}"),
+    }
+}
+
+/// A request with no word does not stand, so a run again of `wt submit`
+/// submits it: one a person opened, whether it waits for a word alone or
+/// for a review as well, on the host that leads the branch and on another,
+/// before the lead read it and after. Offered by a submit, or approved, it
+/// stands while it waits, and not once it was withdrawn.
+#[test]
+fn a_request_with_no_word_does_not_stand() {
+    for (lead, conditions) in [
+        ("a", ""),
+        ("a", "reviews = 1"),
+        ("b", ""),
+        ("b", "reviews = 1"),
+    ] {
+        support::in_kit(move |kit| {
+            let conditions = format!("{conditions}\nchecks = [\"qa/approved\"]");
+            let g = OnGitHub::unled(&kit, &conditions, "");
+            let case = format!("{lead} leads, {conditions}");
+            g.leads(lead);
+            g.be("a");
+            let opened = |name: &str| {
+                let (w, n) = opened_by(&g, "person", name, "By hand", "By hand");
+                g.gh().set_draft(n, false).unwrap();
+                (w, n)
+            };
+            let read_by_the_lead = || {
+                g.be(lead);
+                g.step();
+                g.be("a");
+                g.interval_passes();
+            };
+            let (w, _) = opened("submitted");
+            assert!(!stands(&g, &w), "{case}: not read by the lead");
+            read_by_the_lead();
+            assert!(!stands(&g, &w), "{case}");
+            g.submitted(&w, &["--no-wait"]);
+            assert!(stands(&g, &w), "{case}: offered by a submit");
+            read_by_the_lead();
+            assert!(stands(&g, &w), "{case}: offered by a submit");
+
+            let (w, n) = opened("approved");
+            g.approve(n);
+            assert!(stands(&g, &w), "{case}: approved");
+        })
+    }
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (w, n) = opened_by(&g, "person", "withdrawn", "By hand", "By hand");
+        g.gh().set_draft(n, false).unwrap();
+        g.approve(n);
+        g.step();
+        let id = g.of(n)[0]["id"].as_u64().unwrap().to_string();
+        assert!(stands(&g, &w));
+        let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
+        assert_eq!(code, 0, "{said}");
+        g.step();
+        assert!(!stands(&g, &w));
     });
 }
 

@@ -628,6 +628,35 @@ pub fn kept_out_refusal(branch: &str, worktree: &str, kept: &[KeptOut]) -> Strin
     s
 }
 
+/// The refusal of a submit whose head lacks `missing` commits of pull request
+/// `request`, the `first` of them by id and subject.
+pub fn lacks_head_refusal(
+    worktree: &str,
+    request: u64,
+    missing: usize,
+    first: &[(Rev, String)],
+) -> String {
+    let (s, them) = match missing {
+        1 => ("", "it"),
+        _ => ("s", "them"),
+    };
+    let mut said = format!(
+        "refused: {worktree} lacks {missing} commit{s} of pull request #{request}, which this \
+         submit would take off its branch:"
+    );
+    for (rev, subject) in first {
+        said.push_str(&format!("\n  {} {subject}", rev.short()));
+    }
+    if missing > first.len() {
+        said.push_str(&format!("\n  and {} more", missing - first.len()));
+    }
+    said.push_str(&format!(
+        "\n{} takes {them} into its branch and submits again",
+        agent_in(worktree)
+    ));
+    said
+}
+
 /// A submission to `branch` refused because the tree of its head fails the
 /// settings check: each thing refused, where it is and why, and the way on
 /// for the agent working in `worktree`; `behind` where the head lacks the

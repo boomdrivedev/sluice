@@ -247,6 +247,15 @@ pub enum SubmitRefusal {
     NotLandedOn,
     /// A group names this place already, as the place given.
     NamedTwice(String),
+    /// The head does not hold the head of the pull request open from its
+    /// branch, whose commits a push would take off the branch: how many it
+    /// lacks, and the first ten, each by its id and its message's first
+    /// line.
+    LacksHead {
+        request: u64,
+        missing: usize,
+        first: Vec<(Rev, String)>,
+    },
     /// The branch's gate requires checks the runner, in the submitting
     /// worktree, keeps out of CI, so the branch cannot pass
     /// (`a-submit-is-refused-while-its-gate-requires-a-check-the-runner-never-runs`).

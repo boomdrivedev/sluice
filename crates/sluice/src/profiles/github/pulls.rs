@@ -275,6 +275,16 @@ fn with_marks(body: &str, agent: Option<&str>, priority: i64, group: Option<&Gro
     }
 }
 
+/// `text`, a description that a person wrote, with the marks beneath it in
+/// place of any it held; `text` as it is where GitHub would not hold both.
+fn marked_beneath(text: &str, agent: Option<&str>, priority: i64, group: Option<&Group>) -> String {
+    let marked = with_marks(text, agent, priority, group);
+    match marked.chars().count() <= DESCRIPTION_LIMIT {
+        true => marked,
+        false => text.to_string(),
+    }
+}
+
 /// The characters GitHub holds in a pull request's description: a longer
 /// one it refuses with `422 Validation Failed`.
 pub const DESCRIPTION_LIMIT: usize = 65_536;
@@ -3234,6 +3244,11 @@ fn refusal_word(r: &SubmitRefusal) -> String {
         SubmitRefusal::ToItself => "its head is the branch it lands on".into(),
         SubmitRefusal::NotLandedOn => "its head is no branch sluice lands on".into(),
         SubmitRefusal::NamedTwice(_) => "it is named twice".into(),
+        // Only a worktree's submit is refused so; the arm keeps the match
+        // whole.
+        SubmitRefusal::LacksHead { request, .. } => {
+            format!("its head lacks commits of pull request #{request}")
+        }
         SubmitRefusal::KeptOut(kept) => format!(
             "its branch requires {}, which the task runner keeps out of CI",
             kept.iter()
@@ -3317,6 +3332,9 @@ const A_SUBMIT: &str = "a submit";
 
 /// What a draft waits for, in its check's title.
 const A_DRAFT: &str = "a draft";
+
+/// The commits a refused submit names, of those its head lacks.
+const NAMED_COMMITS: usize = 10;
 
 /// The second GitHub and the log both keep time to.
 const SECOND: chrono::TimeDelta = chrono::TimeDelta::seconds(1);
@@ -4572,6 +4590,51 @@ impl crate::PullRequests for Pulls {
         Ok(held)
     }
 
+    /// By the submit's record on its head as this host keeps it or GitHub
+    /// holds it, else by its reviews; the reads of a submit's own status.
+    fn unoffered(
+        &self,
+        seams: Seams<'_>,
+        clock: &dyn Clock,
+        branch: &str,
+        n: u64,
+    ) -> Result<Option<&'static str>> {
+        let s = Sluice::new(seams, clock);
+        let Some(t) = self.target(&s, branch)? else {
+            return Ok(None);
+        };
+        let forge = self.forge(branch)?;
+        let Some(p) = forge.pull(&t.repo, n)?.filter(|p| p.open) else {
+            return Ok(None);
+        };
+        let kept = self.kept.readings(&t.repo, branch).requests.remove(&n);
+        let mut r = kept.unwrap_or_default();
+        let offers = |r: &Reading| self.record(branch, &p, r).is_some_and(|w| w.offers);
+        if offers(&r) {
+            return Ok(None);
+        }
+        self.own_checks(forge, &t.repo, &p, &mut r)?;
+        if offers(&r) {
+            return Ok(None);
+        }
+        if s.rules_in_force(&p.head_ref, &Rev::new(&p.head))?.is_some() {
+            return Ok(Some(A_SUBMIT));
+        }
+        let reviews = forge
+            .reviews(&t.repo, n)
+            .with_context(|| format!("reading {}'s reviews", place(n)))?;
+        let given = approvals_as_word(&p, &reviews, t.conditions.reviews, None);
+        if given.is_empty() {
+            return Ok(Some(A_WORD));
+        }
+        let based = forge
+            .timeline(&t.repo, n)
+            .with_context(|| format!("reading {}'s timeline", place(n)))?
+            .based;
+        let word = approved_word(&given, t.conditions.reviews, based, None);
+        Ok(word.is_none().then_some(A_WORD))
+    }
+
     fn follow(
         &self,
         seams: Seams<'_>,
@@ -5223,6 +5286,34 @@ impl Pulls {
         let forge = self.forge(branch)?;
         let _lock = self.wait_lock(branch)?;
         let open = forge.pulls(&t.repo, branch)?;
+        let existing = |head_ref: &str| {
+            open.iter()
+                .find(|p| p.head_ref == head_ref && p.from_repo(&t.repo))
+        };
+        // Everybody reads what a submit posts, so a name the public may not
+        // read stays off GitHub.
+        let machine = crate::profiles::checks::hostname();
+        let submitter = |from: &Submitter| {
+            let on = from.host.as_deref().unwrap_or_default();
+            public_name(&from.agent, &[&self.peer.name, &machine, on])
+        };
+        // Refused before the first edit or push: a head that lacks what its
+        // request's branch holds, which the push would take off it.
+        for ((name, session, _), submitted) in read.iter().zip(&submitted) {
+            let Some(p) = existing(&session.from.worktree).filter(|_| !submitted.from_remote)
+            else {
+                continue;
+            };
+            let by = submitter(&session.from);
+            let lacks =
+                self.lacks_head(seams, forge, &t, branch, p, &submitted.head, by.as_deref())?;
+            if let Some(r) = lacks {
+                refused.push((name.to_string(), r));
+            }
+        }
+        if !refused.is_empty() {
+            return Ok(Err(GroupRefused::Worktrees(refused)));
+        }
         let n = read.len();
         let token = group_token(clock.now(), &submitted[0].head);
         let mut opened = Vec::new();
@@ -5236,11 +5327,7 @@ impl Pulls {
         {
             let head_ref = session.from.worktree.clone();
             let head = &submitted.head;
-            // Everybody reads what a submit posts, so a name the public may
-            // not read stays off GitHub.
-            let machine = crate::profiles::checks::hostname();
-            let on = session.from.host.as_deref().unwrap_or_default();
-            let agent = public_name(&session.from.agent, &[&self.peer.name, &machine, on]);
+            let agent = submitter(&session.from);
             let agent = agent.as_deref();
             let group = (n > 1).then(|| Group {
                 token: token.clone(),
@@ -5248,15 +5335,17 @@ impl Pulls {
                 n,
                 head: head.0.clone(),
             });
+            let existing = existing(&head_ref);
+            // The head it was read at is the push's lease, so a commit that
+            // reached the branch since refuses the push.
             let push = || -> Result<()> {
                 if !submitted.from_remote {
-                    self.pushed(&t.remote)?.push_branch(head, &head_ref)?;
+                    let lease = existing.map(|p| Rev::new(&p.head));
+                    self.pushed(&t.remote)?
+                        .push_branch(head, &head_ref, lease.as_ref())?;
                 }
                 Ok(())
             };
-            let existing = open
-                .iter()
-                .find(|p| p.head_ref == head_ref && p.from_repo(&t.repo));
             // The description of the head submitted, its commits' messages
             // as many as GitHub holds; the head is in the repository's
             // objects before it is pushed.
@@ -5270,6 +5359,17 @@ impl Pulls {
                     let title = match subject {
                         Some(s) if s != p.title && p.author == forge.login(&t.repo)? => Some(s),
                         _ => None,
+                    };
+                    // A description a person wrote or edited keeps its
+                    // text; who did is asked only where it would change.
+                    let theirs =
+                        p.body != body
+                            && forge.described_by_another(&t.repo, p.number).with_context(
+                                || format!("reading who wrote #{}'s description", p.number),
+                            )?;
+                    let body = match theirs {
+                        true => marked_beneath(&p.body, agent, priority, group.as_ref()),
+                        false => body,
                     };
                     if p.body != body || title.is_some() {
                         forge.edit(&t.repo, p.number, title, &body)?;
@@ -5469,6 +5569,65 @@ impl Pulls {
             }),
             Err(refused) => Err(refused),
         })
+    }
+
+    /// The refusal of a submit of `head` by `by` into `branch` that would
+    /// take commits off the branch of `p`, the request open from it: `head`
+    /// lacks `p`'s head, and that is no work of the submitter's own, which
+    /// they may rebase or amend. It is theirs where the submit's record on
+    /// it offers it in their name and the worktree's own branch stood at it
+    /// once; a name is not enough, since two people with none share their
+    /// branch's. What of that cannot be read says nothing for them.
+    #[allow(clippy::too_many_arguments)]
+    fn lacks_head(
+        &self,
+        seams: Seams<'_>,
+        forge: &dyn Forge,
+        t: &Target,
+        branch: &str,
+        p: &Pull,
+        head: &Rev,
+        by: Option<&str>,
+    ) -> Result<Option<SubmitRefusal>> {
+        if p.head == head.0 {
+            return Ok(None);
+        }
+        let at = self.fetch_head(&*self.pushed(&t.remote)?, p)?;
+        if seams.branch.contains(head, &at)? {
+            return Ok(None);
+        }
+        let own = || -> Result<bool> {
+            let Some(by) = by else { return Ok(false) };
+            let posted = forge.posted_all(&t.repo, &p.head)?;
+            let posted = posted.into_iter().map(|c| (c.name.clone(), c)).collect();
+            let offered = SubmitRecord::of(&posted, &p.head, branch)
+                .is_some_and(|r| r.offers && r.by.as_deref() == Some(by));
+            Ok(offered && self.refs.held_by_branch(&p.head_ref, &at)?)
+        };
+        match own() {
+            Ok(true) => return Ok(None),
+            Ok(false) => {}
+            Err(e) => crate::telemetry::warn(&format!(
+                "sluice: warning: whether #{}'s head is the submitter's own work is not known: \
+                 {e:#}",
+                p.number
+            )),
+        }
+        let lacked = seams.branch.lacked(head, &at)?;
+        let first = lacked
+            .iter()
+            .take(NAMED_COMMITS)
+            .map(|rev| {
+                let message = seams.branch.message(rev)?;
+                let subject = message.lines().next().unwrap_or_default().trim();
+                Ok((rev.clone(), subject.to_string()))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Some(SubmitRefusal::LacksHead {
+            request: p.number,
+            missing: lacked.len(),
+            first,
+        }))
     }
 
     /// The head of pull request `worktree`, `pull/<n>`, as intake read it

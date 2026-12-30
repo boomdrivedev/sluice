@@ -307,7 +307,7 @@ fn a_push_carries_the_lease_it_was_decided_on() {
         let person = bench.host("person");
         person.pushed.fetch_ref(MAIN, "refs/x/main").unwrap();
         let aside = person.work(&bench.base, "p");
-        person.pushed.push_branch(&aside, "main").unwrap();
+        person.pushed.push_branch(&aside, "main", None).unwrap();
 
         let to = a.work(&bench.base, "u");
         let landed = a.refs().land("main", &by, &bench.base, &to).unwrap();
@@ -464,7 +464,7 @@ fn a_removed_branch_leaves_no_lead_ref() {
         let b = bench.host("studio");
         let (by, other) = (holder("box", 1), holder("studio", 1));
         for branch in ["bolt/x", "bolt/y"] {
-            a.pushed.push_branch(&bench.base, branch).unwrap();
+            a.pushed.push_branch(&bench.base, branch, None).unwrap();
         }
         let store = shared();
         let took = a.refs().take("bolt/x", &by, Over::Store(&store));
@@ -501,7 +501,7 @@ fn a_branch_moves_aside_in_one_push_or_not_at_all() {
         let (bench, a) = Bench::new(&kit);
         let by = holder("box", 1);
         let (old, new) = ("refs/heads/bolt/x", "refs/heads/ended/bolt/x");
-        a.pushed.push_branch(&bench.base, "bolt/x").unwrap();
+        a.pushed.push_branch(&bench.base, "bolt/x", None).unwrap();
         let store = shared();
         let took = a.refs().take("bolt/x", &by, Over::Store(&store));
         assert_eq!(took.unwrap(), Taken::Named);
@@ -514,7 +514,7 @@ fn a_branch_moves_aside_in_one_push_or_not_at_all() {
         assert_eq!(refused, Landed::Elsewhere(Some(bench.base.clone())));
         assert_eq!(bench.at(new), None);
 
-        a.pushed.push_branch(&stale, "ended/bolt/x").unwrap();
+        a.pushed.push_branch(&stale, "ended/bolt/x", None).unwrap();
         let taken = format!("{:#}", aside(&bench.base).unwrap_err());
         assert!(taken.contains("ended/bolt/x was made on origin"), "{taken}");
         assert_eq!(bench.at(new), Some(stale));

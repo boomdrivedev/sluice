@@ -5269,6 +5269,10 @@ mod tests {
     }
 
     impl crate::profiles::github::request_refs::RequestRefs for GitHub {
+        fn held_by_branch(&self, _: &str, _: &Rev) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+
         fn remote_url(&self, remote: &str) -> anyhow::Result<String> {
             match remote {
                 "origin" => Ok(GITHUB.into()),
@@ -5335,7 +5339,7 @@ mod tests {
             Ok(Some(rev.clone()))
         }
 
-        fn push_branch(&self, _: &Rev, _: &str) -> anyhow::Result<()> {
+        fn push_branch(&self, _: &Rev, _: &str, _: Option<&Rev>) -> anyhow::Result<()> {
             unreachable!("the count pushes no session's branch")
         }
     }

@@ -406,6 +406,10 @@ const STANDS: [&str; 6] = [
     "queued", "waiting", "testing", "passed", "landing", "landed",
 ];
 
+/// How the state of a pull request begins that waits for a submit or an
+/// approval of its head, by sluice's words for each.
+const UNOFFERED: [&str; 2] = ["waiting: needs a submit", "waiting: withdrawn by "];
+
 /// [`Standing`] read from `sluice submit <branch> --status --json`'s exit
 /// `code` and output, against the revision it says a submit would send, its
 /// `sends`; or, when sluice gave no answer to read, its words. The driver
@@ -457,6 +461,11 @@ pub fn standing(
     // submits it again
     // (`sluice-submits-in-a-submitters-name-only-on-that-submitters-act`).
     if pull.is_some() && matches!(state, "failed" | "conflict") {
+        return Ok(Standing::Nothing);
+    }
+    // One whose head nobody offers, or whose submission was withdrawn, is
+    // submitted.
+    if pull.is_some() && UNOFFERED.iter().any(|w| state.starts_with(w)) {
         return Ok(Standing::Nothing);
     }
     let at = doc["head"] == sends;
@@ -852,6 +861,18 @@ mod tests {
                 landed: false
             })
         );
+        for state in [
+            "waiting: needs a submit",
+            "waiting: needs a submit or an approval",
+            "waiting: needs a submit or an approval, 1 review",
+            "waiting: withdrawn by the operator",
+        ] {
+            assert_eq!(
+                read(0, pull(state, Some(SENDS), false)),
+                Ok(Standing::Nothing),
+                "{state}"
+            );
+        }
         assert_eq!(
             read(0, pull("waiting: a draft", Some(SENDS), true)),
             Ok(Standing::Nothing)

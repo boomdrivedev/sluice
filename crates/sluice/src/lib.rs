@@ -1446,6 +1446,20 @@ pub trait PullRequests {
     fn holds(&self, seams: Seams<'_>, clock: &dyn Clock, branch: &str, number: u64)
         -> Result<bool>;
 
+    /// The act that pull request `number` into `branch`, open and ready,
+    /// waits for where nobody offered its head, as its state names it:
+    /// neither a submit nor enough approvals by those who may push. `None`
+    /// where its head has a word.
+    fn unoffered(
+        &self,
+        _seams: Seams<'_>,
+        _clock: &dyn Clock,
+        _branch: &str,
+        _number: u64,
+    ) -> Result<Option<&'static str>> {
+        Ok(None)
+    }
+
     /// Where pull request `number` into `branch` stands, as the last
     /// intake read it.
     fn follow(
@@ -3955,6 +3969,11 @@ fn refusal(
         SubmitRefusal::NamedTwice(earlier) => {
             format!("refused: {worktree} is {earlier}'s worktree, named twice")
         }
+        SubmitRefusal::LacksHead {
+            request,
+            missing,
+            first,
+        } => words::lacks_head_refusal(named, *request, *missing, first),
         SubmitRefusal::KeptOut(kept) => words::kept_out_refusal(branch, named, kept),
         SubmitRefusal::Settings { refusals, behind } => {
             words::settings_refusal(branch, named, refusals, *behind)
@@ -3996,7 +4015,9 @@ fn tell_refusal(
 /// The commands that move a refused submit on.
 fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
     match r {
-        SubmitRefusal::Dirty(_) | SubmitRefusal::Settings { .. } => {
+        SubmitRefusal::Dirty(_)
+        | SubmitRefusal::Settings { .. }
+        | SubmitRefusal::LacksHead { .. } => {
             vec![format!("sluice submit {branch}")]
         }
         SubmitRefusal::Detached | SubmitRefusal::LongName | SubmitRefusal::Unfit(_) => vec![],
@@ -7501,6 +7522,9 @@ fn submit_pull(
     })
 }
 
+/// How the state of a pull request that waits for something begins.
+const WAITING_FOR: &str = "waiting: needs ";
+
 /// How a step of a pull request reads it, beside its state.
 struct PullOnce<'a> {
     /// `--status`: only say where it stands.
@@ -7759,6 +7783,27 @@ fn pull_once(
                     Some(_) => {}
                 }
             }
+            // A review it needs, or a check of sluice's not posted yet, does
+            // not say whether anybody offered its head, which decides
+            // whether a run again submits it or follows it.
+            let title = match title.strip_prefix(WAITING_FOR) {
+                needs if status && json && !draft && submission.is_none() => {
+                    let asks = match needs {
+                        Some(needs) => !needs.starts_with("a submit"),
+                        None => title == "waiting",
+                    };
+                    let act = match asks {
+                        true => pulls.unoffered(seams, clock, branch, number)?,
+                        false => None,
+                    };
+                    match (act, needs) {
+                        (Some(act), Some(needs)) => format!("{WAITING_FOR}{act}, {needs}"),
+                        (Some(act), None) => format!("{WAITING_FOR}{act}"),
+                        (None, _) => title,
+                    }
+                }
+                _ => title,
+            };
             let now = (title, lines);
             if pull.last.as_ref() != Some(&now) {
                 if json && status {
