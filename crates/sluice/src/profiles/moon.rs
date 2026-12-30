@@ -48,7 +48,7 @@ use sluice_seams::{
 };
 
 use super::checks::{
-    cold_tests, failed, judged, not_run_reason, printed, signalled_reason, Context, Plan,
+    cold_tests, failed, judged, not_run_reason, printed, signalled_reason, why, Context, Plan,
 };
 
 /// The run report, relative to the place.
@@ -819,7 +819,15 @@ impl Moon {
             Ok(out) => out,
             Err(e) => return (failed(name, &format!("could not be run: {e}"), ""), None),
         };
-        (judged(name, &out), Some(out))
+        let step = match (why(out.status), registry_refused(&out.stderr)) {
+            (Some(ended), Some(reason)) => failed(
+                name,
+                &format!("{ended}; {reason}"),
+                &printed(&[&out.stdout, &out.stderr]),
+            ),
+            _ => judged(name, &out),
+        };
+        (step, Some(out))
     }
 
     fn command(
@@ -846,10 +854,15 @@ impl Moon {
             .with_context(|| format!("running {}", cx.argv(argv).join(" ")))?;
         if !out.status.success() {
             let argv = cx.argv(argv);
+            let said = String::from_utf8_lossy(&out.stderr);
+            let said = match registry_refused(&out.stderr) {
+                Some(reason) => format!("{reason}: {}", said.trim()),
+                None => said.trim().to_string(),
+            };
             return Err(Exited {
                 command: argv.join(" "),
                 status: out.status,
-                stderr: cx.cleaned(String::from_utf8_lossy(&out.stderr).trim()),
+                stderr: cx.cleaned(&said),
             }
             .into());
         }
@@ -1179,6 +1192,33 @@ fn own_setting(path: &str) -> bool {
         || path.ends_with("/.prototools")
         || path == sluice_core::policy::POLICY_PATH
         || TOOLCHAIN.contains(&path)
+}
+
+/// Why proto or moon, whose error stream is `stderr`, could not fetch a plugin
+/// from a registry on macOS, and what the repository can write instead; `None`
+/// for any other failure. Its client of a registry checks a certificate by
+/// asking the system's key store, which no run reaches
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`), and its
+/// other downloads don't. The tool wraps its words in a frame, so they are
+/// read without it.
+fn registry_refused(stderr: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stderr);
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .filter(|w| !w.chars().all(|c| "│├╰─▶×".contains(c)))
+        .collect();
+    let said = words.join(" ");
+    if !said.contains("bad certificate format") {
+        return None;
+    }
+    let (_, after) = said.split_once("Failed to load plugin from ")?;
+    let (plugin, _) = after.split_once(" registry.")?;
+    Some(format!(
+        "the plugin {plugin} comes from a registry, and on macOS no run can fetch a plugin \
+         from one, since that needs the system's key store. In the file that names the plugin, \
+         `.prototools` for proto or `.moon/toolchains.yml` for moon, write the https:// address \
+         of its .wasm file in place of the registry's"
+    ))
 }
 
 /// Why the version check refuses what `moon --version` printed
@@ -4593,6 +4633,32 @@ mod tests {
         let argv = super::exec_argv(&targets, 2, false, true);
         assert_eq!(argv[..2], ["moon", "--otel"]);
         assert_eq!(argv[argv.len() - 3..], ["--concurrency", "2", "--force"]);
+    }
+
+    /// A plugin that only a registry has fails in words that name it, say
+    /// that it comes from a registry and what to write instead, for a tool
+    /// that wraps its own words in a frame; another failure gets none.
+    #[test]
+    fn a_plugin_at_a_registry_is_refused_in_words_that_say_what_to_write() {
+        let said = "Error: plugin::loader::registry::load_failure\n\n  \
+                    × Failed to load plugin from ghcr.io/acme/tools/made_tool:0.4.3\n  \
+                    │ registry.\n  \
+                    ├─▶ error sending request for url (https://ghcr.io/v2/acme/tools/\n  \
+                    │   made_tool/manifests/0.4.3)\n  \
+                    ├─▶ client error (Connect)\n  \
+                    ╰─▶ bad certificate format\n";
+        let reason = registry_refused(said.as_bytes()).unwrap();
+        for part in [
+            "the plugin ghcr.io/acme/tools/made_tool:0.4.3 comes from a registry",
+            "`.prototools`",
+            "`.moon/toolchains.yml`",
+            "the https:// address of its .wasm file",
+        ] {
+            assert!(reason.contains(part), "{part}: {reason}");
+        }
+        let missing = said.replace("bad certificate format", "manifest unknown");
+        assert_eq!(registry_refused(missing.as_bytes()), None);
+        assert_eq!(registry_refused(b"bad certificate format"), None);
     }
 
     #[test]

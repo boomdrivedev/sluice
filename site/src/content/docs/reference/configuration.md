@@ -89,11 +89,11 @@ With that owner, sluice also sets `MOON_PLUGINS_USE_URL_DIST` and
 `PROTO_PLUGINS_USE_URL_DIST` to `true`: each plugin comes from its release
 on GitHub, not from the registry at ghcr.io. On macOS the tools' registry
 client checks a certificate through the system's key store, which no step
-reaches, so a plugin from a registry fails there with `bad certificate
-format`. That holds for a mirror, and for a plugin that `.prototools`
-itself names at a registry: name the plugin by its `https://` address, or
-fetch it once outside sluice, and runs find it in the cache. Where the
-host names a mirror as the owner, sluice leaves the two variables out;
+reaches, so a plugin that has to come from a registry fails there, and the
+failure names it. That holds for a mirror, and for a plugin that
+`.prototools` or `.moon/toolchains.yml` itself names at a registry: write
+the `https://` address of the plugin's `.wasm` file there instead. Where
+the host names a mirror as the owner, sluice leaves the two variables out;
 where the `toolchain` names one, have it set them to `false`.
 
 A combination that affects none of its branch's required tasks runs

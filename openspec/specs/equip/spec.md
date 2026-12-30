@@ -370,6 +370,23 @@ computer than a check does
   hand with the network, both in
   `crates/sluice/tests/end_to_end/processes.rs`)
 
+### Requirement: A plugin that only a registry has is refused in clear words
+
+Where proto or moon fails on macOS because it asked a registry for a plugin,
+the step's words, or the runner's error, SHALL name the plugin, say that it
+comes from a registry and that no run there can fetch one from it, and say
+to write the `https://` address of its `.wasm` file instead, before what the
+tool printed.
+
+#### Scenario: A repository's own plugin at a registry
+
+- **WHEN** a tool's error stream says that it failed to load a plugin from a
+  registry, with `bad certificate format`
+- **THEN** the words name the plugin and what to write instead, and another
+  failure of the tool gets none of them
+  (`a_plugin_at_a_registry_is_refused_in_words_that_say_what_to_write` in
+  `crates/sluice/src/profiles/moon.rs`)
+
 ### Requirement: Another owner of the plugins wins over sluice's
 
 A value that the host sets for `MOON_BUILTIN_REGISTRY_NAMESPACE`,
