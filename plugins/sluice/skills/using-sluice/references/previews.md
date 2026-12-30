@@ -64,8 +64,10 @@ However a preview goes (released, its command failed, its checkout removed by
 hand, or its failed release accepted), sluice first ends every process that
 its command left running, then runs the release command where one runs. A
 `kill` in that command which finds nothing is a success, so it must not fail
-the release. sluice then removes what the release
-command left in the host's container engine, before its ports go: every
+the release; nor must one that asks a server to stop and gets no answer. The
+release names each process it ends. One it can't end keeps the preview, until
+`--accept-failure` frees it and names what still runs. sluice then removes
+what the release command left in the host's container engine, before its ports go: every
 container that mounts its checkout or `SLUICE_TMP`, publishes one of its
 ports, or carries the label `sluice.place=$SLUICE_PLACE`. Others are left
 alone. Label a container that mounts and publishes nothing of the preview's.

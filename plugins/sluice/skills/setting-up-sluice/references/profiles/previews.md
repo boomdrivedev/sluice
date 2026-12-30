@@ -50,10 +50,14 @@ timeout = "10m"                    # default: the branch's timeout
   was removed by hand, or whose failed release was accepted.
 - sluice ends what the preview's command left running before the release
   command runs, so a `kill` by a pid file or `devenv processes down` finds
-  nothing. "Already ended" is a success of such a script: end the line with
+  nothing, and a call that asks a server to stop over its socket or port gets
+  no answer. "Already ended" is a success of such a script: end the line with
   `|| true`, or the release fails.
-- A server that several previews share is not started from a preview's
-  command: it ends with the preview that started it.
+- Whatever the preview's command is first to wake ends with the preview, for
+  everybody: a server that several previews share, a terminal multiplexer's
+  server, a file watcher, a compiler's cache, a container engine's machine.
+  Start each before the preview, outside its command. sluice's own host
+  process goes on.
 - A container sluice cannot remove keeps the preview and its ports, and
   `sluice release` names it.
 - `[tests] release` is every place's release command: it runs after each

@@ -129,10 +129,16 @@ When a preview goes, sluice first ends every process its command left
 running, however long ago it started: it asks each to end, waits up to ten
 seconds, then kills it. It finds them by the `SLUICE_PREVIEW` they
 inherited, and by the process groups it wrote down while the command ran.
-So don't start a server that several previews share from a preview's
-command: it ends with the preview that started it. A process that clears
-its environment and leaves its group within a tenth of a second can escape
-on macOS.
+The release says each one, by its number and its program. A process that
+clears its environment and leaves its group within a tenth of a second can
+escape on macOS.
+
+**Anything the command is first to wake counts as the preview's**, and ends
+for everybody when the preview goes: a terminal multiplexer's server, an
+editor, a file watcher, a compiler's cache such as `sccache`, or the
+machine a container engine runs in. Start what others share before the
+preview, outside its command. sluice's own host process is the exception:
+it carries no `SLUICE_PREVIEW`, whoever wakes it, and its checks go on.
 
 `[tests] release` is the preview's release command. It runs next, with the
 same environment, and removes what another process holds, such as
@@ -144,8 +150,16 @@ nothing must not fail it.
 kill "$(cat "$SLUICE_TMP/server.pid")" 2>/dev/null || true
 ```
 
-A process that still runs after it was killed keeps the preview, and
-`sluice release` names it. A preview that was started by a sluice that
+The same goes for a release command that asks a live server, or a process
+manager, to stop over its socket or port: nothing answers there any more.
+Let that call fail, or drop it. Work that needs the server up, such as
+saving its data, belongs in the preview's command or in the server's own
+answer to `SIGTERM`.
+
+A process that still runs after it was killed, or that sluice may not end,
+keeps the preview, and `sluice release` names it.
+`sluice release <preview> --accept-failure` frees the preview all the same
+and names what still runs, by number, for you to end. A preview that was started by a sluice that
 didn't write any of this down is released by its command alone. If that
 fails, the refusal names what still runs, by number, for you to end.
 

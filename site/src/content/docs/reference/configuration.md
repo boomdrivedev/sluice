@@ -308,7 +308,8 @@ ask the server, or the process manager that keeps it, over its own socket or
 port. A release command that fails on macOS says so after what it printed. One
 that passes over the refusal, as `kill … || true` does, counts as released
 and leaves the server running. A preview's servers are the exception: sluice
-[ends them itself](/guides/previews/) before the release command runs.
+[ends them itself](/guides/previews/) before the release command runs, so
+that command finds no server to ask, and must not fail for it.
 
 A test that needs an `ssh-agent` starts one of its own at a
 socket in its scratch directory: `ssh-agent -a "$SLUICE_TMP/agent.sock"`.
