@@ -1289,6 +1289,8 @@ fn a_real_fetch_with_an_empty_home_starts_in_the_sandbox_or_out_of_it() {
             .expect("proto on the PATH");
         // proto itself, and where it fails the log that it leaves in the
         // checkout, among the words of the step.
+        // proto asks git for a tool's versions, and the tests' own git reaches
+        // no remote.
         let toolchain = |own: &Path| {
             let bin = own.join("bin");
             std::fs::create_dir_all(&bin).unwrap();
@@ -1303,7 +1305,8 @@ fn a_real_fetch_with_an_empty_home_starts_in_the_sandbox_or_out_of_it() {
             let own = own.display();
             format!(
                 "#!/bin/sh\necho 'export PROTO_HOME=\"{own}/proto\" MOON_HOME=\"{own}/moon\" \
-                 PATH=\"{own}/bin:{own}/proto/bin:{own}/proto/shims:$PATH\"'\n"
+                 PATH=\"{own}/bin:{own}/proto/bin:{own}/proto/shims:$PATH\" \
+                 GIT_CONFIG_GLOBAL=/dev/null'\n"
             )
         };
         let toolchains = format!(
