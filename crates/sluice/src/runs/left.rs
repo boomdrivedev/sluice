@@ -422,7 +422,7 @@ fn running(
 }
 
 /// `found` in words: each number and its program.
-fn said(found: &[Running]) -> String {
+pub(crate) fn said(found: &[Running]) -> String {
     let each: Vec<String> = found
         .iter()
         .map(|p| format!("{} {}", p.pid, p.program))
@@ -501,6 +501,43 @@ fn carrying(words: &BTreeSet<String>, pids: &[i32]) -> Vec<Running> {
             })
         })
         .collect()
+}
+
+/// Each process of the host, this one aside, whose working folder is
+/// `folder` or lies in it: what still holds the folder open once its release
+/// ended what sluice started there. Left out are the process `caller` and
+/// each that it descends from, the shell or the agent that asks among them,
+/// and a host process of sluice's with what descends from it. One whose
+/// working folder the host hides is not found.
+pub(crate) fn standing_in(folder: &Path, caller: Option<i32>) -> Vec<Running> {
+    use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
+    let mut asks = BTreeSet::from([std::process::id() as i32]);
+    let mut at = caller;
+    while let Some(pid) = at.filter(|pid| *pid > 1 && asks.insert(*pid)) {
+        at = crate::protect::parent(pid);
+    }
+    let mut system = System::new();
+    let kind = ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always);
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    let mut found: Vec<Running> = system
+        .processes()
+        .iter()
+        .filter(|(_, p)| {
+            p.thread_kind().is_none()
+                && p.status() != ProcessStatus::Zombie
+                && p.cwd().is_some_and(|cwd| cwd.starts_with(folder))
+        })
+        .filter_map(|(pid, p)| {
+            Some(Running {
+                pid: i32::try_from(pid.as_u32()).ok()?,
+                start: p.start_time(),
+                program: p.name().to_string_lossy().into_owned(),
+            })
+        })
+        .filter(|p| !asks.contains(&p.pid) && !of_a_host(p.pid, &super::System))
+        .collect();
+    found.sort_by_key(|p| p.pid);
+    found
 }
 
 /// Each process that runs in the group `id`, this one aside.
@@ -788,6 +825,36 @@ mod tests {
         if std::env::var_os(WAITS).is_some() {
             let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
         }
+    }
+
+    /// A child whose working folder lies in a folder holds it, and neither
+    /// does one of another folder, nor one that asks for the release.
+    #[test]
+    fn a_child_in_a_folder_is_named_but_for_the_one_that_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = std::fs::canonicalize(dir.path()).unwrap();
+        let (held, other) = (folder.join("held"), folder.join("held-not"));
+        std::fs::create_dir_all(held.join("deep")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let mut children = [held.join("deep"), other].map(|cwd| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "runs::left::tests::a_child_waits_for_its_end"])
+                .env(WAITS, "1")
+                .current_dir(cwd)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        });
+        let pid = children[0].id() as i32;
+        let found = standing_in(&held, None);
+        let asked = standing_in(&held, Some(pid));
+        for child in &mut children {
+            let _ = child.kill();
+            child.wait().unwrap();
+        }
+        assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), [pid]);
+        assert!(asked.is_empty(), "{asked:?}");
     }
 
     /// The system's own read finds a child by its mark, and by its group,

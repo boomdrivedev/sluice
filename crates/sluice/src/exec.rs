@@ -69,6 +69,13 @@ pub trait Host {
     fn working_copy(&self, dir: &str) -> Result<Option<String>> {
         self.worktree(dir).map(Some)
     }
+    /// On macOS, each process that still has its working folder in
+    /// `worktree`, but for the one that asks and what it descends from: once
+    /// a release ended what sluice started there, what a person started by
+    /// hand. None on a host that cannot tell.
+    fn standing_in(&self, _worktree: &str) -> Vec<crate::runs::left::Running> {
+        Vec::new()
+    }
     /// The host's lock over its session runs' records, held until dropped.
     fn lock_sessions(&self) -> Result<Box<dyn Any>>;
     /// Record `run` as running, under the lock `held`.
@@ -1422,6 +1429,10 @@ fn unheard(recorded: &Recorded) -> anyhow::Error {
 /// release` only where that policy names no release command, or where `dir`
 /// is in no worktree of the repository; a default branch or a policy that
 /// cannot be read fails it.
+///
+/// On macOS, what a person started in the worktree by hand is never ended.
+/// Where it still has the worktree as its folder once the release is done,
+/// it is named after the answer, by its number and its program.
 pub fn release(
     s: &Sluice<'_>,
     host: &dyn Host,
@@ -1439,6 +1450,21 @@ pub fn release(
             accepted: false,
             failed: None,
         })
+    };
+    let still = |out: &mut dyn Write, worktree: &str| -> Result<()> {
+        let found = host.standing_in(worktree);
+        if found.is_empty() {
+            return Ok(());
+        }
+        say(
+            out,
+            json,
+            &format!(
+                "still running in {worktree}, and not sluice's to end: {}; end each by its \
+                 number before you remove the worktree",
+                crate::runs::left::said(&found)
+            ),
+        )
     };
     // A folder that has gone has nothing to release.
     let Ok(named) = host.worktree(dir) else {
@@ -1481,6 +1507,7 @@ pub fn release(
                         ),
                     )?;
                 }
+                still(out, &worktree)?;
                 return Ok(Release {
                     worktree,
                     released: freed,
@@ -1559,13 +1586,16 @@ pub fn release(
         host.end_session(&worktree)?;
     }
     if nothing_run {
-        return nothing(out, &worktree);
+        let release = nothing(out, &worktree)?;
+        still(out, &worktree)?;
+        return Ok(release);
     }
     say(
         out,
         json,
         &format!("released {worktree}: its runs ended, the release command run, its ports free"),
     )?;
+    still(out, &worktree)?;
     Ok(Release {
         worktree,
         released: true,

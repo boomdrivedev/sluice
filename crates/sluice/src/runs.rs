@@ -1003,12 +1003,15 @@ impl Runs {
         self.root.join(flat_name(place)).join("release")
     }
 
-    /// End every run of the session's place `place`, run the release
-    /// command once as `with` says, and remove them all.
+    /// End every run of the session's place `place` and what their commands
+    /// left running, run the release command once as `with` says, and remove
+    /// them all. One that cannot be ended is an error, and runs no command.
     pub fn remove_all_with(&self, place: &str, with: ReleaseWith) -> Result<()> {
         assert!(is_session(place), "{place} is no session's place");
         let parent = self.root.join(flat_name(place));
         let runs = self.end_all(place)?;
+        // What an agent's commands left running, before its release command.
+        let marked = self.end_left(place, runs.iter().map(|(_, dir)| dir.as_path()))?;
         match with {
             ReleaseWith::LastRun => {
                 if let Some((_, last)) = runs
@@ -1020,7 +1023,11 @@ impl Runs {
                 }
             }
             ReleaseWith::Fresh(None) => {}
-            ReleaseWith::Fresh(Some(request)) => {
+            ReleaseWith::Fresh(Some(mut request)) => {
+                // Its refusal says what had ended before it ran.
+                if let Some(mark) = marked {
+                    mark.give(&mut request.env);
+                }
                 let dir = self.release_dir(place);
                 std::fs::create_dir_all(&dir)
                     .with_context(|| format!("creating {}", dir.display()))?;
@@ -1035,7 +1042,7 @@ impl Runs {
     /// running no release command.
     pub fn discard_all(&self, place: &str) -> Result<()> {
         assert!(is_session(place), "{place} is no session's place");
-        self.end_all(place)?;
+        self.end_all_freeing(place)?;
         remove_dir(&self.root.join(flat_name(place)))
     }
 
@@ -1050,6 +1057,15 @@ impl Runs {
         for (_, dir) in &runs {
             self.let_go(dir, until)?;
         }
+        Ok(runs)
+    }
+
+    /// [`Runs::end_all`] of a place that is freed whatever still runs: what
+    /// the commands of its runs left ends too, and what of it sluice cannot
+    /// end is said, as [`Runs::end_freeing`] says it.
+    fn end_all_freeing(&self, place: &str) -> Result<Vec<(u64, PathBuf)>> {
+        let runs = self.end_all(place)?;
+        self.end_left_freeing(place, runs.iter().map(|(_, dir)| dir.as_path()));
         Ok(runs)
     }
 
@@ -1088,7 +1104,7 @@ impl Runs {
         let mut request = request.clone();
         // A mark of its own, by which its place's release finds what it left
         // running. A preview's has the preview's.
-        if self.marks && !is_session(name) && left::Mark::of(&request.env).is_none() {
+        if self.marks && left::Mark::of(&request.env).is_none() {
             left::Mark::new().give(&mut request.env);
         }
         write_atomic(&dir.join("request.json"), &serde_json::to_vec(&request)?)?;
@@ -1313,7 +1329,7 @@ impl Runs {
     /// directory.
     fn end_whole(&self, name: &str) -> Result<PathBuf> {
         let dir = self.end_run(name)?;
-        self.end_left(name, &dir)?;
+        self.end_left(name, [dir.as_path()])?;
         Ok(dir)
     }
 
@@ -1322,12 +1338,7 @@ impl Runs {
     /// program, for a person to end.
     fn end_freeing(&self, name: &str) -> Result<PathBuf> {
         let dir = self.end_run(name)?;
-        if let Err(e) = self.end_left(name, &dir) {
-            crate::telemetry::say(&format!(
-                "sluice: the place {name} is freed all the same: {e:#}; end what still runs by \
-                 its number"
-            ));
-        }
+        self.end_left_freeing(name, [dir.as_path()]);
         Ok(dir)
     }
 
@@ -1340,18 +1351,45 @@ impl Runs {
         Ok(dir)
     }
 
-    /// End what the command of the run in `dir`, of the place `name`, left
-    /// running ([`left::end`]); nothing for a run with no mark.
-    fn end_left(&self, name: &str, dir: &Path) -> Result<()> {
-        let Some(request) = request_of(dir)? else {
-            return Ok(());
-        };
-        let Some(mark) = left::Mark::of(&request.env) else {
-            return Ok(());
-        };
-        let grace = Duration::from_secs(request.grace);
-        let left = [(dir.to_path_buf(), mark)];
-        left::end(name, &left, grace, &*self.processes)
+    /// End what the commands of the runs in `dirs`, of the place `name`,
+    /// left running, all of them at once ([`left::end`]): nothing for a run
+    /// with no mark, and a request that does not read is said and passed
+    /// over. The mark of the last run that has one.
+    fn end_left<'a>(
+        &self,
+        name: &str,
+        dirs: impl IntoIterator<Item = &'a Path>,
+    ) -> Result<Option<left::Mark>> {
+        let (mut left, mut grace) = (Vec::new(), Duration::ZERO);
+        for dir in dirs {
+            let request = match request_of(dir) {
+                Ok(Some(request)) => request,
+                Ok(None) => continue,
+                Err(e) => {
+                    crate::telemetry::say(&format!(
+                        "sluice: the place {name}: {e:#}, so what its run left is not looked for"
+                    ));
+                    continue;
+                }
+            };
+            if let Some(mark) = left::Mark::of(&request.env) {
+                grace = grace.max(Duration::from_secs(request.grace));
+                left.push((dir.to_path_buf(), mark));
+            }
+        }
+        left::end(name, &left, grace, &*self.processes)?;
+        Ok(left.pop().map(|(_, mark)| mark))
+    }
+
+    /// [`Runs::end_left`] of a place that is freed all the same: what still
+    /// runs is said, by number and program, for a person to end.
+    fn end_left_freeing<'a>(&self, name: &str, dirs: impl IntoIterator<Item = &'a Path>) {
+        if let Err(e) = self.end_left(name, dirs) {
+            crate::telemetry::say(&format!(
+                "sluice: the place {name} is freed all the same: {e:#}; end what still runs by \
+                 its number"
+            ));
+        }
     }
 
     /// End the run of the place `name` and remove its directory, as
@@ -1378,7 +1416,7 @@ impl Runs {
     /// [`Runs::discard`].
     pub fn release_gone(&self, name: &str, cwd: &Path) -> Result<bool> {
         let dirs = if is_session(name) && session_run(name).is_none() {
-            let runs = self.end_all(name)?;
+            let runs = self.end_all_freeing(name)?;
             runs.into_iter().rev().map(|(_, d)| d).collect()
         } else {
             vec![self.end_freeing(name)?]
@@ -4292,6 +4330,62 @@ mod tests {
             assert!(said.contains("4301 program"), "{said}");
             assert_eq!(host.released().len(), 1, "its release command ran");
             assert!(runs.dir(names[1]).exists(), "its place is kept");
+        })
+    }
+
+    /// What each command of an agent left in its worktree ends with the
+    /// worktree's release, before the release command and in one look at the
+    /// host's processes; a process with no mark, as a person starts one,
+    /// goes on. A release that fails is told that what was left has ended.
+    #[test]
+    fn a_worktrees_release_ends_what_each_of_its_runs_left() {
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "left-session");
+            let place = root.join("place");
+            let name = "session//work/agent-a";
+            let started = || {
+                let (runs, host) = faked(&root);
+                let runs = runs.marking();
+                for pid in [4201, 4301] {
+                    let run = runs.next_run(name).unwrap();
+                    let req = releasing(&place, "scripts/dev-up", "echo old");
+                    runs.start(&run, &req, unroomed()).unwrap();
+                    let env = runs.request(&run).unwrap().env;
+                    host.has(pid, START, pid);
+                    host.marks(pid, &format!("SLUICE_RUN_ID={}", env["SLUICE_RUN_ID"]));
+                }
+                host.has(4401, START, 4401);
+                (runs, host)
+            };
+            let fresh = || ReleaseWith::Fresh(Some(releasing(&place, "true", "scripts/down")));
+            let ended = ["SIGTERM 4201", "SIGTERM 4301"];
+
+            let (runs, host) = started();
+            runs.remove_all_with(name, fresh()).unwrap();
+            let log = host.log();
+            assert_eq!(log[2..4], ended);
+            assert_eq!(log[4..], ["release /bin/sh -c scripts/down"]);
+            // Each environment once, and again at the look that decides.
+            assert_eq!(host.reads(), [vec![4201, 4301, 4401], vec![4401]]);
+
+            let (runs, host) = started();
+            host.answering(1, "no such process");
+            let said = format!("{:#}", runs.remove_all_with(name, fresh()).unwrap_err());
+            assert!(said.contains("has ended already"), "{said}");
+            // Asked again, there is nothing left to end.
+            runs.remove_all_with(name, fresh()).unwrap();
+            assert_eq!(host.released().len(), 2);
+
+            // One that stays keeps the place, and is named where it is freed.
+            let (runs, host) = started();
+            host.refuses(4301);
+            let said = format!("{:#}", runs.remove_all_with(name, fresh()).unwrap_err());
+            assert!(said.contains("4301 program"), "{said}");
+            assert!(host.released().is_empty(), "the release command ran");
+            let (freed, said) = crate::telemetry::capturing(|| runs.discard_all(name));
+            freed.unwrap();
+            let named = said.iter().any(|l| l.contains("is freed all the same"));
+            assert!(named, "{said:?}");
         })
     }
 

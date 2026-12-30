@@ -850,6 +850,13 @@ impl crate::exec::Host for Bound {
         }
     }
 
+    fn standing_in(&self, worktree: &str) -> Vec<crate::runs::left::Running> {
+        match cfg!(target_os = "macos") {
+            true => crate::runs::left::standing_in(Path::new(worktree), crate::caller::process()),
+            false => Vec::new(),
+        }
+    }
+
     fn lock_sessions(&self) -> Result<Box<dyn std::any::Any>> {
         Ok(Box::new(self.tests.host_sessions()?.lock()?))
     }

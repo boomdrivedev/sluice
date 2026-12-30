@@ -36,6 +36,55 @@ program.
   (`a_candidates_release_ends_what_its_check_left_and_no_others` in
   `crates/sluice/src/runs.rs`)
 
+### Requirement: What an agent's commands left in a worktree ends with its release
+
+On macOS, before the release command of a worktree's place, `sluice
+release` SHALL end, in the same way, each process that any run there left
+in a session or a group of its own. One that it cannot end SHALL hold the
+place. Where the worktree is gone, or the operator accepts the failure,
+sluice SHALL end them too, name each that stays and free the place
+(`a-release-ends-everything-started-in-its-place@982f76710ebc`).
+
+#### Scenario: Two servers and a person's
+
+- **WHEN** two `sluice exec` commands each left a server in a worktree, a
+  person started a third there by hand, and the worktree is released
+- **THEN** the first two have ended before the release command runs, and
+  the third goes on
+  (`a_worktrees_release_ends_what_its_agents_commands_left_and_no_persons`
+  in `crates/sluice/tests/end_to_end/processes.rs`)
+
+#### Scenario: Many runs
+
+- **WHEN** a worktree with more than one run is released
+- **THEN** each look reads the host's processes once for all of them, and
+  the environments only of processes that are new since the last look
+  (`a_worktrees_release_ends_what_each_of_its_runs_left` in
+  `crates/sluice/src/runs.rs`)
+
+### Requirement: A worktree's release names what a person still runs there
+
+On macOS, once `sluice release` has released a worktree or found nothing
+to release there, it SHALL name each process whose working folder is still
+in the worktree, by its number and its program, and end none of them. It
+SHALL leave out the process that asks, those that it descends from, and
+sluice's host process. The document of `--json` SHALL stay as it is.
+
+#### Scenario: A server started by hand
+
+- **WHEN** a person's `node` and `vim` run in a worktree that is released
+- **THEN** a line after the answer names both, and `--json` prints it to
+  stderr
+  (`a_release_names_what_a_person_still_runs_in_the_worktree` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+#### Scenario: The shell that asks
+
+- **WHEN** the process that asks stands in the worktree itself
+- **THEN** it is not named
+  (`a_child_in_a_folder_is_named_but_for_the_one_that_asks` in
+  `crates/sluice/src/runs/left.rs`)
+
 ### Requirement: Each run on macOS has a mark of its own
 
 On macOS each run but a preview's SHALL be given `SLUICE_RUN_ID`, an id
