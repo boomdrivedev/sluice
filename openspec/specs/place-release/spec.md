@@ -2,12 +2,60 @@
 
 ## Purpose
 Says what happens when sluice releases a checkout it made or a
-worktree's place it adopted: a release that fails holds the checkout,
-never the branch or its host's claims, and a checkout whose working
-copy is gone has its stored release run once and is freed whatever it
-did (123, 81, 25, 34).
+worktree's place it adopted: what was started there ends first, a
+release that fails holds the checkout, never the branch or its host's
+claims, and a checkout whose working copy is gone has its stored release
+run once and is freed whatever it did (123, 81, 25, 34).
 
 ## Requirements
+
+### Requirement: What a combination's check left running ends before its release command
+
+On macOS, before the release command of a combination's checkout, sluice
+SHALL itself, outside the sandbox, end each process that the checkout's
+run left in a session or a group of its own, as it ends
+[a preview's](../preview-release/spec.md)
+(`nothing-started-in-a-candidates-place-outlives-it@588ea40f6978`). One
+that it cannot end SHALL fail the release, named by its number and its
+program.
+
+#### Scenario: Two combinations, each with a server
+
+- **WHEN** a check of each of two combinations left a server in a session
+  of its own, and the first one's checkout is released
+- **THEN** the first server has ended before the release command ran, and
+  the second goes on until its own checkout is released
+  (`a_candidates_release_ends_the_server_its_check_left_and_no_others` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
+
+#### Scenario: A server that cannot be ended
+
+- **WHEN** a process that the check left goes on after `SIGKILL`
+- **THEN** the release fails naming it, its release command does not run,
+  and the checkout is held
+  (`a_candidates_release_ends_what_its_check_left_and_no_others` in
+  `crates/sluice/src/runs.rs`)
+
+### Requirement: Each run on macOS has a mark of its own
+
+On macOS each run but a preview's SHALL be given `SLUICE_RUN_ID`, an id
+that no other run has, which every process of the run inherits. A release
+SHALL take as a run's only a process that has the run's id, or that runs
+in a process group written down beside the run while its command ran. No
+program of sluice's own SHALL carry the id on.
+
+#### Scenario: Two runs
+
+- **WHEN** two runs start
+- **THEN** each has an id of its own (`each_run_has_a_mark_of_its_own` in
+  `crates/sluice/src/runs/left.rs`)
+
+#### Scenario: A check of many groups
+
+- **WHEN** a process group that a check made ends while the check runs
+- **THEN** its file goes, and the file of one that still runs stays
+  (`a_group_that_ended_under_its_command_is_let_go` in
+  `crates/sluice/src/runs.rs`)
 
 ### Requirement: A failed release holds its checkout, named with what failed
 

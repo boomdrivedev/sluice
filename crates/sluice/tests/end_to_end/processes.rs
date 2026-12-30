@@ -2398,12 +2398,12 @@ fn a_check_takes_no_task_port_of_a_process_outside_its_run() {
     });
 }
 
-/// On macOS a release command is a run of its own: it ends no server that a
-/// check left running by its process ID, and its failure says how to stop
-/// one.
+/// On macOS sluice ends the server that a check left in a session of its own
+/// before the release command runs. One that signals it all the same, and
+/// fails for it, is told that the server has ended already.
 #[cfg(all(feature = "tools", target_os = "macos"))]
 #[test]
-fn a_release_command_ends_no_server_by_its_process_id_and_says_how() {
+fn a_release_command_that_signals_an_ended_server_is_told_so() {
     support::in_kit(|kit| {
         use crate::support::{moon_checks, run_to_its_end, Repo};
         use sluice_seams::{Limits, Outcome, Setting};
@@ -2411,29 +2411,37 @@ fn a_release_command_ends_no_server_by_its_process_id_and_says_how() {
         sluice::credentials::prepare().unwrap();
         let checks = moon_checks(&kit, &repo.dir().join(".git"));
         for kind in ["open", "sandbox"] {
-            let leaves = "/usr/bin/perl -MPOSIX -e 'fork and exit; POSIX::setsid(); \
-                          open F, \">\", \"$ENV{SLUICE_TMP}/server.pid\"; print F $$; close F; \
-                          exec \"sleep\", \"300\"'; \
-                          until [ -s \"$SLUICE_TMP/server.pid\" ]; do sleep 0.1; done";
-            let mut tests = command_tests(leaves, None);
+            let name = format!("{kind}-left");
+            let kept = checks.runs().dir(&name).join("left");
+            let leaves = leaves_a_server(
+                "sleep 300",
+                "$SLUICE_TMP/server.pid",
+                &kept.display().to_string(),
+            );
+            let mut tests = command_tests(&leaves, None);
             tests.insert(
                 "release".into(),
                 Setting::Text("kill -TERM \"$(cat \"$SLUICE_TMP/server.pid\")\"".into()),
             );
-            let mut req = run_request(&repo, &format!("{kind}-left"), tests);
+            let mut req = run_request(&repo, &name, tests);
             req.limits = Limits {
                 executor: Some(kind.into()),
                 ..Limits::default()
             };
+            let named = req.place.tmp.join("server.pid");
+            let left = Server(named.clone());
             let (run, report) = run_to_its_end(&checks, &req);
-            let server = Pid::from_raw(number(&req.place.tmp.join("server.pid")));
-            let released = checks.runs().remove(&run.0);
-            // The test ends the server, which it may, so it was still there.
-            let ended = kill(server, nix::sys::signal::Signal::SIGTERM);
             assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{kind}");
-            let said = format!("{:#}", released.unwrap_err());
-            assert!(said.contains("have it ask the server"), "{kind}: {said}");
-            assert_eq!(ended, Ok(()), "{kind}: the release ended the server");
+            let server = number(&named);
+            assert!(!group_gone(server), "{kind}: the server ended early");
+            let said = format!("{:#}", checks.runs().remove(&run.0).unwrap_err());
+            assert!(said.contains("has ended already"), "{kind}: {said}");
+            assert!(!said.contains("have it ask the server"), "{kind}: {said}");
+            until_group_gone(server);
+            // Its number is let go: nothing of the test's is ended by it.
+            std::fs::remove_file(&named).unwrap();
+            drop(left);
+            checks.runs().discard(&run.0).unwrap();
         }
     });
 }

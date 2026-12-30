@@ -15,9 +15,10 @@ use sluice::{run, Cli, Command, Driven, Following, Pause, Skipped, Sleep};
 use sluice_core::{Clock, SystemClock};
 
 fn main() {
-    // A host process that a preview's server starts is no process of the
-    // preview's, and its release ends none of it.
-    sluice::host_process::environment::leave_the_preview();
+    // A host process that a process of a run starts, a preview's server or an
+    // agent's command, is none of the run's, and the release of its place
+    // ends none of it.
+    sluice::host_process::environment::leave_the_run();
     // What a `sluice run` this process started afresh from handed it, read
     // first, before any thread or child starts, and taken out of the
     // environment so no child inherits it.

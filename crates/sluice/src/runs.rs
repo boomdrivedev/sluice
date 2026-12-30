@@ -26,9 +26,9 @@
 //!                  written before it holds `lock`
 //!   pgid           the command's process group, once it is spawned, and
 //!                  what tells its processes from later ones ([`groups`])
-//!   left/<group>   for a preview, each group of its own that a process of
-//!                  the command made, as `pgid` names the command's
-//!                  ([`left`])
+//!   left/<group>   on macOS, and for a preview, each group of its own that
+//!                  a process of the command made and that still runs, as
+//!                  `pgid` names the command's ([`left`])
 //!   out.log        the command's stdout and stderr
 //!   out.times      when out.log grew: `<length> <time>` a line
 //!   result.json    how it ended, and what its checks measured; written
@@ -75,9 +75,11 @@
 //! [`Runs::discard`] and [`Runs::discard_all`] end and remove a place's
 //! runs, running no release.
 //!
-//! What a preview's command left running in a session or a group of its own
-//! is ended once its run has, before its release command: a release command
-//! signals nothing outside itself, so it could end none of it ([`left`]).
+//! What a run's command left running in a session or a group of its own is
+//! ended once the run has, before the release command: a release command
+//! signals nothing outside itself, so it could end none of it. It is told by
+//! a mark that [`Runs::start`] gives each run on macOS, where a process can
+//! leave the run that started it ([`left`]).
 //!
 //! While the command runs, the supervisor reads its processes about once a
 //! second, and writes what each check measured, its CPU time and its peak
@@ -95,7 +97,7 @@
 //! say what to run, and the place seam's profiles end a place's run
 //! through [`Runs::end`] before they remove the place.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -259,6 +261,9 @@ pub struct Runs {
     /// The child call that each program its runs' places run goes through,
     /// as what builds the profiles gives it.
     programs: crate::programs::Programs,
+    /// Whether each run is given a mark of its own, by which what it left
+    /// running is found: on macOS. On Linux a run holds what it starts.
+    marks: bool,
 }
 
 /// What sluice does to processes and to time: [`Runs`] starts a run's
@@ -283,9 +288,12 @@ pub trait Processes: Send + Sync {
     /// Whether the process `pid` is sluice's host process, in a group of its
     /// own ([`groups::is_host`]).
     fn is_host(&self, pid: i32) -> bool;
-    /// Each process, this one aside, whose environment holds `word`, a
-    /// variable and its value. Only what `known` tells nothing of is read.
-    fn marked(&self, word: &str, known: &mut left::Known) -> Vec<left::Running>;
+    /// The parent of the process `pid`, where it runs.
+    fn parent(&self, pid: i32) -> Option<i32>;
+    /// Each process, this one aside, whose environment holds one of `words`,
+    /// each a variable and its value. Only what `known` tells nothing of is
+    /// read.
+    fn marked(&self, words: &BTreeSet<String>, known: &mut left::Known) -> Vec<left::Running>;
     /// Each process that runs in the group `pgid`, this one aside.
     fn in_group(&self, pgid: i32) -> Vec<left::Running>;
     /// Send `signal` to `process`, where the one that was found still has
@@ -888,8 +896,12 @@ impl Processes for System {
         groups::is_host(pid)
     }
 
-    fn marked(&self, word: &str, known: &mut left::Known) -> Vec<left::Running> {
-        left::marked(word, known)
+    fn parent(&self, pid: i32) -> Option<i32> {
+        crate::protect::parent(pid)
+    }
+
+    fn marked(&self, words: &BTreeSet<String>, known: &mut left::Known) -> Vec<left::Running> {
+        left::marked(words, known)
     }
 
     fn in_group(&self, pgid: i32) -> Vec<left::Running> {
@@ -922,6 +934,7 @@ impl Runs {
             start_within: Duration::from_secs(60),
             processes: Arc::new(System),
             programs,
+            marks: cfg!(target_os = "macos"),
         }
     }
 
@@ -932,10 +945,19 @@ impl Runs {
     }
 
     /// The same runs, their supervisors, release commands, groups and
-    /// waits those of `processes`: a unit test's fake.
+    /// waits those of `processes`: a unit test's fake. They are given no
+    /// mark on any system, but by [`Runs::marking`].
     #[cfg(test)]
     pub(crate) fn with_processes(mut self, processes: Arc<dyn Processes>) -> Self {
         self.processes = processes;
+        self.marks = false;
+        self
+    }
+
+    /// The same runs, each given a mark of its own, as on macOS.
+    #[cfg(test)]
+    pub(crate) fn marking(mut self) -> Self {
+        self.marks = true;
         self
     }
 
@@ -1063,7 +1085,13 @@ impl Runs {
             self.clear(name)?;
         }
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-        write_atomic(&dir.join("request.json"), &serde_json::to_vec(request)?)?;
+        let mut request = request.clone();
+        // A mark of its own, by which its place's release finds what it left
+        // running. A preview's has the preview's.
+        if self.marks && !is_session(name) && left::Mark::of(&request.env).is_none() {
+            left::Mark::new().give(&mut request.env);
+        }
+        write_atomic(&dir.join("request.json"), &serde_json::to_vec(&request)?)?;
         let mut cmd = self.programs.command(&self.program);
         cmd.arg("supervise")
             .arg(&dir)
@@ -1280,9 +1308,9 @@ impl Runs {
     }
 
     /// End the run of the place `name`, which is no whole session's, and
-    /// wait for its supervisor to let go of it; then end what a preview's
-    /// command left running, before anything else of its release
-    /// ([`left::end`]). Its directory.
+    /// wait for its supervisor to let go of it; then end what its command
+    /// left running, before anything else of its release ([`left::end`]). Its
+    /// directory.
     fn end_whole(&self, name: &str) -> Result<PathBuf> {
         let dir = self.end_run(name)?;
         self.end_left(name, &dir)?;
@@ -1312,20 +1340,24 @@ impl Runs {
         Ok(dir)
     }
 
-    /// End what the command of a preview, whose run is in `dir`, left
-    /// running ([`left::end`]).
+    /// End what the command of the run in `dir`, of the place `name`, left
+    /// running ([`left::end`]); nothing for a run with no mark.
     fn end_left(&self, name: &str, dir: &Path) -> Result<()> {
         let Some(request) = request_of(dir)? else {
             return Ok(());
         };
+        let Some(mark) = left::Mark::of(&request.env) else {
+            return Ok(());
+        };
         let grace = Duration::from_secs(request.grace);
-        left::end(name, dir, &request.env, grace, &*self.processes)
+        let left = [(dir.to_path_buf(), mark)];
+        left::end(name, &left, grace, &*self.processes)
     }
 
     /// End the run of the place `name` and remove its directory, as
     /// [`Runs::remove`] does, running no release command: how a place
     /// whose working copy is gone, or whose release's failure was
-    /// accepted, is freed. What of a preview cannot be ended is said, and
+    /// accepted, is freed. What it left and cannot be ended is said, and
     /// holds nothing up.
     pub fn discard(&self, name: &str) -> Result<()> {
         if is_session(name) && session_run(name).is_none() {
@@ -1448,11 +1480,11 @@ impl Runs {
             let file = crate::scrub::RELEASE_ENTERED;
             let gave = crate::scrub::toolchain_gave(dir, file, &request.env);
             let tail = log_end(&log, &request.env, gave);
-            // What a preview left has ended by now, so its command is told
-            // of no process that it may not signal.
+            // What a run with a mark left has ended by now, so the command is
+            // told of no process that it may not signal.
             let held = request.release.as_deref();
             let how = held
-                .filter(|_| !request.env.contains_key(left::MARK))
+                .filter(|_| left::Mark::of(&request.env).is_none())
                 .and_then(crate::credentials::of_a_release)
                 .map_or_else(String::new, |how| format!("; {how}"));
             bail!(
@@ -1583,6 +1615,8 @@ pub(crate) trait Supervising {
     /// them, as they stand now, each with the check its environment names
     /// in `variable`, where the run names one.
     fn sample(&mut self, leader: u32, variable: Option<&str>) -> Vec<Seen>;
+    /// Whether any process has the group `id`.
+    fn is_there(&mut self, id: i32) -> bool;
     /// The groups of the processes descended from `leader`, its own among
     /// them, but for sluice's host process and what it started.
     fn groups_under(&mut self, leader: i32) -> Vec<i32>;
@@ -1652,15 +1686,22 @@ impl Supervising for Direct {
         figures::sample(leader, variable)
     }
 
+    fn is_there(&mut self, id: i32) -> bool {
+        groups::is_there(id)
+    }
+
     fn groups_under(&mut self, leader: i32) -> Vec<i32> {
         groups::under(leader).into_iter().collect()
     }
 
     fn groups_marked(&mut self, word: &str) -> Vec<i32> {
-        left::marked(word, &mut left::Known::default())
-            .into_iter()
-            .filter_map(|p| groups::group_of(p.pid))
-            .collect()
+        left::marked(
+            &BTreeSet::from([word.to_string()]),
+            &mut left::Known::default(),
+        )
+        .into_iter()
+        .filter_map(|p| groups::group_of(p.pid))
+        .collect()
     }
 
     fn standing(&mut self, id: i32) -> Group {
@@ -1899,8 +1940,8 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         Some(s) => Some(s),
         None => Some(child.end()?),
     };
-    // What a preview's command left in a group of its own is written down
-    // for the preview's release, whichever way the command ended.
+    // What the command left in a group of its own is written down for its
+    // place's release, whichever way the command ended.
     left.ended(system);
     // What the kernel's memory killer ended of the run, read once its
     // group has ended; the cgroup, and whatever is left in it, goes as the
@@ -1981,8 +2022,9 @@ fn start_watch(
         .current_dir(&request.cwd)
         .env_clear()
         .envs(&request.env)
-        // It is no process of the preview's: it ends with the run.
+        // It is none of what the run's command starts: it ends with the run.
         .env_remove(left::MARK)
+        .env_remove(left::RUN)
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err);
@@ -2267,7 +2309,7 @@ fn now() -> String {
 pub(crate) mod fake {
     use super::*;
     use std::cell::{Cell, RefCell};
-    use std::collections::{BTreeSet, VecDeque};
+    use std::collections::VecDeque;
     use std::os::unix::process::ExitStatusExt;
     use std::process::Output;
     use std::rc::Rc;
@@ -2418,6 +2460,8 @@ pub(crate) mod fake {
         /// a mark.
         under: Box<dyn FnMut(Duration) -> Vec<i32>>,
         marked: Vec<(String, i32)>,
+        /// When each group ended, of those that did.
+        ended: BTreeMap<i32, Duration>,
         scripts: VecDeque<Script>,
         procs: Vec<Rc<RefCell<Proc>>>,
         /// What its processes still have to do, each at its time.
@@ -2435,6 +2479,7 @@ pub(crate) mod fake {
                 others: Box::new(|_, _| Vec::new()),
                 under: Box::new(|_| Vec::new()),
                 marked: Vec::new(),
+                ended: BTreeMap::new(),
                 scripts: scripts.into_iter().collect(),
                 procs: Vec::new(),
                 pending: Vec::new(),
@@ -2473,6 +2518,12 @@ pub(crate) mod fake {
         ) -> Supervisor {
             self.under = Box::new(under);
             self.marked = marked.iter().map(|(m, id)| (m.to_string(), *id)).collect();
+            self
+        }
+
+        /// The same, the group `id` ended at `at`.
+        pub(crate) fn ending(mut self, id: i32, at: Duration) -> Supervisor {
+            self.ended.insert(id, at);
             self
         }
 
@@ -2559,6 +2610,10 @@ pub(crate) mod fake {
 
         fn sample(&mut self, _leader: u32, _variable: Option<&str>) -> Vec<Seen> {
             (self.readings)(self.at.get())
+        }
+
+        fn is_there(&mut self, id: i32) -> bool {
+            self.ended.get(&id).is_none_or(|at| self.at.get() < *at)
         }
 
         fn groups_under(&mut self, _leader: i32) -> Vec<i32> {
@@ -2673,6 +2728,8 @@ pub(crate) mod fake {
         refuses: BTreeSet<i32>,
         /// Those that are sluice's host process.
         hosts: BTreeSet<i32>,
+        /// The parent of a process, by its pid.
+        parents: BTreeMap<i32, i32>,
         /// The processes whose environments each look read, in order.
         reads: Vec<Vec<i32>>,
         released: Vec<Released>,
@@ -2693,6 +2750,7 @@ pub(crate) mod fake {
                     outlives: BTreeMap::new(),
                     refuses: BTreeSet::new(),
                     hosts: BTreeSet::new(),
+                    parents: BTreeMap::new(),
                     reads: Vec::new(),
                     released: Vec::new(),
                     next: 4000,
@@ -2735,6 +2793,11 @@ pub(crate) mod fake {
         /// The process `pid` is sluice's host process.
         pub(crate) fn hosts(&self, pid: i32) {
             self.state().hosts.insert(pid);
+        }
+
+        /// The process `pid` is a child of `parent`.
+        pub(crate) fn under(&self, pid: i32, parent: i32) {
+            self.state().parents.insert(pid, parent);
         }
 
         /// The processes whose environments each look read, in order.
@@ -2895,7 +2958,11 @@ pub(crate) mod fake {
             self.state().hosts.contains(&pid)
         }
 
-        fn marked(&self, word: &str, known: &mut Known) -> Vec<Running> {
+        fn parent(&self, pid: i32) -> Option<i32> {
+            self.state().parents.get(&pid).copied()
+        }
+
+        fn marked(&self, words: &BTreeSet<String>, known: &mut Known) -> Vec<Running> {
             let mut state = self.state();
             let State {
                 running,
@@ -2908,7 +2975,7 @@ pub(crate) mod fake {
                 |new| {
                     reads.push(new.to_vec());
                     new.iter()
-                        .filter(|pid| marks.get(pid).is_some_and(|w| w == word))
+                        .filter(|pid| marks.get(pid).is_some_and(|w| words.contains(w)))
                         .map(|pid| ran(*pid, running[pid].0))
                         .collect()
                 },
@@ -4169,6 +4236,62 @@ mod tests {
                     assert_eq!(text, format!("{id} {START} {BOOT}\n"));
                 }
             }
+        })
+    }
+
+    /// A group that ended while the command ran is let go with its file, so a
+    /// check of thousands of groups keeps none that nothing reads again.
+    #[test]
+    fn a_group_that_ended_under_its_command_is_let_go() {
+        crate::in_kit(|kit, programs| {
+            let root = scratch(kit.state(), "left-over");
+            let runs = Runs::new(&root, "sluice".into(), programs.clone());
+            let mut req = request(&root.join("place"), "checks", Some(60));
+            req.env.insert(super::left::RUN.into(), "one".into());
+            let dir = laid(&runs, "p1", &req);
+            let mut supervisor = Supervisor::new([Script::exits(SECOND * 4, 0)])
+                .leaving(
+                    |at| match at.as_millis() {
+                        0..500 => vec![100, 4201, 4301],
+                        _ => vec![100],
+                    },
+                    &[],
+                )
+                .ending(4201, SECOND);
+            hold(&dir, &mut supervisor).unwrap();
+            assert!(!dir.join("left/4201").exists(), "it ended");
+            assert!(dir.join("left/4301").exists(), "it runs");
+        })
+    }
+
+    /// Each candidate's run is given a mark of its own. Its place's release
+    /// ends what carries that mark before its release command, and nothing of
+    /// another candidate's.
+    #[test]
+    fn a_candidates_release_ends_what_its_check_left_and_no_others() {
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "left-candidate");
+            let place = root.join("place");
+            let (runs, host) = faked(&root);
+            let runs = runs.marking();
+            let names = ["sluice/try/main/1", "sluice/try/main/2"];
+            for (name, pid) in names.into_iter().zip([4201, 4301]) {
+                let req = releasing(&place, "scripts/check", "scripts/down");
+                runs.start(name, &req, unroomed()).unwrap();
+                let env = runs.request(name).unwrap().env;
+                host.has(pid, START, pid);
+                host.marks(pid, &format!("SLUICE_RUN_ID={}", env["SLUICE_RUN_ID"]));
+            }
+            runs.remove(names[0]).unwrap();
+            assert_eq!(
+                host.log()[2..],
+                ["SIGTERM 4201", "release /bin/sh -c scripts/down"]
+            );
+            host.outlives(4301, nix::sys::signal::Signal::SIGKILL);
+            let said = format!("{:#}", runs.remove(names[1]).unwrap_err());
+            assert!(said.contains("4301 program"), "{said}");
+            assert_eq!(host.released().len(), 1, "its release command ran");
+            assert!(runs.dir(names[1]).exists(), "its place is kept");
         })
     }
 

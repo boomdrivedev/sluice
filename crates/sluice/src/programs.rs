@@ -53,6 +53,14 @@ impl std::fmt::Debug for Programs {
     }
 }
 
+/// Take the marks of a run ([`crate::runs::left::MARKS`]) from what
+/// `command` inherits.
+fn unmarked(command: &mut Command) {
+    for mark in crate::runs::left::MARKS {
+        command.env_remove(mark);
+    }
+}
+
 impl Programs {
     /// The programs run through `run`, in the `sluice host` that `host`
     /// names, where it is one, each run's supervisor started by
@@ -138,11 +146,11 @@ impl Programs {
     /// A git command. In `sluice host` it names the host to the git hook
     /// through [`crate::protect::HOST_VAR`], so the hook lets its
     /// transaction go with no ask; in any other process it sets none
-    /// (`the-git-hook-asks-sluice-host`). It carries no preview's mark, as
+    /// (`the-git-hook-asks-sluice-host`). It carries no mark of a run, as
     /// [`Programs::command`] carries none.
     pub fn git(&self) -> Command {
         let mut command = Command::new("git");
-        command.env_remove(crate::runs::left::MARK);
+        unmarked(&mut command);
         if let Some(host) = &self.host {
             command.env(crate::protect::HOST_VAR, host);
         }
@@ -152,9 +160,9 @@ impl Programs {
     /// Any other command, `program`: it never names the host to the hook,
     /// so a write of a check, a session's command, a preview's command, a
     /// release command or an equip step to a protected branch is judged.
-    /// Nor does it carry the mark of a preview that started this process,
-    /// by which that preview's release would end it: a run's supervisor and
-    /// its checks among them. A preview's own command is given its mark.
+    /// Nor does it carry the mark of a run that started this process, by
+    /// which the release of that run's place would end it: a run's supervisor
+    /// among them. A run's own command is given its mark.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = match self.within.split_first() {
             None => Command::new(program),
@@ -164,9 +172,8 @@ impl Programs {
                 held
             }
         };
-        command
-            .env_remove(crate::protect::HOST_VAR)
-            .env_remove(crate::runs::left::MARK);
+        command.env_remove(crate::protect::HOST_VAR);
+        unmarked(&mut command);
         command
     }
 

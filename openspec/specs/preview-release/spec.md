@@ -76,19 +76,19 @@ a pattern
   (`what_carries_the_mark_or_runs_in_a_kept_group_is_ended` in
   `crates/sluice/src/runs/left.rs`)
 
-### Requirement: sluice's host process is no preview's
+### Requirement: sluice's host process is no preview's and no run's
 
-Whatever process of a preview starts sluice's host process, neither the
-host process, nor a run's supervisor, nor a check that it starts SHALL
-carry the preview's `SLUICE_PREVIEW`, and the release SHALL signal none of
-them. A preview's own command carries its mark whoever started the host
-process.
+Whatever process of a preview or of a run starts sluice's host process,
+neither the host process nor a supervisor that it starts SHALL carry that
+`SLUICE_PREVIEW` or `SLUICE_RUN_ID`. A release SHALL signal no host process
+of sluice's, and nothing that descends from one, whatever it carries. A
+run's own command carries its own mark whoever started the host process.
 
 #### Scenario: A preview's server wakes the host process
 
-- **WHEN** a command with `SLUICE_PREVIEW` set starts the host process,
-  which starts a check, or starts `sluice daemon` itself
-- **THEN** no environment of theirs holds `SLUICE_PREVIEW`
+- **WHEN** a command with `SLUICE_PREVIEW` and `SLUICE_RUN_ID` set starts
+  the host process, which starts a check, or starts `sluice daemon` itself
+- **THEN** neither the host process nor the check's supervisor has either
   (`a_host_process_that_a_preview_starts_carries_no_mark_of_it` in
   `crates/sluice/tests/end_to_end/resident.rs`)
 
@@ -98,6 +98,14 @@ process.
   preview's run as it started, and the preview is released
 - **THEN** nothing of it is signalled
   (`a_kept_group_that_is_sluices_host_process_goes_on` in
+  `crates/sluice/src/runs/left.rs`)
+
+#### Scenario: A host process of an earlier sluice
+
+- **WHEN** a host process that carries a preview's mark runs a check that
+  carries it too, and the preview is released
+- **THEN** neither is signalled, and what else carries the mark ends
+  (`a_host_process_that_carries_the_mark_goes_on_with_its_checks` in
   `crates/sluice/src/runs/left.rs`)
 
 ### Requirement: A release names each process it ends

@@ -1,35 +1,37 @@
-//! What a preview's command leaves running once it ended, kept as it is
-//! left and ended before the preview's release command
+//! What a run's command leaves running once it ended, kept as it is left
+//! and ended before the release command of the run's place
 //! (`a-release-ends-everything-started-in-its-place@982f76710ebc`).
 //!
-//! A command that brings a stack up can end well and leave a server in a
-//! session or a group of its own, which the end of the command's group does
-//! not reach. Its release command cannot end that server either: it is
-//! another run, and a run signals nothing outside itself. So sluice ends
-//! it, outside any sandbox.
+//! A command can end well and leave a server in a session or a group of its
+//! own, which the end of the command's group does not reach. Its release
+//! command cannot end that server either: it is another run, and a run
+//! signals nothing outside itself. So sluice ends it, outside any sandbox.
 //!
-//! What a preview started is told in two ways, as flume tells what an
-//! agent started
+//! What a run started is told in two ways, as flume tells what an agent
+//! started
 //! (`every-process-of-a-stages-agent-ends-with-the-agent@cc7326e6143f`)
 //! and as a run's own group is told ([`super::groups`]):
 //!
-//! - by its mark: each process that the command starts inherits [`MARK`],
-//!   whose value is the preview's own;
+//! - by its mark ([`Mark`]): each process that the command starts inherits
+//!   it, a preview's by the preview's id, [`MARK`], and any other run's by
+//!   an id of the run's own, [`RUN`], which no other run has;
 //! - by its group: the supervisor writes each group that the command's
 //!   processes made, `left/<group>` in the run's directory, as `pgid` names
 //!   the command's. macOS hides the environment of a program of its own,
 //!   its `/bin/sh` among them, and the group names such a process.
 //!
-//! sluice's host process is no preview's, whoever starts it: it carries no
-//! mark ([`crate::host_process::environment`]), and its group and those of
-//! what it starts are not a preview's ([`super::groups::is_host`]).
+//! A host process of sluice's is no run's, whoever starts it: it carries no
+//! mark ([`crate::host_process::environment`]), and neither it nor what
+//! descends from it is ended, one of an earlier sluice that carries a mark
+//! still among them ([`of_a_host`]).
 //!
-//! A run with no mark ends nothing here: a preview that an earlier sluice
-//! started among them. Where its release command fails, the refusal names
-//! what carries its place's name still ([`still_running`]).
+//! A run with no mark ends nothing here: one that an earlier sluice started
+//! among them. Where its release command fails, the refusal names what
+//! carries its place's name still ([`still_running`]).
 //!
 //! On Linux nothing is left where the run is held in a process namespace or
 //! in a cgroup of its own ([`crate::cgroups`]): each ends with its command.
+//! There a preview alone is given a mark.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -46,6 +48,14 @@ use super::{Processes, Supervising};
 /// its value the preview's id.
 pub const MARK: &str = "SLUICE_PREVIEW";
 
+/// The variable that marks each process that any other run's command starts,
+/// its value the run's own id.
+pub const RUN: &str = "SLUICE_RUN_ID";
+
+/// The variables that mark what a run started. No program of sluice's own
+/// carries one on ([`crate::programs::Programs`]).
+pub const MARKS: [&str; 2] = [MARK, RUN];
+
 /// The variable that names a run's place, which every run is given.
 const PLACE: &str = "SLUICE_PLACE";
 
@@ -57,6 +67,45 @@ const BETWEEN: Duration = Duration::from_millis(100);
 
 /// How many looks what is left has to be gone once killed: five seconds.
 const KILLS: usize = 50;
+
+/// What each process of a run inherits: a variable of [`MARKS`], and a value
+/// that no other run's has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Mark {
+    name: &'static str,
+    value: String,
+}
+
+impl Mark {
+    /// A new run's own.
+    pub(super) fn new() -> Mark {
+        use rand_core::RngCore as _;
+        let mut bytes = [0u8; 16];
+        rand_core::OsRng.fill_bytes(&mut bytes);
+        Mark {
+            name: RUN,
+            value: bytes.iter().map(|b| format!("{b:02x}")).collect(),
+        }
+    }
+
+    /// That of the run whose command has `env`; none where it has none.
+    pub(super) fn of(env: &BTreeMap<String, String>) -> Option<Mark> {
+        MARKS.into_iter().find_map(|name| {
+            let value = env.get(name).filter(|v| !v.is_empty())?.clone();
+            Some(Mark { name, value })
+        })
+    }
+
+    /// Put it into `env`, a command's own.
+    pub(super) fn give(&self, env: &mut BTreeMap<String, String>) {
+        env.insert(self.name.into(), self.value.clone());
+    }
+
+    /// As an environment has it.
+    fn word(&self) -> String {
+        word(self.name, &self.value)
+    }
+}
 
 /// A process that runs, told from a later one of the same pid by when it
 /// started, with its program's name.
@@ -95,13 +144,12 @@ impl Known {
     }
 }
 
-/// The groups that a preview's command made, written down as its
+/// The groups that a run's command made, written down as its
 /// supervisor sees them.
 pub(super) struct Kept {
     folder: PathBuf,
-    /// The preview's mark; none for any other run, whose groups are not
-    /// kept.
-    mark: Option<String>,
+    /// The run's mark; none for one whose groups are not kept.
+    mark: Option<Mark>,
     /// The command's own group, which its supervisor ends.
     own: i32,
     groups: BTreeMap<i32, Written>,
@@ -113,7 +161,7 @@ impl Kept {
     pub(super) fn new(dir: &Path, env: &BTreeMap<String, String>, own: i32) -> Kept {
         Kept {
             folder: dir.join(FOLDER),
-            mark: env.get(MARK).filter(|m| !m.is_empty()).cloned(),
+            mark: Mark::of(env),
             own,
             groups: BTreeMap::new(),
         }
@@ -133,14 +181,22 @@ impl Kept {
         }
     }
 
-    /// Write down what each group that is kept holds now.
+    /// Write down what each group that is kept holds now. One that has ended
+    /// is let go with its file: a check may start thousands, each of its
+    /// tests one, and none of them is read again.
     pub(super) fn note(&mut self, system: &mut dyn Supervising) {
-        for (id, written) in &mut self.groups {
+        let kept = std::mem::take(&mut self.groups);
+        for (id, mut written) in kept {
+            if !system.is_there(id) {
+                written.over();
+                continue;
+            }
             // A number that was given out again names another group.
-            let now = system.standing(*id);
+            let now = system.standing(id);
             if written.shares(&now) {
                 written.note(now);
             }
+            self.groups.insert(id, written);
         }
     }
 
@@ -150,7 +206,7 @@ impl Kept {
         let Some(mark) = self.mark.clone() else {
             return;
         };
-        for id in system.groups_marked(&word(MARK, &mark)) {
+        for id in system.groups_marked(&mark.word()) {
             if !self.groups.contains_key(&id) {
                 self.keep(id, system);
             }
@@ -172,7 +228,7 @@ impl Kept {
             Ok(written) => {
                 self.groups.insert(id, written);
             }
-            Err(e) => tracing::warn!("the group {id} of a preview is not written down: {e:#}"),
+            Err(e) => tracing::warn!("the group {id} of a run is not written down: {e:#}"),
         }
     }
 }
@@ -212,10 +268,29 @@ fn read(name: &str, dir: &Path) -> Result<Vec<(PathBuf, Group)>> {
     Ok(found)
 }
 
-/// End what the preview `name`, whose run in `dir` had `env`, left running:
-/// each process is asked to end, given `grace`, then killed. Nothing for a
-/// run with no mark. Each process is said, by its number and its program,
-/// before it is asked. An error names what still runs at the end, and why.
+/// Whether the process `pid` is a host process of sluice's, or descends from
+/// one, which runs the checks of every repository.
+fn of_a_host(pid: i32, processes: &dyn Processes) -> bool {
+    let mut at = Some(pid);
+    // No process is that deep, and one that ends meanwhile ends the walk.
+    for _ in 0..64 {
+        let Some(pid) = at.filter(|pid| *pid > 1) else {
+            return false;
+        };
+        if processes.is_host(pid) {
+            return true;
+        }
+        at = processes.parent(pid);
+    }
+    false
+}
+
+/// End what the runs `left` of the place `name` left running, each told by
+/// its directory and its mark: each process is asked to end, given `grace`,
+/// then killed. Nothing where there is no such run. Each process is said, by
+/// its number and its program, before it is asked. An error names what still
+/// runs at the end, and why. However many the runs, each look reads the
+/// host's processes once.
 ///
 /// A group is ended only where it is still the one written down
 /// ([`Group::still_stands`]); where another has its number, it is left, and
@@ -223,18 +298,21 @@ fn read(name: &str, dir: &Path) -> Result<Vec<(PathBuf, Group)>> {
 /// its pid.
 pub(super) fn end(
     name: &str,
-    dir: &Path,
-    env: &BTreeMap<String, String>,
+    left: &[(PathBuf, Mark)],
     grace: Duration,
     processes: &dyn Processes,
 ) -> Result<()> {
-    let Some(mark) = env.get(MARK).filter(|m| !m.is_empty()) else {
+    if left.is_empty() {
         return Ok(());
-    };
-    let mark = word(MARK, mark);
+    }
+    let marks: BTreeSet<String> = left.iter().map(|(_, mark)| mark.word()).collect();
+    let mut written = Vec::new();
+    for (dir, _) in left {
+        written.extend(read(name, dir)?);
+    }
     let mut groups = Vec::new();
-    for (path, group) in read(name, dir)? {
-        // Written down as it started, before it was told from a preview's.
+    for (path, group) in written {
+        // Written down as it started, before it was told from the run's.
         if processes.is_host(group.id) {
             continue;
         }
@@ -254,7 +332,7 @@ pub(super) fn end(
     let mut refused: BTreeMap<i32, Errno> = BTreeMap::new();
     let mut known = Known::default();
     loop {
-        let found = running(&mark, &mut known, &mut groups, processes);
+        let found = running(&marks, &mut known, &mut groups, processes);
         let new: Vec<Running> = found
             .iter()
             .filter(|p| asked.insert((p.pid, p.start)))
@@ -262,7 +340,7 @@ pub(super) fn end(
             .collect();
         if !new.is_empty() {
             crate::telemetry::say(&format!(
-                "sluice: the place {name}: ending what its command left running: {}",
+                "sluice: the place {name}: ending what was left running: {}",
                 said(&new)
             ));
         }
@@ -309,17 +387,18 @@ pub(super) fn end(
     }
 }
 
-/// Each process that carries `mark`, or runs in one of `groups` that still
-/// stands. What a group is found to hold is added to it, so it still stands
+/// Each process that carries one of `marks`, or runs in one of `groups` that
+/// still stands, but for a host process of sluice's and what descends from
+/// it. What a group is found to hold is added to it, so it still stands
 /// once those written down have ended.
 fn running(
-    mark: &str,
+    marks: &BTreeSet<String>,
     known: &mut Known,
     groups: &mut [Group],
     processes: &dyn Processes,
 ) -> Vec<Running> {
     let mut found: BTreeMap<i32, Running> = processes
-        .marked(mark, known)
+        .marked(marks, known)
         .into_iter()
         .map(|p| (p.pid, p))
         .collect();
@@ -338,6 +417,7 @@ fn running(
             found.insert(p.pid, p);
         }
     }
+    found.retain(|pid, _| !of_a_host(*pid, processes));
     found.into_values().collect()
 }
 
@@ -350,24 +430,26 @@ fn said(found: &[Running]) -> String {
     each.join(", ")
 }
 
-/// What a refusal of the release command of a run with `env` adds. Of a
-/// preview, that what it started had ended before the command ran. Of any
-/// other run, a preview that an earlier sluice started among them, the
-/// processes that carry its place's name and still run, which sluice ends
-/// none of, so a person can; none where none does.
+/// What a refusal of the release command of a run with `env` adds. Of one
+/// with a mark, that what it started had ended before the command ran. Of
+/// any other, one that an earlier sluice started among them, the processes
+/// that carry its place's name and still run, which sluice ends none of, so
+/// a person can; none where none does.
 pub(super) fn still_running(
     env: &BTreeMap<String, String>,
     processes: &dyn Processes,
 ) -> Option<String> {
-    if env.contains_key(MARK) {
+    if Mark::of(env).is_some() {
         return Some(
-            "sluice had ended what the preview started before this command ran, so one that it \
+            "sluice had ended what was started here before this command ran, so one that it \
              does not find has ended already, which is no failure"
                 .into(),
         );
     }
     let place = env.get(PLACE).filter(|p| !p.is_empty())?;
-    let found = processes.marked(&word(PLACE, place), &mut Known::default());
+    let words = BTreeSet::from([word(PLACE, place)]);
+    let mut found = processes.marked(&words, &mut Known::default());
+    found.retain(|p| !of_a_host(p.pid, processes));
     (!found.is_empty()).then(|| {
         format!(
             "still running, and not sluice's to end: {}; end each by its number, then release \
@@ -377,20 +459,20 @@ pub(super) fn still_running(
     })
 }
 
-/// Each process of the host, this one aside, whose environment holds
-/// `word`, a variable and its value. One whose environment the host hides
+/// Each process of the host, this one aside, whose environment holds one of
+/// `words`, each a variable and its value. One whose environment the host hides
 /// is not found. The environments that `known` tells of are not read again.
-pub(super) fn marked(word: &str, known: &mut Known) -> Vec<Running> {
+pub(super) fn marked(words: &BTreeSet<String>, known: &mut Known) -> Vec<Running> {
     known.look(
         super::groups::every_pid(),
-        |new| carrying(word, new),
+        |new| carrying(words, new),
         |p| crate::protect::started(p.pid) == Some(p.start),
     )
 }
 
 /// Each of the processes `pids`, this one aside, whose environment holds
-/// `word`.
-fn carrying(word: &str, pids: &[i32]) -> Vec<Running> {
+/// one of `words`.
+fn carrying(words: &BTreeSet<String>, pids: &[i32]) -> Vec<Running> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
     let own = std::process::id();
     let pids: Vec<Pid> = pids
@@ -407,7 +489,9 @@ fn carrying(word: &str, pids: &[i32]) -> Vec<Running> {
             pid.as_u32() != own
                 && p.thread_kind().is_none()
                 && p.status() != ProcessStatus::Zombie
-                && p.environ().iter().any(|e| e.to_str() == Some(word))
+                && p.environ()
+                    .iter()
+                    .any(|e| e.to_str().is_some_and(|e| words.contains(e)))
         })
         .filter_map(|(pid, p)| {
             Some(Running {
@@ -459,6 +543,18 @@ mod tests {
             (MARK.to_string(), "one".to_string()),
             (PLACE.to_string(), "sluice-0a1b2c3d4e".to_string()),
         ])
+    }
+
+    /// [`super::end`] of the one run in `dir`, whose command had `env`.
+    fn end(
+        name: &str,
+        dir: &Path,
+        env: &BTreeMap<String, String>,
+        grace: Duration,
+        processes: &dyn Processes,
+    ) -> Result<()> {
+        let mark = Mark::of(env).expect("a mark");
+        super::end(name, &[(dir.to_path_buf(), mark)], grace, processes)
     }
 
     /// A run directory whose `left` holds `text` for the group `id`.
@@ -556,7 +652,7 @@ mod tests {
         ended.unwrap();
         assert_eq!(
             said,
-            ["sluice: the place p: ending what its command left running: 4101 program, 4102 program"]
+            ["sluice: the place p: ending what was left running: 4101 program, 4102 program"]
         );
     }
 
@@ -571,6 +667,37 @@ mod tests {
         wrote(dir.path(), 4201, &format!("4201 {START} {BOOT}\n"));
         end("p", dir.path(), &preview(), GRACE, &*host).unwrap();
         assert!(host.log().is_empty(), "{:?}", host.log());
+    }
+
+    /// A host process of an earlier sluice carries the mark of the run that
+    /// woke it, and so do its checks: none of them is signalled, and what
+    /// else carries the mark ends.
+    #[test]
+    fn a_host_process_that_carries_the_mark_goes_on_with_its_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new();
+        for (pid, parent) in [(4101, 1), (4201, 1), (4202, 4201), (4203, 4202)] {
+            host.has(pid, START, pid);
+            host.marks(pid, "SLUICE_PREVIEW=one");
+            host.under(pid, parent);
+        }
+        host.hosts(4201);
+        end("p", dir.path(), &preview(), GRACE, &*host).unwrap();
+        assert_eq!(host.log(), ["SIGTERM 4101"]);
+    }
+
+    /// A run's mark is its own, and a preview's stands before it.
+    #[test]
+    fn each_run_has_a_mark_of_its_own() {
+        let (one, two) = (Mark::new(), Mark::new());
+        assert_ne!(one, two);
+        let mut env = BTreeMap::new();
+        assert_eq!(Mark::of(&env), None);
+        one.give(&mut env);
+        assert_eq!(env.keys().collect::<Vec<_>>(), [RUN]);
+        assert_eq!(Mark::of(&env), Some(one));
+        env.insert(MARK.into(), "one".into());
+        assert_eq!(Mark::of(&env).unwrap().word(), "SLUICE_PREVIEW=one");
     }
 
     /// A file that names no group, as one cut short, is said and passed
@@ -681,8 +808,9 @@ mod tests {
         let pid = child.id() as i32;
         let by_group = in_group(pid);
         let mut known = Known::default();
-        let by_mark = marked(&word(MARK, &mark), &mut known);
-        let again = marked(&word(MARK, &mark), &mut known);
+        let words = BTreeSet::from([word(MARK, &mark)]);
+        let by_mark = marked(&words, &mut known);
+        let again = marked(&words, &mut known);
         let later = Running {
             start: by_group.first().map_or(0, |p| p.start) + 9,
             pid,
@@ -700,6 +828,6 @@ mod tests {
         assert_eq!(by_group.iter().map(|p| p.pid).collect::<Vec<_>>(), [pid]);
         assert_eq!(by_mark.iter().map(|p| p.pid).collect::<Vec<_>>(), [pid]);
         assert_eq!(again, by_mark, "a later look finds it with no read");
-        assert!(marked(&word(MARK, &mark), &mut known).is_empty());
+        assert!(marked(&words, &mut known).is_empty());
     }
 }
