@@ -728,6 +728,55 @@ fn a_second_release_of_a_worktree_ends_nothing_of_the_first() {
     });
 }
 
+/// A worktree's release command that does not end is ended once the release's
+/// failure is accepted: the place is freed, and the release that ran it says
+/// why it ended and holds nothing.
+#[test]
+fn an_accepted_failure_ends_a_release_command_that_hangs() {
+    use sluice::profiles::places::{GitWorktrees, Places};
+    use sluice_seams::Checkout as _;
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-hung-release");
+        let place = dir.join("place");
+        std::fs::create_dir_all(&place).unwrap();
+        let r = runs(&kit, &dir);
+        // Two bindings, as two commands of one host process have.
+        let bound = || {
+            Places::new(
+                &dir,
+                std::sync::Arc::new(GitWorktrees::new(&dir, support::programs(&kit))),
+                std::sync::Arc::new(r.clone()),
+            )
+            .with_scratch_root(dir.join("user"))
+        };
+        let (first, second) = (bound(), bound());
+        let name = first
+            .adopt(place.to_str().unwrap(), "main", &Default::default(), "now")
+            .unwrap()
+            .name;
+        let run = r.next_run(&name).unwrap();
+        let mut req = request(&place, "true", Some(60));
+        let hangs = "echo > begun; until [ -e go ]; do sleep 0.1; done; echo > whole";
+        req.release = Some(vec!["/bin/sh".into(), "-c".into(), hangs.into()]);
+        r.start(&run, &req, unroomed()).unwrap();
+        assert!(finished(&r, &run).passed());
+
+        let of = name.clone();
+        let first = std::thread::spawn(move || first.release_session(&of, None));
+        support::until_path(&kit, &place.join("begun"), true);
+        let freed = second.free(&name);
+        // One that was not ended goes on to its end, so the test does too.
+        std::fs::write(place.join("go"), "").unwrap();
+        let ended = first.join().unwrap();
+        freed.unwrap();
+        let ended = ended.expect_err("the command ran whole");
+        assert!(sluice_seams::release_accepted(&ended), "{ended:#}");
+        assert!(!place.join("whole").exists(), "the command ran whole");
+        assert!(second.session_places().unwrap().is_empty(), "it is held");
+        assert!(place.is_dir(), "the worktree went");
+    });
+}
+
 /// The `command` runner's `[tests]` running `command`, with the toolchain
 /// `toolchain` where it is given.
 fn command_tests(command: &str, toolchain: Option<&Path>) -> sluice_seams::Settings {

@@ -893,9 +893,10 @@ fn a_failed_session_release_keeps_its_place_with_what_failed() {
 }
 
 /// While a release of a worktree is under way, no other ends anything of it:
-/// one asked again, one that accepts its failure and one of a worktree that
-/// has gone are each refused at once and hold nothing. The first ends whole,
-/// and what follows it finds nothing to release
+/// one asked again, one of a worktree that has gone, and one that accepts the
+/// failure of a release that is another process's are each refused at once and
+/// hold nothing. The first ends whole, and what follows it finds nothing to
+/// release
 /// (`a-release-ends-everything-started-in-its-place@982f76710ebc`).
 #[test]
 fn a_worktree_has_one_release_at_a_time() {

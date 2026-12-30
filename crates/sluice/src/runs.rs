@@ -108,7 +108,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use weir_bounded::end_group;
-use weir_resident::children::{Call, Direct, DirectChild};
+use weir_resident::children::{Call, Direct, DirectChild, Halt};
 
 pub(crate) mod figures;
 pub use figures::{Figures, Measured, HIDDEN};
@@ -268,6 +268,53 @@ pub struct Runs {
     /// it in parts ([`Runs::ended_within`]). It is this process's alone: one
     /// that starts anew asks again, with a grace of its own.
     ending: Arc<Mutex<BTreeMap<String, left::Ending>>>,
+}
+
+/// The releases of sessions' places that are under way in this process, each
+/// by its runs' directory, with what ends its release command.
+#[derive(Debug, Default)]
+pub(crate) struct Releases(Mutex<BTreeMap<PathBuf, Halt>>);
+
+impl Releases {
+    /// The release of the place whose runs are in `dir` begins. A place has one
+    /// at a time.
+    fn begin(self: &Arc<Self>, dir: &Path) -> Releasing {
+        let halt = Halt::default();
+        self.held().insert(dir.into(), halt.clone());
+        Releasing {
+            of: self.clone(),
+            dir: dir.into(),
+            halt,
+        }
+    }
+
+    /// End the release command of the place whose runs are in `dir`: whether a
+    /// release of it is under way here.
+    fn halt(&self, dir: &Path) -> bool {
+        let held = self.held();
+        let under_way = held.get(dir);
+        if let Some(halt) = under_way {
+            halt.halt();
+        }
+        under_way.is_some()
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<PathBuf, Halt>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// A release under way, which [`Releases`] names until it is dropped.
+struct Releasing {
+    of: Arc<Releases>,
+    dir: PathBuf,
+    halt: Halt,
+}
+
+impl Drop for Releasing {
+    fn drop(&mut self) {
+        self.of.held().remove(&self.dir);
+    }
 }
 
 /// What sluice does to processes and to time: [`Runs`] starts a run's
@@ -1026,10 +1073,12 @@ impl Runs {
 
     /// End every run of the session's place `place` and what their commands
     /// left running, run the release command once as `with` says, and remove
-    /// them all. One that cannot be ended is an error, and runs no command.
+    /// them all. One that cannot be ended is an error, and runs no command. Its
+    /// failure can be accepted meanwhile ([`Runs::accept_release`]).
     pub fn remove_all_with(&self, place: &str, with: ReleaseWith) -> Result<()> {
         assert!(is_session(place), "{place} is no session's place");
         let parent = self.root.join(flat_name(place));
+        let under_way = self.programs.releases().begin(&parent);
         let runs = self.end_all(place)?;
         // What an agent's commands left running, before its release command.
         let marked = self.end_left(place, runs.iter().map(|(_, dir)| dir.as_path()))?;
@@ -1040,7 +1089,7 @@ impl Runs {
                     .rev()
                     .find(|(_, d)| d.join("request.json").exists())
                 {
-                    self.release(last)?;
+                    self.release_in(last, None, &under_way.halt)?;
                 }
             }
             ReleaseWith::Fresh(None) => {}
@@ -1053,10 +1102,21 @@ impl Runs {
                 std::fs::create_dir_all(&dir)
                     .with_context(|| format!("creating {}", dir.display()))?;
                 write_atomic(&dir.join("request.json"), &serde_json::to_vec(&request)?)?;
-                self.release(&dir)?;
+                self.release_in(&dir, None, &under_way.halt)?;
             }
         }
         remove_dir(&parent)
+    }
+
+    /// Accept the failure of the release of the session's place `place` that
+    /// [`Runs::remove_all_with`] has under way in this process: its release
+    /// command is asked to end and killed after its grace, or, where it has not
+    /// begun, does not run, and that release fails with a
+    /// [`sluice_seams::ReleaseAccepted`]. Whether one is under way here. It
+    /// waits for nothing.
+    pub fn accept_release(&self, place: &str) -> bool {
+        let dir = self.root.join(flat_name(place));
+        self.programs.releases().halt(&dir)
     }
 
     /// End every run of the session's place `place` and remove them all,
@@ -1323,7 +1383,7 @@ impl Runs {
             return self.remove_all(name).map(|()| true);
         }
         let dir = self.end_whole(name)?;
-        let ran = self.release_in(&dir, None)?;
+        let ran = self.release_in(&dir, None, &Halt::default())?;
         self.say_standing(name, &dir);
         remove_dir(&dir)?;
         Ok(ran)
@@ -1524,7 +1584,7 @@ impl Runs {
         };
         for dir in dirs {
             if stored_release(&dir)?.is_some() {
-                return self.release_in(&dir, Some(cwd));
+                return self.release_in(&dir, Some(cwd), &Halt::default());
             }
         }
         Ok(false)
@@ -1533,13 +1593,14 @@ impl Runs {
     /// Run the release command of the run in `dir`, if it has one and it
     /// has not finished yet, as one group held to the run's time limit.
     fn release(&self, dir: &Path) -> Result<()> {
-        self.release_in(dir, None).map(|_| ())
+        self.release_in(dir, None, &Halt::default()).map(|_| ())
     }
 
     /// Run the release command of the run in `dir` as [`Runs::release`]
     /// does, in `cwd` or, given none, in the run's own working copy, which
-    /// must exist; whether it ran.
-    fn release_in(&self, dir: &Path, cwd: Option<&Path>) -> Result<bool> {
+    /// must exist; whether it ran. Where `halt` is set it is ended, or not
+    /// started, which is a [`sluice_seams::ReleaseAccepted`].
+    fn release_in(&self, dir: &Path, cwd: Option<&Path>, halt: &Halt) -> Result<bool> {
         let done = dir.join("released");
         if done.exists() {
             return Ok(false);
@@ -1547,6 +1608,9 @@ impl Runs {
         let Some(request) = stored_release(dir)? else {
             return Ok(false);
         };
+        if halt.halted() {
+            return Err(sluice_seams::ReleaseAccepted.into());
+        }
         let (program, args) = request
             .release
             .as_deref()
@@ -1595,12 +1659,13 @@ impl Runs {
             .with_grace(Duration::from_secs(request.grace));
         let ran = self
             .programs
-            .ended(call)
+            .ended_unless(call, halt)
             .with_context(|| format!("starting the release command {program}"))?;
         let said = [&ran.stdout[..], &ran.stderr[..]].concat();
         std::fs::write(&log, &said).with_context(|| format!("writing {}", log.display()))?;
         let status = match (ran.status, ran.stopped) {
             (Some(status), None) => status,
+            _ if halt.halted() => return Err(sluice_seams::ReleaseAccepted.into()),
             _ => bail!(
                 "the release command of {} did not end within {} s{}",
                 request.cwd.display(),
@@ -4634,6 +4699,68 @@ mod tests {
                     && l.ends_with("end only what you started yourself")
             });
             assert!(named, "{said:?}");
+        })
+    }
+
+    /// A release command that goes on is ended once its place's failure is
+    /// accepted, by any binding of this process, and the release says so. With
+    /// none under way there is nothing to accept, and the next release runs
+    /// its command.
+    #[test]
+    fn an_accepted_release_ends_its_command() {
+        use std::sync::OnceLock;
+        use weir_resident::children::{Ended, Halt, Run, Stopped};
+        /// Answers the first release command once its failure is accepted.
+        struct Hangs {
+            place: &'static str,
+            accepts: OnceLock<Runs>,
+            calls: std::sync::Mutex<usize>,
+        }
+        impl Run for Hangs {
+            fn output(&self, _: Call, halt: &Halt) -> std::io::Result<Ended> {
+                let mut calls = self.calls.lock().unwrap();
+                *calls += 1;
+                let hangs = *calls == 1;
+                if hangs {
+                    assert!(!halt.halted());
+                    assert!(self.accepts.get().unwrap().accept_release(self.place));
+                    assert!(halt.halted(), "the command goes on");
+                }
+                Ok(Ended {
+                    status: Some(std::process::ExitStatus::from_raw(match hangs {
+                        true => libc::SIGTERM,
+                        false => 0,
+                    })),
+                    stopped: hangs.then_some(Stopped::Halted),
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                    stdout_cut: false,
+                    stderr_cut: false,
+                })
+            }
+        }
+        use std::os::unix::process::ExitStatusExt as _;
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "release-accepted");
+            let place = root.join("place");
+            std::fs::create_dir_all(&place).unwrap();
+            let name = "session//work/agent-a";
+            let hangs = Arc::new(Hangs {
+                place: name,
+                accepts: OnceLock::new(),
+                calls: Default::default(),
+            });
+            let programs = crate::programs::Programs::new(hangs.clone(), None, Host::new());
+            let bound = || Runs::new(&root, "sluice".into(), programs.clone());
+            assert!(hangs.accepts.set(bound()).is_ok());
+            let runs = bound();
+            let fresh = || ReleaseWith::Fresh(Some(releasing(&place, "true", "scripts/down")));
+            assert!(!runs.accept_release(name), "none is under way");
+            let e = runs.remove_all_with(name, fresh()).unwrap_err();
+            assert!(sluice_seams::release_accepted(&e), "{e:#}");
+            assert!(!runs.accept_release(name), "it is over");
+            runs.remove_all_with(name, fresh()).unwrap();
+            assert_eq!(*hangs.calls.lock().unwrap(), 2);
         })
     }
 

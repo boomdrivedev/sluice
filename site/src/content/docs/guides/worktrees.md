@@ -263,7 +263,8 @@ holds the checkout or the worktree, and the release names it.
 
 A worktree has one release at a time. Another `sluice release` of it while
 one runs is refused at once and changes nothing: ask again once the first has
-ended.
+ended. Where its release command hangs, `sluice release --accept-failure`
+ends that command and frees the worktree's ports without it.
 
 What nobody started through sluice goes on. Where such a process still has
 the worktree as its working folder, the release says so:

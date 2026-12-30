@@ -43,6 +43,8 @@ pub struct Programs {
     tools_within: Option<Vec<String>>,
     /// The ends of runs whose files are pushed.
     ends: Arc<crate::run_push::Ends>,
+    /// The releases of worktrees that are under way.
+    releases: Arc<crate::runs::Releases>,
 }
 
 impl std::fmt::Debug for Programs {
@@ -77,6 +79,7 @@ impl Programs {
             within: Vec::new(),
             tools_within: None,
             ends: Arc::default(),
+            releases: Arc::default(),
         }
     }
 
@@ -118,6 +121,12 @@ impl Programs {
     /// these programs, so a repository bound afresh finds the ends that go.
     pub fn ends(&self) -> &Arc<crate::run_push::Ends> {
         &self.ends
+    }
+
+    /// The releases of worktrees that are under way, one table for each clone
+    /// of these programs, so that a command bound afresh finds another's.
+    pub(crate) fn releases(&self) -> &Arc<crate::runs::Releases> {
+        &self.releases
     }
 
     /// What starts a run's supervisor.

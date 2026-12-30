@@ -96,9 +96,8 @@ sluice SHALL end them too, name each that stays and free the place
 ### Requirement: A worktree has one release at a time
 
 While a release of a worktree's place is under way, sluice SHALL refuse
-another of it at once, one that accepts its failure among them, saying that
-one is under way. The refused one SHALL end nothing, SHALL hold nothing and
-SHALL write no failure. A place whose worktree has gone meanwhile SHALL wait
+another of it at once, saying that one is under way. The refused one SHALL
+end nothing, SHALL hold nothing and SHALL write no failure. A place whose worktree has gone meanwhile SHALL wait
 for a later pass (`a-release-ends-everything-started-in-its-place@982f76710ebc`).
 
 #### Scenario: Two releases at once
@@ -107,6 +106,24 @@ for a later pass (`a-release-ends-everything-started-in-its-place@982f76710ebc`)
   still runs for an earlier `sluice release`
 - **THEN** the second is refused, and the release command of the first ends
   whole (`a_second_release_of_a_worktree_ends_nothing_of_the_first` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
+
+### Requirement: Accepting a failure ends the release under way
+
+`sluice release --accept-failure` in a worktree SHALL end the release command
+that sluice's host process runs for it, with its grace, and then free the
+place. The release that ran it SHALL fail saying that its failure was
+accepted, and SHALL hold nothing. Where that release is another process's,
+has not begun to end the worktree's runs, or goes on after 30 seconds,
+sluice SHALL refuse, saying that one is under way.
+
+#### Scenario: A release command that hangs
+
+- **WHEN** a worktree's release command does not end, and
+  `sluice release --accept-failure` is asked
+- **THEN** the command ends, the worktree's ports are free, and the first
+  release fails saying that its failure was accepted
+  (`an_accepted_failure_ends_a_release_command_that_hangs` in
   `crates/sluice/tests/end_to_end/processes.rs`)
 
 ### Requirement: A worktree's release names what a person still runs there

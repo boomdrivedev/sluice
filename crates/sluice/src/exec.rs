@@ -1569,8 +1569,9 @@ pub fn release(
         Err(e) => {
             let words = format!("{e:#}");
             // The one under way says how it went, and holds the place where
-            // it fails.
-            if sluice_seams::release_under_way(&e) {
+            // it fails. One whose failure was accepted is freed by who
+            // accepted it.
+            if sluice_seams::release_under_way(&e) || sluice_seams::release_accepted(&e) {
                 return failed(out, worktree, words);
             }
             let then = match adopted {

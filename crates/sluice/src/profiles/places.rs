@@ -126,7 +126,7 @@ use std::fs::File;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
@@ -191,6 +191,10 @@ pub trait PlaceRuns: Send + Sync {
     fn release_keeping(&self, name: &str) -> Result<()>;
     /// [`Runs::remove_all_with`].
     fn remove_all_with(&self, place: &str, with: ReleaseWith) -> Result<()>;
+    /// [`Runs::accept_release`].
+    fn accept_release(&self, _place: &str) -> bool {
+        false
+    }
 }
 
 impl PlaceRuns for Runs {
@@ -226,6 +230,9 @@ impl PlaceRuns for Runs {
     }
     fn remove_all_with(&self, place: &str, with: ReleaseWith) -> Result<()> {
         Runs::remove_all_with(self, place, with)
+    }
+    fn accept_release(&self, place: &str) -> bool {
+        Runs::accept_release(self, place)
     }
 }
 
@@ -807,6 +814,10 @@ pub struct Places {
     key: std::sync::OnceLock<String>,
 }
 
+/// How long who accepts a release's failure waits for that release to end:
+/// what its release command started has its grace first.
+const ACCEPTING_FOR: Duration = Duration::from_secs(30);
+
 /// The one release of a session's place that is under way: the lock on a
 /// file beside its record, which goes with the release.
 struct OneRelease {
@@ -1117,6 +1128,28 @@ impl Places {
         }
     }
 
+    /// [`Places::one_release_held`] for who accepts the failure of the release
+    /// of `name`: one that is under way in this process has its release command
+    /// ended, and its end is waited for [`ACCEPTING_FOR`] at most, so a command
+    /// that hangs keeps no worktree. Any other is a [`ReleaseUnderWay`].
+    fn one_release_accepting(&self, name: &str) -> Result<Option<OneRelease>> {
+        let mut until = None;
+        loop {
+            let held = self.one_release_held(name);
+            if !held.as_ref().is_err_and(sluice_seams::release_under_way) {
+                return held;
+            }
+            if until.is_none() && !self.runs.accept_release(name) {
+                return held;
+            }
+            let now = Instant::now();
+            if now >= *until.get_or_insert(now + ACCEPTING_FOR) {
+                return held;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Whether a release of the session's place `name`, under `policy` where
     /// it has one, has anything to free or to run: a release that has not
     /// writes nothing, no lock among it
@@ -1205,7 +1238,12 @@ impl Places {
         })();
         // Held at once: no round releases a session's place
         // (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
-        if let Err(e) = &released {
+        // One whose failure was accepted is freed by who accepted it.
+        if let Some(e) = released
+            .as_ref()
+            .err()
+            .filter(|e| !sluice_seams::release_accepted(e))
+        {
             self.keep_failure(name, e, |_| true);
         }
         released
@@ -1966,7 +2004,7 @@ impl Checkout for Places {
     }
 
     fn free(&self, name: &str) -> Result<()> {
-        let _one = self.one_release_held(name)?;
+        let _one = self.one_release_accepting(name)?;
         self.free_whole(name)
     }
 

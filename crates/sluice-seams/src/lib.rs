@@ -133,6 +133,28 @@ impl fmt::Display for ReleaseUnderWay {
 
 impl std::error::Error for ReleaseUnderWay {}
 
+/// A release of a place that ended before its release command did, since its
+/// failure was accepted meanwhile. Who accepted it frees the place, so it is
+/// no failure to hold the place with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseAccepted;
+
+impl fmt::Display for ReleaseAccepted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "its failure was accepted while it ran, so its release command was ended, and the \
+             place is freed without it",
+        )
+    }
+}
+
+impl std::error::Error for ReleaseAccepted {}
+
+/// Whether `e`, or anything that caused it, is a [`ReleaseAccepted`].
+pub fn release_accepted(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<ReleaseAccepted>())
+}
+
 /// Whether `e`, or anything that caused it, is a [`ReleaseUnderWay`].
 pub fn release_under_way(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<ReleaseUnderWay>())
@@ -859,6 +881,10 @@ pub trait Checkout {
     /// ports and its record let go, and a preview's names. No release
     /// command runs; a session's worktree is left as it is. Nothing when
     /// there is no such place.
+    ///
+    /// Where a [`Checkout::release_session`] of the place is under way in this
+    /// process, its release command is ended, the release fails with a
+    /// [`ReleaseAccepted`], and the place is freed after it.
     fn free(&self, name: &str) -> Result<()>;
 
     /// Release the place `name`, whose working copy is gone, from what
@@ -913,9 +939,10 @@ pub trait Checkout {
     /// kept for the worktree. Given no policy, or a folder that is no
     /// worktree of the repository, such a name has nothing to release.
     ///
-    /// One release of a session's place at a time, a [`Checkout::free`] and a
+    /// One release of a session's place at a time, a
     /// [`Checkout::release_gone`] of it among them: another is refused at
-    /// once with a [`ReleaseUnderWay`], and changes nothing.
+    /// once with a [`ReleaseUnderWay`], and changes nothing. A
+    /// [`Checkout::free`] ends the one under way.
     fn release_session(&self, name: &str, policy: Option<&ReleasePolicy>) -> Result<Released>;
 
     /// Every session's place the repository holds, each with whether its
