@@ -40,6 +40,11 @@ another head, one with no word, or one sent back SHALL be submitted.
 - **WHEN** the submission of a request that `wt submit` opened was withdrawn, GitHub would not mark the request a draft, its check on the host that leads reads `waiting: the next submit`, and the agent runs `wt submit main --no-wait` there with nothing committed since
 - **THEN** the head is offered again
 
+#### Scenario: Held on the other host, and out of draft with no word
+
+- **WHEN** B's check on `<n>`, a request that `wt submit` on A opened, reads `waiting: the next submit`, `<n>` is out of draft because GitHub refused the draft of a withdrawn request, or because a person marked a withdrawn request or a new head ready, and the agent runs `wt submit main --no-wait` on A with nothing committed since, before B's next pass
+- **THEN** the head is offered again
+
 #### Scenario: Opened by hand, then submitted
 
 - **WHEN** a person opened a ready pull request from the worktree's branch, no submit offered its head, and an agent runs `wt submit main --no-wait` with nothing committed since

@@ -7610,9 +7610,12 @@ fn submit_pull(
 /// How the state of a pull request that waits for something begins.
 const WAITING_FOR: &str = "waiting: needs ";
 
+/// The state of a pull request that sluice holds until its head is offered.
+const HELD: &str = "waiting: the next submit";
+
 /// How the state of a pull request begins whose submission left the queue,
 /// and which waits for a new submit or approval of its head.
-const LEFT: [&str; 2] = ["waiting: withdrawn by ", "waiting: the next submit"];
+const LEFT: [&str; 2] = ["waiting: withdrawn by ", HELD];
 
 /// The state of a pull request that lacks nothing and that `host`, where its
 /// name is known, has not taken in yet.
@@ -7911,6 +7914,13 @@ fn pull_once(
                 if title == "waiting" || title.starts_with(WAITING_FOR) {
                     let act = pulls.unoffered(seams, clock, branch, number)?;
                     with_its_word(title, act, host)
+                } else if title == to_be_taken_in(host) {
+                    // Held by the host that leads, and out of draft: by a
+                    // submit's ready mark, or by one that offers nothing.
+                    match pulls.unoffered(seams, clock, branch, number)? {
+                        Some(_) => HELD.into(),
+                        None => title,
+                    }
                 } else if LEFT.iter().any(|w| title.starts_with(w))
                     && pulls.offered_again(seams, clock, branch, number)?
                 {

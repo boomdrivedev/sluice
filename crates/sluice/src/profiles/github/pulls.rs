@@ -5188,13 +5188,14 @@ impl crate::PullRequests for Pulls {
 /// queued or in-progress posting after (switchboard-kit #268). Landed is
 /// landed, and failed or in conflict sent back. Held for the next submit is
 /// sent back while the pull request is a draft, which only a ready mark
-/// ends, the next submit's or a person's; once one has, the request has had
-/// its submitter's act and waits for `host`, which the branch's intake mark
-/// names, to take it in again. Anything else is open as the check says,
-/// with the queue it carries and its words beneath, the first line, which
-/// says the same as the queue, left out; no check is open and `waiting`.
-/// Its `taken_in_by` is left for the caller, which reads the branch's
-/// records for the host that keeps it.
+/// ends, the next submit's or a person's; once one has, the request waits
+/// for `host`, which the branch's intake mark names, to read it again.
+/// Whether that mark offers its head is not read here: a submit's `--status
+/// --json` asks [`crate::PullRequests::unoffered`]. Anything else is open
+/// as the check says, with the queue it carries and its words beneath, the
+/// first line, which says the same as the queue, left out; no check is open
+/// and `waiting`. Its `taken_in_by` is left for the caller, which reads the
+/// branch's records for the host that keeps it.
 fn as_its_check_says(
     posting: Option<Posting>,
     head: &str,

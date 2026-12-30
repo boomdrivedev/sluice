@@ -3652,6 +3652,74 @@ fn a_request_held_out_of_draft_does_not_stand() {
     });
 }
 
+/// How a request that host B holds for the next submit came out of draft with
+/// no word for its head.
+#[derive(Clone, Copy, Debug)]
+enum OutOfDraft {
+    /// Withdrawn, and GitHub refused the draft mark.
+    DraftRefused,
+    /// Withdrawn, and a person marked it ready.
+    WithdrawnThenReadied,
+    /// At a head that no submit pushed, and a person marked it ready.
+    MovedThenReadied,
+}
+
+/// Host B leads main and holds a request that a submit on A opened, its check
+/// saying that it waits for the next submit, and the request is out of draft
+/// though nobody offered its head. It does not stand on A, until a submit on A
+/// offers the head, which stands before B's next pass.
+#[test]
+fn a_request_another_host_holds_out_of_draft_does_not_stand() {
+    for how in [
+        OutOfDraft::DraftRefused,
+        OutOfDraft::WithdrawnThenReadied,
+        OutOfDraft::MovedThenReadied,
+    ] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::unled(&kit, "", "");
+            g.f.world.hold_runs(true);
+            let (w, pull) = g.opened_here_held_by_b("held-there");
+            let n = pull.number;
+            g.be("b");
+            g.step_until("taken in by B", |g| !g.of(n).is_empty());
+            if let OutOfDraft::MovedThenReadied = how {
+                g.push_from(&w, &[("fix.txt", "a fix\n")]);
+            } else {
+                g.forge
+                    .refuse_drafts(matches!(how, OutOfDraft::DraftRefused));
+                let id = g.of(n)[0]["id"].as_u64().unwrap().to_string();
+                let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
+                assert_eq!(code, 0, "{said}");
+            }
+            g.round();
+            g.round();
+            assert_eq!(g.shows(n), "waiting: the next submit", "{how:?}");
+            if !matches!(how, OutOfDraft::DraftRefused) {
+                assert!(g.is_draft(n), "{how:?}");
+                g.a_second_passes();
+                g.gh().set_draft(n, false).unwrap();
+            }
+            g.forge.refuse_drafts(false);
+            assert!(!g.is_draft(n), "{how:?}");
+
+            g.be("a");
+            g.interval_passes();
+            assert_eq!(state_of(&g, &w), "waiting: the next submit", "{how:?}");
+            assert!(!stands(&g, &w), "{how:?}");
+
+            g.submitted(&w, &["--no-wait"]);
+            g.interval_passes();
+            assert_eq!(
+                g.shows(n),
+                "waiting: the next submit",
+                "{how:?}: B has not read it since"
+            );
+            assert_eq!(state_of(&g, &w), "waiting to be taken in by b", "{how:?}");
+            assert!(stands(&g, &w), "{how:?}");
+        })
+    }
+}
+
 /// Another person pushed a commit to the branch of a request, and the
 /// agent's host, which does not lead the branch, lacks it. Whether the
 /// request stands is answered, the commit fetched, and the submit that
