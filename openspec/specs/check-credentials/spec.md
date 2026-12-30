@@ -714,6 +714,9 @@ Each step that equips a working copy, its setup among them, each question
 that sluice asks the runner there, a command given to `sluice exec`, a
 server kept up by one, a preview's command and the release command SHALL
 be kept from the same places, since each runs the repository's own code.
+On macOS the steps that fetch the tools reach one service of the system
+that a check does not, and no key by it (spec `equip`, "The steps that
+fetch the tools reach one service more than a check").
 
 #### Scenario: A toolchain
 

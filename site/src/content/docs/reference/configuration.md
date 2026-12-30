@@ -72,6 +72,15 @@ lock. Under the `command` runner, the toolchain and the fetch are the
 only steps. Equipping stops at the first step that fails,
 a fetch among them, and the run never starts.
 
+Every step here, the fetch of a tool that the computer doesn't have yet
+among them, is kept from the computer's credentials as
+[a test is](#what-no-test-may-reach). On macOS, `proto install` and each
+moon command that sluice runs itself differ from a test in one thing: the
+system service that checks a certificate answers them, since a plugin
+registry's client asks it. It gives them no key, because every key store's
+file stays shut to them. The toolchain, `cargo fetch` and the tests don't
+reach that service.
+
 moon and proto fetch their own plugins from ghcr.io, under the owner that
 `MOON_BUILTIN_REGISTRY_NAMESPACE` and `PROTO_BUILTIN_REGISTRY_NAMESPACE`
 name. sluice names the owner only for a tool that it runs itself: moon's
@@ -80,6 +89,9 @@ under `runner = "moon"`, and proto's where that checkout also holds a
 their maker publishes under now, on a host and in a pool's job. A value
 the host sets wins, and one the `toolchain` prints wins over both. Under
 the `command` runner sluice adds neither.
+
+A plugin that `.moon/toolchains.yml` itself names at a registry is fetched
+from there, in the run.
 
 A combination that affects none of its branch's required tasks runs
 nothing, so it stops after `moon --version`. sluice equips an agent's

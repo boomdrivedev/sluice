@@ -347,6 +347,44 @@ whose runner is `command` SHALL be given neither by sluice.
   a `.prototools`
   (`a_run_says_where_moons_and_protos_plugins_come_from`)
 
+### Requirement: The steps that fetch the tools reach one service more than a check
+
+On macOS `proto install`, `moon --version`, `moon setup` and each question
+that sluice asks moon SHALL reach `com.apple.SecurityServer`, which macOS's
+TLS asks as it checks a registry's certificate, so that each plugin at a
+registry is fetched, a repository's own among them. Each other step and each
+check SHALL be refused it. Those that reach it SHALL be refused all else
+that a check is, and each file of a key store: the person's, the system's,
+and one named as a key store wherever it lies.
+
+#### Scenario: A computer with none of the tools yet
+
+- **WHEN** a run, in the sandbox and under the open executor, starts with an
+  empty proto home and an empty moon home, on a Mac
+- **THEN** its tools and their plugins are fetched and its command starts,
+  and that command is refused each of the five services by which macOS gives
+  a key or a right
+  (`a_run_with_no_tools_yet_starts_in_the_sandbox_or_out_of_it`, with
+  stand-ins, in `crates/sluice/tests/end_to_end/processes.rs`)
+
+#### Scenario: A repository's own plugin at a registry
+
+- **WHEN** `.moon/toolchains.yml` names a plugin at ghcr.io and the caches
+  are empty, on a Mac
+- **THEN** the plugin is fetched and the run's command starts
+  (`a_real_fetch_with_an_empty_home_starts_in_the_sandbox_or_out_of_it`, by
+  hand with the network)
+
+#### Scenario: A plugin that asks for a key
+
+- **WHEN** a program that one of these steps starts asks a key store for a
+  password, a signature or all it holds, itself or by git's `osxkeychain`
+  helper, or reads its file by another path
+- **THEN** it gets nothing, where the same program outside the hold gets
+  each
+  (`what_readies_the_tools_gets_nothing_of_a_key_store_in_the_sandbox_or_out_of_it`
+  in `crates/sluice/tests/end_to_end/processes.rs`)
+
 ### Requirement: Another owner of the plugins wins over sluice's
 
 A value that the host sets for `MOON_BUILTIN_REGISTRY_NAMESPACE` or
