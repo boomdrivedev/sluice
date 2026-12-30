@@ -72,9 +72,10 @@ pub use after_merge::{AfterMerge, FailedAfterMerge};
 pub use asked::{Answer, AskRefusal, Asked, Cause, CheckAnswer, NoTasks, RunAnswer, Stands};
 pub use notice::notice;
 pub use ops::{
-    Accepted, AmendRefusal, AwaitingApproval, CopyDiffers, CopyHow, Forecast, Forecasted,
-    GroupRequest, KeptOut, LeftOut, Lookup, QuarantineWait, Refused, Requester, Several, Status,
-    SubmitHead, SubmitRefusal, SubmitRequest, SubmittedHead, Unread, WithdrawRefusal, Withdrew,
+    Accepted, AmendRefusal, AwaitingApproval, BranchHeld, CopyDiffers, CopyHow, Forecast,
+    Forecasted, GroupRequest, KeptOut, LeftOut, Lookup, QuarantineWait, Refused, Requester,
+    Several, Status, SubmitHead, SubmitRefusal, SubmitRequest, SubmittedHead, Unread,
+    WithdrawRefusal, Withdrew,
 };
 pub use owed::{
     Collect, ConfirmAs, Confirmation, Confirmations, DeliveryView, OutcomesRead, Owed, OwedOutcome,

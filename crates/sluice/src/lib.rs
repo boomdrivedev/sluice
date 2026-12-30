@@ -1387,7 +1387,8 @@ pub trait PullRequests {
     /// with why, asked right before the landing is written and again before a
     /// later round pushes it: a pull request that has no word any more, and one
     /// whose word cannot be read. The next intake takes the first out of the
-    /// queue, and reads the second again.
+    /// queue, and reads the second again. One that the forge's reads of it
+    /// alone find with no word, its one query refused, is of the second.
     fn withheld(
         &self,
         _seams: Seams<'_>,
@@ -4037,10 +4038,10 @@ fn refusal(
             format!("refused: {worktree} is {earlier}'s worktree, named twice")
         }
         SubmitRefusal::LacksHead {
-            request,
+            held,
             missing,
             first,
-        } => words::lacks_head_refusal(named, request.as_ref(), *missing, first),
+        } => words::lacks_head_refusal(named, held, *missing, first),
         SubmitRefusal::KeptOut(kept) => words::kept_out_refusal(branch, named, kept),
         SubmitRefusal::Settings { refusals, behind } => {
             words::settings_refusal(branch, named, refusals, *behind)

@@ -265,7 +265,13 @@ the agent working in export takes it into its branch and submits again
 
 Where no pull request is open from the branch, sluice compares the worktree
 with the branch on the remote and refuses the same way: `export lacks 1 commit
-that its branch on the remote holds`.
+that its branch on the remote holds`. The commits may be the agent's own, from
+before it rebased a branch that it pushed itself. The last line then gives the
+push that replaces exactly them:
+
+```console
+If it is your own from before a rebase: `git push --force-with-lease=export:8079db3e1f0c4a5b9d2e7f6a1c3b5d8e0f2a4c6b origin HEAD:export`, then submit again.
+```
 
 The refusal counts the commits and names the first ten. Merge the pull
 request's branch into the worktree's, then submit again. In an act of

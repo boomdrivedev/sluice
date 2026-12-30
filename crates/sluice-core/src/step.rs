@@ -430,7 +430,8 @@ pub enum Wait {
 
 /// Which submissions may land. A round asks it of a landing right before it
 /// writes that, and again before each push of it that a later round makes.
-/// One that may not land sits out: the round goes on with the others.
+/// One that may not land sits out, and with it the rest of the act it was
+/// submitted in: the round goes on with the others.
 pub trait Lands {
     /// Those of `subs`, a landing's, that may not land now, each with why.
     fn withheld(&self, subs: &[&Submission]) -> BTreeMap<u64, String>;
@@ -3459,7 +3460,8 @@ impl Sluice<'_> {
     ///
     /// Where `may_land` withholds a submission of the landing it chose, it
     /// writes nothing and returns [`Decided::Again`], to decide again without
-    /// that one, or [`Decided::Unapproved`] where nothing else is queued.
+    /// that one and the rest of its act, or [`Decided::Unapproved`] where
+    /// nothing else is queued.
     ///
     /// Where the round's release step has run, in `releases`, and this
     /// decision leaves a checkout for the next, it claims no run for this
@@ -3506,9 +3508,22 @@ impl Sluice<'_> {
         // so the others are formed, tested and landed without it. Where
         // nothing else is queued, its combinations and their passes stand.
         let queued: Vec<&Submission> = line.subs.values().filter(|s| !s.state.is_out()).collect();
+        // The rest of its act sits out with it: tested without it, one that
+        // needs it would be blamed for what the forge did not say
+        // (`a-group-act-takes-every-pull-request-of-it-or-none@bcb40f0d6751`).
+        let acts: BTreeMap<u64, u64> = queued.iter().filter_map(|s| Some((s.id, s.act?))).collect();
+        let with_their_acts = |sitting: &mut BTreeSet<u64>| {
+            let sat: BTreeSet<u64> = sitting
+                .iter()
+                .filter_map(|id| acts.get(id).copied())
+                .collect();
+            let rest = acts.iter().filter(|(_, act)| sat.contains(act));
+            sitting.extend(rest.map(|(id, _)| *id));
+        };
         let mut sitting = may_land.sitting_out(&queued);
         let queued: BTreeSet<u64> = queued.iter().map(|s| s.id).collect();
         sitting.extend(&asks.withheld);
+        with_their_acts(&mut sitting);
         let others = |awaiting: &BTreeSet<u64>, sitting: &BTreeSet<u64>| {
             let sits = |id: &u64| awaiting.contains(id) || sitting.contains(id);
             queued.iter().any(|id| !sits(id))
@@ -3765,6 +3780,7 @@ impl Sluice<'_> {
         let withheld = self.withheld(&line, may_land);
         if !withheld.is_empty() {
             sitting.extend(&withheld);
+            with_their_acts(&mut sitting);
             asks.withheld.extend(withheld);
             return Ok(match others(&awaiting, &sitting) {
                 true => Decided::Again,

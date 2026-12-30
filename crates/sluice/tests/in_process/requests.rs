@@ -2535,6 +2535,107 @@ fn a_request_behind_an_unreadable_one_lands() {
     });
 }
 
+/// GitHub does not answer for the first of a group as it is to land: the
+/// second sits out with it and is neither tested, landed nor blamed without
+/// it, while a request apart from the group lands. The check of each of the two
+/// says that it waits for GitHub's answer, and since when, which stands. Both
+/// land once GitHub answers.
+#[test]
+fn a_group_sits_out_with_its_unread_member() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let names = ["first", "second"];
+        let (code, said) = g.submit_group(&g.sessions(&names), &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let ns = names.map(|n| g.pull_of(n).number);
+        g.a_second_passes();
+        for n in ns {
+            g.gh().set_draft(n, false).unwrap();
+            g.approve(n);
+        }
+        g.step();
+        let (apart, _) = g.by_hand_offered("ann/apart", &[("a.txt", Some("a\n"))]);
+        g.step();
+        g.step();
+        for n in ns {
+            assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+        }
+        g.forge.fail_reviews(ns[0], true);
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        let mut titles: [BTreeSet<String>; 2] = Default::default();
+        for _ in 0..10 {
+            g.round();
+            for (n, titles) in ns.iter().zip(&mut titles) {
+                let shows = g.shows(*n);
+                if shows.starts_with("waiting for GitHub's answer") {
+                    titles.insert(shows);
+                }
+            }
+        }
+        assert_eq!(states(&g, apart), ["landed"], "{:?}", g.subs());
+        for n in ns {
+            let state = states(&g, n);
+            assert_eq!(state.len(), 1, "{:?}", g.subs());
+            let decided = ["landed", "failed", "conflict", "withdrawn"];
+            assert!(!decided.contains(&state[0].as_str()), "{:?}", g.subs());
+        }
+        for (titles, of) in titles.iter().zip(["", &format!(" for #{}", ns[0])]) {
+            assert_eq!(titles.len(), 1, "one time, which stands: {titles:?}");
+            let title = titles.first().unwrap();
+            let since = title.strip_prefix(&format!("waiting for GitHub's answer{of} since "));
+            let read =
+                since.map(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M UTC"));
+            assert!(matches!(read, Some(Ok(_))), "{title}");
+        }
+        g.forge.fail_reviews(ns[0], false);
+        g.step_until("landed", |g| ns.iter().all(|n| states(g, *n) == ["landed"]));
+    });
+}
+
+/// GitHub refuses its one query as a request is to land, and its reads of that
+/// request alone count too few approvals: that is no answer. The request stays
+/// in the queue, its check saying since when it waits for GitHub, and the query
+/// decides once it is answered: it lands, or leaves where its approval was
+/// dismissed meanwhile.
+#[test]
+fn a_no_of_the_single_reads_is_asked_again() {
+    for dismissed in [false, true] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, "reviews = 1");
+            g.f.world.hold_runs(true);
+            g.forge.counted_by_the_query_alone("reviewer");
+            let (n, _) = g.by_hand_offered("ann/fix", &[("f.txt", Some("f\n"))]);
+            g.step();
+            g.step();
+            let tip = g.f.world.tip("main");
+            g.forge.refuse_query(true);
+            if dismissed {
+                g.gh().dismiss(n, "reviewer").unwrap();
+            }
+            g.f.world.hold_runs(false);
+            g.f.world.complete_all();
+            for _ in 0..4 {
+                g.round();
+                let state = states(&g, n);
+                assert_eq!(state.len(), 1, "{:?}", g.subs());
+                assert_ne!(state, ["withdrawn"], "dismissed: {dismissed}");
+                assert_eq!(g.f.world.tip("main"), tip, "dismissed: {dismissed}");
+            }
+            let shows = g.shows(n);
+            assert!(
+                shows.starts_with("waiting for GitHub's answer since "),
+                "{shows}"
+            );
+            assert!(says(&g, n).contains("nobody is blamed"), "{}", says(&g, n));
+            g.forge.refuse_query(false);
+            let ends = if dismissed { "withdrawn" } else { "landed" };
+            g.step_until(ends, |g| states(g, n) == [ends]);
+        });
+    }
+}
+
 /// GitHub's one query counts an approval that its reads of one request do
 /// not: what let the request into the queue lets it land.
 #[test]
@@ -3369,6 +3470,7 @@ fn a_submit_that_lacks_the_requests_head_is_refused_and_pushes_nothing() {
             assert!(said.contains(part), "{part}: {said}");
         }
         assert!(!said.contains("It was open"), "its subject alone: {said}");
+        assert!(!said.contains("--force"), "a request is open: {said}");
         let (code, out) = g.submit_group(&[other.clone(), w.clone()], &["--no-wait", "--json"]);
         assert_eq!(code, 2, "{out}");
         let doc = last_document(&out);
@@ -3603,6 +3705,34 @@ fn a_submit_with_no_open_request_overwrites_no_commit() {
             assert_eq!(g.pushed(&w), Some(taken_in));
         })
     }
+}
+
+/// An agent pushed its branch itself, with no submit, and rebased it: nothing
+/// says that what the branch holds is its own, so its submit is refused, giving
+/// the push that replaces exactly that. Once the agent ran it, the submit goes
+/// through, and nothing that the rebase dropped comes back.
+#[test]
+fn an_agent_that_rebased_a_branch_it_pushed_itself_is_given_the_push() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("by-itself", &[("i.txt", "i\n")]);
+        let pushed = g.f.seams().driver.session(&w).unwrap().head;
+        let host = g.host();
+        host.refs.moved.locked().insert(w.clone(), pushed.clone());
+        let head = g.rebase(&w, &[("i.txt", Some("better\n"))]);
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let command = format!("git push --force-with-lease={w}:{pushed} origin HEAD:{w}");
+        assert!(
+            said.contains(&format!("`{command}`, then submit again.")),
+            "{said}"
+        );
+        assert_eq!(g.pushed(&w), None);
+
+        host.refs.moved.locked().insert(w.clone(), head.clone());
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.pull_from(&w).head, head.0);
+    });
 }
 
 /// An agent whose request was closed amends what it submitted, and submits

@@ -213,6 +213,20 @@ impl CopyHow {
 /// bound of its events. A name is never cut.
 pub const BRANCH_NAME: usize = 255;
 
+/// Where what a submitted branch holds on the remote was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BranchHeld {
+    /// The pull request open from it, by its number.
+    Request(u64),
+    /// The remote's branch itself, at `at`, no pull request being open from
+    /// it.
+    Branch {
+        remote: String,
+        branch: String,
+        at: Rev,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubmitRefusal {
     /// The place holds more than its commits
@@ -248,11 +262,11 @@ pub enum SubmitRefusal {
     /// A group names this place already, as the place given.
     NamedTwice(String),
     /// The head does not hold what its branch holds on the remote, whose
-    /// commits a push would take off the branch: the pull request open from
-    /// it, where one is, how many commits it lacks, and the first ten, each by
-    /// its id and its message's first line.
+    /// commits a push would take off the branch: where that was read, how
+    /// many commits it lacks, and the first ten, each by its id and its
+    /// message's first line.
     LacksHead {
-        request: Option<u64>,
+        held: BranchHeld,
         missing: usize,
         first: Vec<(Rev, String)>,
     },
