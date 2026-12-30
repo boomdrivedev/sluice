@@ -383,6 +383,78 @@ fn a_release_ends_what_is_left_of_a_group_whose_first_process_ended() {
     });
 }
 
+/// The server whose number the file holds, a test's own, ended with the
+/// value, so a test that fails leaves none.
+struct Server(PathBuf);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if self.0.exists() {
+            let _ = kill(
+                Pid::from_raw(number(&self.0)),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+    }
+}
+
+/// `sh`'s words that start a server in a session of its own, write its
+/// number to `pid`, and end well once sluice has written the server down
+/// in `kept`, leaving it running.
+fn leaves_a_server(pid: &str, kept: &str) -> String {
+    let session = match cfg!(target_os = "macos") {
+        true => "/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec \"sleep\", \"300\"'",
+        false => "setsid sleep 300",
+    };
+    format!(
+        "{session} & p=$!; echo $p > \"{pid}.part\" && mv \"{pid}.part\" \"{pid}\"; \
+         until [ -s \"{kept}/$p\" ]; do sleep 0.1; done"
+    )
+}
+
+/// Wait until no process has the group `pgid`: a process that ended is
+/// there until the system reaps it.
+fn until_group_gone(pgid: i32) {
+    while !group_gone(pgid) {
+        std::thread::yield_now();
+    }
+}
+
+/// A preview's command that ends well and leaves a server behind in a
+/// session of its own: the server runs until the release, which ends it
+/// (`a-release-ends-everything-started-in-its-place@982f76710ebc`).
+#[test]
+fn a_previews_release_ends_a_server_in_a_session_of_its_own() {
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-server");
+        let place = dir.join("place");
+        std::fs::create_dir_all(&place).unwrap();
+        let r = runs(&kit, &dir);
+        let named = place.join("server");
+        let left = Server(named.clone());
+        let kept = r.dir("p1").join("left");
+        let mut req = request(
+            &place,
+            &leaves_a_server("server", &kept.display().to_string()),
+            Some(60),
+        );
+        req.env.insert("SLUICE_PREVIEW".into(), "a-preview".into());
+        req.release = Some(vec!["/bin/sh".into(), "-c".into(), "echo > released".into()]);
+        r.start("p1", &req, unroomed()).unwrap();
+        let e = finished(&r, "p1");
+        assert!(e.passed(), "{e:?}");
+        let server = number(&named);
+        assert!(!group_gone(server), "the server ended with its command");
+        r.release_keeping("p1").unwrap();
+        until_group_gone(server);
+        assert!(place.join("released").exists(), "the release command ran");
+        // Its number is let go: nothing of the test's is ended by it.
+        std::fs::remove_file(&named).unwrap();
+        drop(left);
+        r.remove("p1").unwrap();
+    });
+}
+
 /// The `command` runner's `[tests]` running `command`, with the toolchain
 /// `toolchain` where it is given.
 fn command_tests(command: &str, toolchain: Option<&Path>) -> sluice_seams::Settings {
@@ -2232,6 +2304,48 @@ fn a_release_command_ends_no_server_by_its_process_id_and_says_how() {
             let said = format!("{:#}", released.unwrap_err());
             assert!(said.contains("have it ask the server"), "{kind}: {said}");
             assert_eq!(ended, Ok(()), "{kind}: the release ended the server");
+        }
+    });
+}
+
+/// On macOS a preview's release command may signal nothing that the preview's
+/// command left, so sluice ends the server first, outside the sandbox: a
+/// script whose `kill` finds nothing left releases the preview.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+#[test]
+fn a_previews_server_is_ended_before_a_release_command_that_may_not_signal_it() {
+    support::in_kit(|kit| {
+        use crate::support::{moon_checks, run_to_its_end, Repo};
+        use sluice_seams::{Limits, Outcome, Setting};
+        let repo = Repo::new(&kit, "e2e-preview-left");
+        sluice::credentials::prepare().unwrap();
+        let checks = moon_checks(&kit, &repo.dir().join(".git"));
+        for kind in ["open", "sandbox"] {
+            let name = format!("{kind}-preview-left");
+            let kept = checks.runs().dir(&name).join("left");
+            let leaves = leaves_a_server("$SLUICE_TMP/server.pid", &kept.display().to_string());
+            let mut tests = command_tests(&leaves, None);
+            tests.insert(
+                "release".into(),
+                Setting::Text("kill -TERM \"$(cat \"$SLUICE_TMP/server.pid\")\" || true".into()),
+            );
+            let mut req = run_request(&repo, &name, tests);
+            req.place.env.insert("SLUICE_PREVIEW".into(), name.clone());
+            req.limits = Limits {
+                executor: Some(kind.into()),
+                ..Limits::default()
+            };
+            let named = req.place.tmp.join("server.pid");
+            let left = Server(named.clone());
+            let (run, report) = run_to_its_end(&checks, &req);
+            assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{kind}");
+            let server = number(&named);
+            assert!(!group_gone(server), "{kind}: the server ended early");
+            checks.runs().release_keeping(&run.0).unwrap();
+            until_group_gone(server);
+            std::fs::remove_file(&named).unwrap();
+            drop(left);
+            checks.runs().remove(&run.0).unwrap();
         }
     });
 }
