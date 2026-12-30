@@ -34,7 +34,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 use super::protocol::{Answer, Output, Reading, Request, Submitted};
-use super::reads::{answering, failed, resolved};
+use super::reads::{answering, failed, failed_by, resolved};
 use super::Hosting;
 use crate::{Cli, Command};
 
@@ -594,7 +594,7 @@ fn make(
     let (made, out) = match ran {
         Ok(ran) => ran,
         Err(e) => {
-            let mut output = failed(&format!("{e:#}"), json);
+            let mut output = failed_by(&e, json);
             stderr.append(&mut output.stderr);
             output.stderr = stderr;
             return answered(submit, output);

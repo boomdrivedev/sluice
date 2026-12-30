@@ -57,7 +57,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use sluice_seams::{
     read_refused, Branch, Formed, Holder, HostCopy, Landed, LandingCommit, Merges, Moved, Over,
-    ReadRefused, Rev, Taken,
+    PushUnanswered, ReadRefused, Rev, Taken,
 };
 use weir_bounded::span;
 
@@ -787,11 +787,8 @@ impl PushedRefs {
     pub fn push_branch(&self, rev: &Rev, branch: &str) -> Result<()> {
         let name = format!("refs/heads/{branch}");
         let refspec = format!("+{rev}:{name}");
-        let pushed = self.push(None, &refspec, &name, Some(rev.as_str()))?;
-        if let Some(why) = pushed.why() {
-            bail!("pushing {branch} to {} failed: {why}", self.remote);
-        }
-        Ok(())
+        self.push(None, &refspec, &name, Some(rev.as_str()))?
+            .made(branch, &self.remote, &name, rev)
     }
 }
 
@@ -1062,6 +1059,26 @@ impl Pushed {
                 "{}; the push went unanswered, and {holds}",
                 refusal(out)
             )),
+        }
+    }
+
+    /// The push of `head` to the ref `name` of `remote`, said as `what`,
+    /// done, or why not: a [`PushUnanswered`] where its answer was not read,
+    /// and any other error where the remote refused it.
+    pub(crate) fn made(&self, what: &str, remote: &str, name: &str, head: &Rev) -> Result<()> {
+        let Some(why) = self.why() else {
+            return Ok(());
+        };
+        let said = format!("pushing {what} to {remote} failed: {why}");
+        match self {
+            Pushed::Unanswered(..) => Err(PushUnanswered {
+                said,
+                remote: remote.into(),
+                name: name.into(),
+                head: head.clone(),
+            }
+            .into()),
+            _ => bail!("{said}"),
         }
     }
 }

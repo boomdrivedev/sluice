@@ -1403,6 +1403,69 @@ fn a_head_is_pushed_once_and_removed_once() {
     })
 }
 
+/// A push of a head with no answer is read from the remote: made where the
+/// remote holds the head, and otherwise a push with no answer, which names the
+/// ref and the head that the remote may hold. A push that the remote declines
+/// is no such one. The same head pushed again after each is on the remote.
+#[test]
+fn a_heads_push_with_no_answer_is_told_apart_from_a_refused_one() {
+    crate::in_kit(|kit, _| {
+        let unanswered = sluice_seams::push_unanswered;
+        let world = at_shop(&kit, "bg-head-unanswered", ON_ORIGIN);
+        let a = world.clone("a");
+        let git = host(&world, &a);
+        let base = ref_at(&a, "refs/heads/main").unwrap();
+        let work = |k: &str| {
+            let head = a.commit(&[&base], &[("work", k)]);
+            let name = format!("refs/sluice/heads/{head}");
+            (head, name)
+        };
+        let pushed_again = |head: &Rev, name: &str| {
+            git.publish_head("main", head).unwrap();
+            assert_eq!(world.on_origin(name), Some(head.clone()));
+            let pushes = world.remotes.made("push");
+            git.publish_head("main", head).unwrap();
+            assert_eq!(world.remotes.made("push"), pushes, "pushed no more");
+        };
+
+        let (head, name) = work("there");
+        let pushes = world.remotes.made("push");
+        world.remotes.lose_next_answer(true);
+        assert!(git.publish_head("main", &head).unwrap(), "it was made");
+        assert_eq!(world.remotes.made("push"), pushes + 1, "pushed once");
+        pushed_again(&head, &name);
+
+        let (head, name) = work("not there");
+        world.remotes.lose_next_answer(false);
+        let e = git.publish_head("main", &head).unwrap_err();
+        let push = unanswered(&e).expect("no answer");
+        assert_eq!((&push.name, &push.head), (&name, &head));
+        assert!(format!("{e:#}").contains("origin has no"), "{e:#}");
+        assert_eq!(world.on_origin(&name), None);
+        pushed_again(&head, &name);
+
+        let (head, name) = work("declined");
+        // The fake's hook declines for good, so this head is not pushed again.
+        world
+            .remotes
+            .decline(world.origin.path(), &name, "no such work here");
+        let e = git.publish_head("main", &head).unwrap_err();
+        assert!(unanswered(&e).is_none(), "{e:#}");
+        assert!(format!("{e:#}").contains("no such work here"), "{e:#}");
+        assert_eq!(world.on_origin(&name), None);
+
+        // The remote took it, and does not say so when it is read either.
+        let (head, name) = work("there, unread");
+        world.remotes.lose_next_answer(true);
+        world.remotes.refuse(SHOP, "fatal: repository not found");
+        let e = git.publish_head("main", &head).unwrap_err();
+        let push = unanswered(&e).expect("no answer");
+        assert_eq!((&push.name, &push.head), (&name, &head));
+        assert_eq!(world.on_origin(&name), Some(head.clone()));
+        pushed_again(&head, &name);
+    })
+}
+
 /// A combination this host never pushed, and the remote does not hold, is
 /// removed with no call to the remote; one it pushed is removed with one
 /// call, and the copy of the remote's refs no longer holds it. One formed

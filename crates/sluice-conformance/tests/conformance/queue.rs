@@ -120,6 +120,63 @@ fn the_same_numbered_submit_is_one_submission_after_its_landing_too() {
     assert_eq!(h.w().events().len(), written, "it wrote nothing");
 }
 
+/// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// a submit whose push of its head got no answer, or was refused, writes
+/// nothing, and the two are told apart. The same number submitted again, each
+/// time, is one submission with its head on the remote once, and a third
+/// delivery pushes and writes nothing.
+#[test]
+fn a_numbered_submit_after_a_push_with_no_answer_makes_nothing_twice() {
+    use sluice_fakes::{HeadPush, Unread};
+    let declined = || HeadPush::Refused("pre-receive hook declined".into());
+    for (how, unanswered, reached) in [
+        (HeadPush::Unread(Unread::Lost), true, false),
+        (HeadPush::Unread(Unread::Made), true, true),
+        (declined(), false, false),
+    ] {
+        let h = Harness::new(&crate::pushes::on_remote_policy(false, ""));
+        let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        let before = h.w().events().len();
+        h.w().next_head_push(how.clone());
+        let request = SubmitRequest {
+            head: SubmitHead::Worktree(h.place("unit/a")),
+            branch: BRANCH.into(),
+            after: Vec::new(),
+            priority: 0,
+            subject: None,
+            trace: None,
+            drive: Some("d1".into()),
+        };
+        let launch = Launched {
+            launch: Some("launch-1".into()),
+            place: "place-1".into(),
+            lease: Some(2),
+            launch_event: Some(7),
+            submission: 1,
+        };
+        let failed = h.sluice().submit_launched(&request, Some(launch));
+        let failed = failed.expect_err("the push failed");
+        let told = sluice_seams::push_unanswered(&failed);
+        assert_eq!(told.is_some(), unanswered, "{how:?}: {failed:#}");
+        if let Some(push) = told {
+            assert_eq!(push.name, format!("refs/sluice/heads/{head}"));
+            assert_eq!(push.head, head);
+        }
+        assert_eq!(h.w().events().len(), before, "{how:?}: it wrote nothing");
+        assert_eq!(h.w().head_pushes(), usize::from(reached), "{how:?}");
+
+        let first = launched(&h, Some(2), Some(7), 1);
+        assert!(!first.already_submitted, "{how:?}");
+        assert_eq!(first.head, head);
+        let written = h.w().events().len();
+        let again = launched(&h, Some(2), Some(7), 1);
+        assert_eq!((again.id, again.already_submitted), (first.id, true));
+        assert_eq!(h.w().events().len(), written, "{how:?}: written once");
+        assert_eq!(h.w().head_pushes(), 1, "{how:?}: on the remote once");
+        assert_eq!(h.w().remote_heads(), std::slice::from_ref(&head));
+    }
+}
+
 /// Work of an older launch leaves the queue, whatever the newer one's id reads
 /// as.
 #[test]

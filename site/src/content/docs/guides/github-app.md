@@ -113,7 +113,10 @@ stops a fetch or push GitHub has not answered by then, tries a fetch
 again, and reads the branch after a push. A push goes again only when
 GitHub refused it before looking at any branch, and expects the branch
 where the first push did, so it never moves a branch that moved in
-between. When GitHub
+between. When GitHub gave no answer to a submit's push and doesn't show
+what was pushed, the submit exits `3` with an error of kind
+[`unanswered`](/reference/commands/#exit-codes): run the same submit
+again, which makes nothing twice. When GitHub
 still refuses once that time is spent, sluice reports GitHub's own
 words, then what each refused token was, in the order it tried them:
 its app, repository, installation, scope and age. For a token the

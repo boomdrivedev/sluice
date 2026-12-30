@@ -53,6 +53,9 @@ pub(crate) struct Remotes {
     /// What ssh says of each host that a test names: the host and port, or
     /// that it cannot say.
     hosts: Mutex<BTreeMap<String, Option<(String, u16)>>>,
+    /// The next push of one ref gets no answer, and whether the remote took
+    /// it.
+    unanswered: Mutex<Option<bool>>,
 }
 
 /// git's settings of the repository at `git_dir`, read with gix, so no git
@@ -153,6 +156,12 @@ impl Remotes {
             .count()
     }
 
+    /// The next push of one ref is sent and its answer is lost; the remote
+    /// took it where `taken`.
+    pub fn lose_next_answer(&self, taken: bool) {
+        *self.unanswered.locked() = Some(taken);
+    }
+
     /// The remote at `remote` declines every push to `name` from now on,
     /// its hook saying `words`.
     pub fn decline(&self, remote: &Path, name: &str, words: &str) {
@@ -188,7 +197,16 @@ impl Transport for Remotes {
                     let declined = self.declines.locked().iter().find_map(|((at, name), w)| {
                         (*at == path && refspec.ends_with(&format!(":{name}"))).then(|| w.clone())
                     });
-                    push(&local, &remote, &url, refspec, *lease, declined)?
+                    let lost = self.unanswered.locked().take();
+                    if lost != Some(false) {
+                        let answer = push(&local, &remote, &url, refspec, *lease, declined)?;
+                        match lost {
+                            None => answer,
+                            Some(_) => cut(),
+                        }
+                    } else {
+                        cut()
+                    }
                 }
                 Call::Together { steps } => {
                     let declines = self.declines.locked();
@@ -251,6 +269,15 @@ fn not_there(url: &str) -> Output {
              Please make sure you have the correct access rights\n\
              and the repository exists.\n"
         ),
+    )
+}
+
+/// What git prints where the connection is cut once a push was sent.
+fn cut() -> Output {
+    exited(
+        128,
+        "",
+        "error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502\n",
     )
 }
 

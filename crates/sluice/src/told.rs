@@ -16,6 +16,9 @@ pub enum Kind {
     NotFound,
     /// sluice itself failed (exit 3).
     Internal,
+    /// A push that sluice made got no answer (exit 3): whether the remote
+    /// holds what it set is not known, and nobody refused it.
+    Unanswered,
     /// A submission of a claimed worktree or branch that did not come from
     /// its submitter: nothing was submitted, and no command of the reader's
     /// moves it on (`a-worktree-names-its-one-submitter`).
@@ -28,6 +31,7 @@ impl Kind {
             Kind::Refused => "refused",
             Kind::NotFound => "not_found",
             Kind::Internal => "internal",
+            Kind::Unanswered => "unanswered",
             Kind::Claimed => "claimed",
         }
     }
@@ -40,6 +44,20 @@ pub fn document(kind: Kind, text: &str, next: &[String]) -> serde_json::Value {
     serde_json::json!({
         "error": { "kind": kind.word(), "message": message, "next": next }
     })
+}
+
+/// The error document of `e`, which ended a command with exit 3. A push that
+/// got no answer is of kind `unanswered`, with the `ref` and the `head` that
+/// the remote may hold; anything else is sluice failing itself.
+pub fn failure(e: &anyhow::Error) -> serde_json::Value {
+    let text = format!("{e:#}");
+    let Some(push) = sluice_seams::push_unanswered(e) else {
+        return document(Kind::Internal, &text, &[]);
+    };
+    let mut doc = document(Kind::Unanswered, &text, &[]);
+    doc["error"]["ref"] = push.name.as_str().into();
+    doc["error"]["head"] = push.head.as_str().into();
+    doc
 }
 
 /// Say `text`, or with `json` its document, on `out`.
@@ -93,6 +111,41 @@ mod tests {
         assert_eq!(
             d["error"]["message"],
             "only the submitter at /s.sock submits change/x, from /w; nothing was submitted"
+        );
+    }
+
+    /// A push that got no answer is of its own kind, with the ref and the
+    /// head that the remote may hold, whatever was said around it; a push
+    /// that the remote refused is `internal`, and names neither.
+    #[test]
+    fn a_push_with_no_answer_is_told_apart_from_a_refused_one() {
+        let name = "refs/sluice/heads/c0ffee";
+        let said = format!("pushing {name} to origin failed: the push went unanswered");
+        let unanswered = sluice_seams::PushUnanswered {
+            said: said.clone(),
+            remote: "origin".into(),
+            name: name.into(),
+            head: sluice_seams::Rev::new("c0ffee"),
+        };
+        let e = anyhow::Error::from(unanswered).context("submitting");
+        assert_eq!(
+            failure(&e),
+            serde_json::json!({"error": {
+                "kind": "unanswered",
+                "message": format!(
+                    "submitting: {said}; origin may hold {name} at c0ffee all the same"
+                ),
+                "next": [],
+                "ref": name,
+                "head": "c0ffee",
+            }})
+        );
+        let refused = format!("pushing {name} to origin failed: declined");
+        assert_eq!(
+            failure(&anyhow::anyhow!("{refused}")),
+            serde_json::json!({"error": {
+                "kind": "internal", "message": refused, "next": [],
+            }})
         );
     }
 

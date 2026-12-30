@@ -103,6 +103,11 @@ answers, a pause apart, for five minutes. Past them it says `could not read
 that command in `next`. That is no outcome: never take it for a failure.
 Run the command it names, which reads the submission's record again.
 
+A submit whose push got no answer exits `3` with an error of kind
+`unanswered`, with the `ref` and the `head` that the remote may hold. That
+is no refusal: run the same submit again, which makes nothing twice. A push
+that the remote refused is of kind `internal`, in the remote's words.
+
 sluice's own host process moves the queue: a submit tells it of the
 submission, starting it where none runs, and it ends once the host's
 queues are empty. Nothing needs to be installed or kept running for it,

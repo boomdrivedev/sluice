@@ -366,3 +366,35 @@ went unanswered and what the remote holds (122; ADR 0017).
   connection is cut after the push was sent, and the remote's ref holds
   the pushed commit
 - **THEN** one push was made, and the head stands
+
+### Requirement: A submit's push with no answer is told apart from a refused one
+
+A submit whose push of a head or of a pull request's branch got no answer
+SHALL exit 3 with an error of kind `unanswered`, whose `ref` and `head`
+say what the remote may hold, and its words SHALL name both. A push that
+the remote refused SHALL be of kind `internal`, in the remote's words. The
+same submit asked again SHALL make nothing twice, and SHALL answer with
+what stands.
+
+#### Scenario: A submit's push with no answer
+
+- **WHEN** `sluice submit --json` pushes a head, the connection is cut
+  after the push was sent, and the remote shows no such ref or can not be
+  read
+- **THEN** the submit writes no submission, exits 3, and prints an error
+  of kind `unanswered` with the `ref` and the `head`
+
+#### Scenario: A submit's push refused
+
+- **WHEN** `sluice submit --json` pushes a head and the remote declines it
+- **THEN** the submit writes no submission, exits 3, and prints an error
+  of kind `internal` in the remote's words, with no `ref` and no `head`
+
+#### Scenario: The same submit after a push with no answer
+
+- **WHEN** a submit that its caller numbers ended `unanswered`, whether or
+  not its push reached the remote, and the same number is submitted again
+  two times
+- **THEN** the first of them makes the one submission, with its head on
+  the remote once, and the second answers with that submission and writes
+  nothing
