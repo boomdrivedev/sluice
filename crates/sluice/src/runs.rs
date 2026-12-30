@@ -280,14 +280,17 @@ pub trait Processes: Send + Sync {
     fn group_of(&self, pid: i32) -> Option<i32>;
     /// This boot of the machine; `None` where it cannot be read.
     fn boot(&self) -> Option<String>;
+    /// Whether the process `pid` is sluice's host process, in a group of its
+    /// own ([`groups::is_host`]).
+    fn is_host(&self, pid: i32) -> bool;
     /// Each process, this one aside, whose environment holds `word`, a
-    /// variable and its value.
-    fn marked(&self, word: &str) -> Vec<left::Running>;
+    /// variable and its value. Only what `known` tells nothing of is read.
+    fn marked(&self, word: &str, known: &mut left::Known) -> Vec<left::Running>;
     /// Each process that runs in the group `pgid`, this one aside.
     fn in_group(&self, pgid: i32) -> Vec<left::Running>;
     /// Send `signal` to `process`, where the one that was found still has
-    /// its pid.
-    fn signal(&self, process: &left::Running, signal: nix::sys::signal::Signal);
+    /// its pid; the system's refusal, where it refuses it.
+    fn signal(&self, process: &left::Running, signal: nix::sys::signal::Signal) -> nix::Result<()>;
     /// Now, on the clock the waits of this module are timed by.
     fn now(&self) -> Instant;
     /// Wait `pause` before the next look.
@@ -881,16 +884,20 @@ impl Processes for System {
         crate::host_process::drain::boot()
     }
 
-    fn marked(&self, word: &str) -> Vec<left::Running> {
-        left::marked(word)
+    fn is_host(&self, pid: i32) -> bool {
+        groups::is_host(pid)
+    }
+
+    fn marked(&self, word: &str, known: &mut left::Known) -> Vec<left::Running> {
+        left::marked(word, known)
     }
 
     fn in_group(&self, pgid: i32) -> Vec<left::Running> {
         left::in_group(pgid)
     }
 
-    fn signal(&self, process: &left::Running, signal: nix::sys::signal::Signal) {
-        left::signal(process, signal);
+    fn signal(&self, process: &left::Running, signal: nix::sys::signal::Signal) -> nix::Result<()> {
+        left::signal(process, signal)
     }
 
     fn now(&self) -> Instant {
@@ -1269,7 +1276,7 @@ impl Runs {
     /// [`Runs::discard`] does, running no release command and keeping its
     /// directory for the [`Runs::discard`] after it.
     pub fn end_keeping(&self, name: &str) -> Result<()> {
-        self.end_whole(name).map(|_| ())
+        self.end_freeing(name).map(|_| ())
     }
 
     /// End the run of the place `name`, which is no whole session's, and
@@ -1277,25 +1284,54 @@ impl Runs {
     /// command left running, before anything else of its release
     /// ([`left::end`]). Its directory.
     fn end_whole(&self, name: &str) -> Result<PathBuf> {
+        let dir = self.end_run(name)?;
+        self.end_left(name, &dir)?;
+        Ok(dir)
+    }
+
+    /// [`Runs::end_whole`] of a place that is freed whatever still runs: what
+    /// its command left and sluice cannot end is said, by number and
+    /// program, for a person to end.
+    fn end_freeing(&self, name: &str) -> Result<PathBuf> {
+        let dir = self.end_run(name)?;
+        if let Err(e) = self.end_left(name, &dir) {
+            crate::telemetry::say(&format!(
+                "sluice: the place {name} is freed all the same: {e:#}; end what still runs by \
+                 its number"
+            ));
+        }
+        Ok(dir)
+    }
+
+    /// End the run of the place `name`, which is no whole session's, and
+    /// wait for its supervisor to let go of it. Its directory.
+    fn end_run(&self, name: &str) -> Result<PathBuf> {
         self.end(name)?;
         let dir = self.dir(name);
         self.let_go(&dir, self.processes.now() + Duration::from_secs(30))?;
-        if let Some(request) = request_of(&dir)? {
-            let grace = Duration::from_secs(request.grace);
-            left::end(name, &dir, &request.env, grace, &*self.processes)?;
-        }
         Ok(dir)
+    }
+
+    /// End what the command of a preview, whose run is in `dir`, left
+    /// running ([`left::end`]).
+    fn end_left(&self, name: &str, dir: &Path) -> Result<()> {
+        let Some(request) = request_of(dir)? else {
+            return Ok(());
+        };
+        let grace = Duration::from_secs(request.grace);
+        left::end(name, dir, &request.env, grace, &*self.processes)
     }
 
     /// End the run of the place `name` and remove its directory, as
     /// [`Runs::remove`] does, running no release command: how a place
     /// whose working copy is gone, or whose release's failure was
-    /// accepted, is freed.
+    /// accepted, is freed. What of a preview cannot be ended is said, and
+    /// holds nothing up.
     pub fn discard(&self, name: &str) -> Result<()> {
         if is_session(name) && session_run(name).is_none() {
             return self.discard_all(name);
         }
-        let dir = self.end_whole(name)?;
+        let dir = self.end_freeing(name)?;
         remove_dir(&dir)
     }
 
@@ -1313,7 +1349,7 @@ impl Runs {
             let runs = self.end_all(name)?;
             runs.into_iter().rev().map(|(_, d)| d).collect()
         } else {
-            vec![self.end_whole(name)?]
+            vec![self.end_freeing(name)?]
         };
         for dir in dirs {
             if stored_release(&dir)?.is_some() {
@@ -1548,7 +1584,7 @@ pub(crate) trait Supervising {
     /// in `variable`, where the run names one.
     fn sample(&mut self, leader: u32, variable: Option<&str>) -> Vec<Seen>;
     /// The groups of the processes descended from `leader`, its own among
-    /// them.
+    /// them, but for sluice's host process and what it started.
     fn groups_under(&mut self, leader: i32) -> Vec<i32>;
     /// The groups of the processes whose environment holds `word`, a
     /// variable and its value.
@@ -1621,7 +1657,7 @@ impl Supervising for Direct {
     }
 
     fn groups_marked(&mut self, word: &str) -> Vec<i32> {
-        left::marked(word)
+        left::marked(word, &mut left::Known::default())
             .into_iter()
             .filter_map(|p| groups::group_of(p.pid))
             .collect()
@@ -2231,7 +2267,7 @@ fn now() -> String {
 pub(crate) mod fake {
     use super::*;
     use std::cell::{Cell, RefCell};
-    use std::collections::VecDeque;
+    use std::collections::{BTreeSet, VecDeque};
     use std::os::unix::process::ExitStatusExt;
     use std::process::Output;
     use std::rc::Rc;
@@ -2240,7 +2276,7 @@ pub(crate) mod fake {
     use nix::sys::signal::Signal;
 
     use super::groups::Process;
-    use super::left::Running;
+    use super::left::{Known, Running};
 
     /// What a process does, once started: something to do, as it is
     /// done to the world.
@@ -2633,6 +2669,12 @@ pub(crate) mod fake {
         marks: BTreeMap<i32, String>,
         /// The strongest signal that a process outlives, by its pid.
         outlives: BTreeMap<i32, Signal>,
+        /// The processes that this one may not signal.
+        refuses: BTreeSet<i32>,
+        /// Those that are sluice's host process.
+        hosts: BTreeSet<i32>,
+        /// The processes whose environments each look read, in order.
+        reads: Vec<Vec<i32>>,
         released: Vec<Released>,
         next: i32,
     }
@@ -2649,6 +2691,9 @@ pub(crate) mod fake {
                     running: BTreeMap::new(),
                     marks: BTreeMap::new(),
                     outlives: BTreeMap::new(),
+                    refuses: BTreeSet::new(),
+                    hosts: BTreeSet::new(),
+                    reads: Vec::new(),
                     released: Vec::new(),
                     next: 4000,
                 }),
@@ -2680,6 +2725,21 @@ pub(crate) mod fake {
         /// signal.
         pub(crate) fn outlives(&self, pid: i32, signal: Signal) {
             self.state().outlives.insert(pid, signal);
+        }
+
+        /// The process `pid` may not be signalled.
+        pub(crate) fn refuses(&self, pid: i32) {
+            self.state().refuses.insert(pid);
+        }
+
+        /// The process `pid` is sluice's host process.
+        pub(crate) fn hosts(&self, pid: i32) {
+            self.state().hosts.insert(pid);
+        }
+
+        /// The processes whose environments each look read, in order.
+        pub(crate) fn reads(&self) -> Vec<Vec<i32>> {
+            self.state().reads.clone()
         }
 
         /// The next supervisor started does as `does` says.
@@ -2831,11 +2891,33 @@ pub(crate) mod fake {
             Some(BOOT.into())
         }
 
-        fn marked(&self, word: &str) -> Vec<Running> {
-            let state = self.state();
-            let carries = |pid: &i32| state.marks.get(pid).is_some_and(|w| w == word);
-            let all = state.running.iter().filter(|(pid, _)| carries(pid));
-            all.map(|(pid, (start, _))| ran(*pid, *start)).collect()
+        fn is_host(&self, pid: i32) -> bool {
+            self.state().hosts.contains(&pid)
+        }
+
+        fn marked(&self, word: &str, known: &mut Known) -> Vec<Running> {
+            let mut state = self.state();
+            let State {
+                running,
+                marks,
+                reads,
+                ..
+            } = &mut *state;
+            known.look(
+                running.keys().copied().collect(),
+                |new| {
+                    reads.push(new.to_vec());
+                    new.iter()
+                        .filter(|pid| marks.get(pid).is_some_and(|w| w == word))
+                        .map(|pid| ran(*pid, running[pid].0))
+                        .collect()
+                },
+                |p| {
+                    running
+                        .get(&p.pid)
+                        .is_some_and(|(start, _)| *start == p.start)
+                },
+            )
         }
 
         fn in_group(&self, pgid: i32) -> Vec<Running> {
@@ -2844,9 +2926,12 @@ pub(crate) mod fake {
             all.map(|(pid, (start, _))| ran(*pid, *start)).collect()
         }
 
-        fn signal(&self, process: &Running, signal: Signal) {
+        fn signal(&self, process: &Running, signal: Signal) -> nix::Result<()> {
             self.say(format!("{signal} {}", process.pid));
             let mut state = self.state();
+            if state.refuses.contains(&process.pid) {
+                return Err(nix::errno::Errno::EPERM);
+            }
             let outlives = match state.outlives.get(&process.pid) {
                 Some(Signal::SIGKILL) => true,
                 Some(most) => *most == signal,
@@ -2855,6 +2940,7 @@ pub(crate) mod fake {
             if !outlives {
                 state.running.remove(&process.pid);
             }
+            Ok(())
         }
 
         fn now(&self) -> Instant {
@@ -4127,6 +4213,47 @@ mod tests {
             assert!(said.contains("4201 program"), "{said}");
             assert!(host.released().is_empty(), "the release command ran");
             assert!(runs.dir("p1").exists());
+        })
+    }
+
+    /// A preview whose failed release is accepted, or whose checkout is
+    /// gone, is freed though a process of it cannot be ended: the process is
+    /// named, and what follows runs.
+    #[test]
+    fn a_preview_is_freed_though_a_process_of_it_stays() {
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "left-freed");
+            let place = root.join("place");
+            let started = || {
+                let (runs, host) = faked(&root);
+                let mut req = releasing(&place, "scripts/up", "scripts/down");
+                req.env.insert(super::left::MARK.into(), "one".into());
+                runs.start("p1", &req, unroomed()).unwrap();
+                host.has(4201, START, 4201);
+                host.marks(4201, "SLUICE_PREVIEW=one");
+                host.refuses(4201);
+                (runs, host)
+            };
+            let named = |said: &[String]| {
+                said.iter()
+                    .any(|l| l.contains("is freed all the same") && l.contains("4201 program"))
+            };
+            let (runs, host) = started();
+            runs.release_keeping("p1").unwrap_err();
+            let (freed, said) = crate::telemetry::capturing(|| {
+                runs.end_keeping("p1")?;
+                runs.discard("p1")
+            });
+            freed.unwrap();
+            assert!(named(&said), "{said:?}");
+            assert!(!runs.dir("p1").exists());
+            assert!(host.released().is_empty(), "the release command ran");
+
+            let (runs, host) = started();
+            let (gone, said) = crate::telemetry::capturing(|| runs.release_gone("p1", &root));
+            assert!(gone.unwrap(), "the release command ran");
+            assert!(named(&said), "{said:?}");
+            assert_eq!(host.released().len(), 1);
         })
     }
 

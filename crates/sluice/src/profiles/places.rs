@@ -81,12 +81,13 @@
 //! However a preview is let go, released or freed, what its command left
 //! running ends first, by the mark that the preview's id gives each process
 //! of it and by the groups written down in its run ([`crate::runs::left`]);
-//! one that cannot be ended keeps the preview. Then the containers the
-//! host's engine holds for it end between its release command, where one
-//! runs, and its checkout's removal, while it still holds its ports and
-//! names (`a-release-ends-everything-started-in-its-place`): those
-//! that mount its checkout or scratch, publish one of its ports, or carry
-//! its `SLUICE_PLACE` as their `sluice.place` label. The end is the check
+//! one that cannot be ended keeps a preview that is released, and is named
+//! where one is freed. Then the containers the host's engine holds for it
+//! end between its release command, where one runs, and its checkout's
+//! removal, while it still holds its ports and names
+//! (`a-release-ends-everything-started-in-its-place`): those that mount
+//! its checkout or scratch, publish one of its ports, or carry its
+//! `SLUICE_PLACE` as their `sluice.place` label. The end is the check
 //! seam's, a [`ContainerEnd`] the binding hands this profile. A container
 //! it cannot remove keeps the preview whole: a release keeps the failure
 //! as a failing release command's, and a free fails before it lets
@@ -1834,7 +1835,8 @@ impl Checkout for Places {
         // Everything started in it ends, and nothing runs in its name: no
         // release command. A preview's containers end once its run has,
         // while it holds its ports; one left keeps the preview whole, its
-        // run's directory with it.
+        // run's directory with it. A process that sluice cannot end is said,
+        // and keeps nothing.
         if let Some(made) = made.as_ref().filter(|m| m.kind == Kind::Preview) {
             if let Err(e) = self
                 .runs
@@ -2188,10 +2190,11 @@ impl Checkout for Places {
             bail!("place {name} is not a preview");
         }
         // Everything started in it ends, what its command left running
-        // before its release command, then the containers it left, before its run's directory, its checkout
-        // and its ports go; a release command that fails, or a container
-        // left, keeps the preview, held once its tries are spent, and a
-        // later try runs no release command that finished.
+        // before its release command, then the containers it left, before its
+        // run's directory, its checkout and its ports go. A process left, a
+        // release command that fails, or a container left, keeps the
+        // preview, held once its tries are spent, and a later try runs no
+        // release command that finished.
         // Such a preview does not end, so its record says no more why it does;
         // once those are done it does end, whatever of it can't go yet.
         if let Err(e) = self

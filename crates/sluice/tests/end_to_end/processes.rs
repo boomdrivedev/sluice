@@ -398,16 +398,18 @@ impl Drop for Server {
     }
 }
 
-/// `sh`'s words that start a server in a session of its own, write its
-/// number to `pid`, and end well once sluice has written the server down
-/// in `kept`, leaving it running.
-fn leaves_a_server(pid: &str, kept: &str) -> String {
-    let session = match cfg!(target_os = "macos") {
-        true => "/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec \"sleep\", \"300\"'",
-        false => "setsid sleep 300",
-    };
+/// `sh`'s words that run what follows them in a session of its own.
+const IN_A_SESSION: &str = match cfg!(target_os = "macos") {
+    true => "/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV'",
+    false => "setsid",
+};
+
+/// `sh`'s words that start the server `serves` in a session of its own,
+/// write its number to `pid`, and end well once sluice has written the
+/// server down in `kept`, leaving it running.
+fn leaves_a_server(serves: &str, pid: &str, kept: &str) -> String {
     format!(
-        "{session} & p=$!; echo $p > \"{pid}.part\" && mv \"{pid}.part\" \"{pid}\"; \
+        "{IN_A_SESSION} {serves} & p=$!; echo $p > \"{pid}.part\" && mv \"{pid}.part\" \"{pid}\"; \
          until [ -s \"{kept}/$p\" ]; do sleep 0.1; done"
     )
 }
@@ -435,7 +437,7 @@ fn a_previews_release_ends_a_server_in_a_session_of_its_own() {
         let kept = r.dir("p1").join("left");
         let mut req = request(
             &place,
-            &leaves_a_server("server", &kept.display().to_string()),
+            &leaves_a_server("sleep 300", "server", &kept.display().to_string()),
             Some(60),
         );
         req.env.insert("SLUICE_PREVIEW".into(), "a-preview".into());
@@ -454,6 +456,83 @@ fn a_previews_release_ends_a_server_in_a_session_of_its_own() {
         assert!(place.join("released").exists(), "the release command ran");
         // Its number is let go: nothing of the test's is ended by it.
         std::fs::remove_file(&named).unwrap();
+        drop(left);
+        r.remove("p1").unwrap();
+    });
+}
+
+/// The variable that has [`a_later_server_serves`] serve, the file that it
+/// writes its number to.
+const SERVES: &str = "SLUICE_TEST_SERVES";
+
+/// The later server of the test after it, in a process of its own: this
+/// test's program, whose environment every host shows, as macOS does not
+/// show that of its own programs. In any other run it has nothing to do.
+#[test]
+fn a_later_server_serves() {
+    let Some(named) = std::env::var_os(SERVES).map(PathBuf::from) else {
+        return;
+    };
+    let part = named.with_extension("part");
+    std::fs::write(&part, std::process::id().to_string()).unwrap();
+    std::fs::rename(&part, &named).unwrap();
+    loop {
+        std::thread::park();
+    }
+}
+
+/// A server that a preview's server starts in a session of its own, once
+/// the preview's command has ended, is in no group that sluice wrote down.
+/// Its mark alone tells it, and the release ends it.
+#[test]
+fn a_previews_release_ends_a_later_server_by_its_mark_alone() {
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-later-server");
+        let place = dir.join("place");
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(
+            place.join("serve"),
+            format!(
+                "until [ -e go ]; do sleep 0.1; done\n\
+                 {IN_A_SESSION} \"$PROGRAM\" --exact processes::a_later_server_serves \
+                 >/dev/null 2>&1 &\nwait\n"
+            ),
+        )
+        .unwrap();
+        let r = runs(&kit, &dir);
+        let (first, later) = (place.join("server"), place.join("later"));
+        let left = [Server(first.clone()), Server(later.clone())];
+        let kept = r.dir("p1").join("left");
+        let mut req = request(
+            &place,
+            &leaves_a_server("/bin/sh serve", "server", &kept.display().to_string()),
+            Some(60),
+        );
+        let program = std::env::current_exe().unwrap();
+        for (name, value) in [
+            ("SLUICE_PREVIEW", "a-preview".to_string()),
+            ("PROGRAM", program.display().to_string()),
+            (SERVES, later.display().to_string()),
+        ] {
+            req.env.insert(name.into(), value);
+        }
+        r.start("p1", &req, unroomed()).unwrap();
+        let e = finished(&r, "p1");
+        assert!(e.passed(), "{e:?}");
+        std::fs::write(place.join("go"), "").unwrap();
+        support::until_path(&kit, &later, true);
+        let (server, second) = (number(&first), number(&later));
+        assert!(!group_gone(second), "it leads a group of its own");
+        assert!(
+            !kept.join(second.to_string()).exists(),
+            "it is written down"
+        );
+        r.release_keeping("p1").unwrap();
+        until_group_gone(second);
+        until_group_gone(server);
+        // Their numbers are let go: nothing of the test's is ended by them.
+        std::fs::remove_file(&first).unwrap();
+        std::fs::remove_file(&later).unwrap();
         drop(left);
         r.remove("p1").unwrap();
     });
@@ -2327,11 +2406,19 @@ fn a_previews_server_is_ended_before_a_release_command_that_may_not_signal_it() 
         for kind in ["open", "sandbox"] {
             let name = format!("{kind}-preview-left");
             let kept = checks.runs().dir(&name).join("left");
-            let leaves = leaves_a_server("$SLUICE_TMP/server.pid", &kept.display().to_string());
+            let leaves = leaves_a_server(
+                "sleep 300",
+                "$SLUICE_TMP/server.pid",
+                &kept.display().to_string(),
+            );
             let mut tests = command_tests(&leaves, None);
             tests.insert(
                 "release".into(),
-                Setting::Text("kill -TERM \"$(cat \"$SLUICE_TMP/server.pid\")\" || true".into()),
+                Setting::Text(
+                    "kill -TERM \"$(cat \"$SLUICE_TMP/server.pid\")\" 2>\"$SLUICE_TMP/said\" \
+                     || true"
+                        .into(),
+                ),
             );
             let mut req = run_request(&repo, &name, tests);
             req.place.env.insert("SLUICE_PREVIEW".into(), name.clone());
@@ -2346,6 +2433,9 @@ fn a_previews_server_is_ended_before_a_release_command_that_may_not_signal_it() 
             let server = number(&named);
             assert!(!group_gone(server), "{kind}: the server ended early");
             checks.runs().release_keeping(&run.0).unwrap();
+            // The script's own `kill` ended nothing, and was refused nothing.
+            let said = std::fs::read_to_string(req.place.tmp.join("said")).unwrap();
+            assert!(said.contains("No such process"), "{kind}: {said}");
             until_group_gone(server);
             std::fs::remove_file(&named).unwrap();
             drop(left);

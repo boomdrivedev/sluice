@@ -207,18 +207,59 @@ pub(crate) fn is_there(id: i32) -> bool {
 }
 
 /// The groups of the processes descended from `leader`, the leader's own
-/// among them.
+/// among them, but for sluice's host process and what descends from it
+/// ([`is_host`]): a git write of `leader`'s may have started it, and it runs
+/// the checks of every repository.
 pub(crate) fn under(leader: i32) -> BTreeSet<i32> {
     let children = children();
     let (mut seen, mut look) = (BTreeSet::from([leader]), vec![leader]);
     while let Some(pid) = look.pop() {
         for child in children(pid) {
-            if seen.insert(child) {
+            if !is_host(child) && seen.insert(child) {
                 look.push(child);
             }
         }
     }
     seen.into_iter().filter_map(group_of).collect()
+}
+
+/// The number of each process that runs.
+#[cfg(target_os = "macos")]
+pub(crate) fn every_pid() -> BTreeSet<i32> {
+    // SAFETY: the call writes at most `bytes` bytes to `found`, which holds
+    // that many.
+    listed(|found, bytes| unsafe { libc::proc_listallpids(found, bytes) })
+        .into_iter()
+        .collect()
+}
+
+/// The number of each process that runs.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn every_pid() -> BTreeSet<i32> {
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+        .collect()
+}
+
+/// Whether the process `pid` is sluice's host process in a group of its own,
+/// as a command starts it. It is told by its arguments, only ever to leave
+/// it running: nothing is ended by them.
+pub(crate) fn is_host(pid: i32) -> bool {
+    group_of(pid) == Some(pid) && crate::protect::arguments(pid).is_some_and(|a| names_a_host(&a))
+}
+
+/// Whether `arguments`, a process's own, are of `sluice host` or `sluice
+/// daemon`.
+fn names_a_host(arguments: &[String]) -> bool {
+    let [program, role, ..] = arguments else {
+        return false;
+    };
+    // Nix's wrapper starts it as `.sluice-wrapped`.
+    let name = Path::new(program).file_name().and_then(|n| n.to_str());
+    matches!(name, Some("sluice" | ".sluice-wrapped"))
+        && crate::host_process::environment::is_a_host(Some(role.as_ref()))
 }
 
 /// What gives a process's children, in the process table as it stands.
@@ -344,6 +385,48 @@ mod tests {
             id == me || now.others.iter().any(|p| p.pid == me),
             "{now:?}"
         );
+    }
+
+    /// The host process is told by its program and its first argument
+    /// alone.
+    #[test]
+    fn the_host_process_is_told_by_its_arguments() {
+        for (arguments, host) in [
+            (vec!["/opt/bin/sluice", "host"], true),
+            (vec!["sluice", "daemon"], true),
+            (vec!["/nix/store/x/bin/.sluice-wrapped", "daemon"], true),
+            (vec!["sluice", "supervise", "host"], false),
+            (vec!["/opt/bin/server", "host"], false),
+            (vec!["sluice"], false),
+            (vec![], false),
+        ] {
+            let given: Vec<String> = arguments.iter().map(|a| a.to_string()).collect();
+            assert_eq!(names_a_host(&given), host, "{arguments:?}");
+        }
+    }
+
+    /// The groups under a process hold none of sluice's host process that it
+    /// started: here a shell under its name, which ends with its input.
+    #[test]
+    fn a_host_process_is_under_no_other() {
+        use std::os::unix::process::CommandExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("host"), "read end\n").unwrap();
+        let mut host = std::process::Command::new("/bin/sh")
+            .arg0("sluice")
+            .arg("host")
+            .current_dir(dir.path())
+            .process_group(0)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let id = host.id() as i32;
+        let told = is_host(id);
+        let found = under(std::process::id() as i32);
+        drop(host.stdin.take());
+        host.wait().unwrap();
+        assert!(told);
+        assert!(!found.contains(&id), "{found:?}");
     }
 
     /// A child in a group of its own is under this process, and its group

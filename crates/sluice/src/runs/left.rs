@@ -20,6 +20,10 @@
 //!   the command's. macOS hides the environment of a program of its own,
 //!   its `/bin/sh` among them, and the group names such a process.
 //!
+//! sluice's host process is no preview's, whoever starts it: it carries no
+//! mark ([`crate::host_process::environment`]), and its group and those of
+//! what it starts are not a preview's ([`super::groups::is_host`]).
+//!
 //! A run with no mark ends nothing here: a preview that an earlier sluice
 //! started among them. Where its release command fails, the refusal names
 //! what carries its place's name still ([`still_running`]).
@@ -32,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use nix::errno::Errno;
 use nix::sys::signal::Signal;
 
 use super::groups::{Group, Process, Written};
@@ -60,6 +65,34 @@ pub struct Running {
     pub pid: i32,
     pub start: u64,
     pub program: String,
+}
+
+/// What the looks at the host's processes read so far: each process's
+/// environment is read once, at the first look that finds its number.
+#[derive(Default)]
+pub struct Known {
+    pids: BTreeSet<i32>,
+    marked: Vec<Running>,
+}
+
+impl Known {
+    /// Of the processes `all`, each that carries the mark: `read` gives
+    /// those of the numbers that it is given, which are the ones that no
+    /// look saw before, and `runs` whether one found before still runs.
+    pub(super) fn look(
+        &mut self,
+        all: BTreeSet<i32>,
+        read: impl FnOnce(&[i32]) -> Vec<Running>,
+        runs: impl Fn(&Running) -> bool,
+    ) -> Vec<Running> {
+        let new: Vec<i32> = all.difference(&self.pids).copied().collect();
+        self.marked.retain(runs);
+        if !new.is_empty() {
+            self.marked.extend(read(&new));
+        }
+        self.pids = all;
+        self.marked.clone()
+    }
 }
 
 /// The groups that a preview's command made, written down as its
@@ -149,8 +182,10 @@ fn word(name: &str, value: &str) -> String {
     format!("{name}={value}")
 }
 
-/// The groups written down in the run directory `dir`, each with its file.
-fn read(dir: &Path) -> Result<Vec<(PathBuf, Group)>> {
+/// The groups written down in the run directory `dir` of the place `name`,
+/// each with its file. A file that names no group, as one that a power cut
+/// left empty, is passed over and said: the mark still finds what it named.
+fn read(name: &str, dir: &Path) -> Result<Vec<(PathBuf, Group)>> {
     let folder = dir.join(FOLDER);
     let entries = match std::fs::read_dir(&folder) {
         Ok(e) => e,
@@ -165,8 +200,12 @@ fn read(dir: &Path) -> Result<Vec<(PathBuf, Group)>> {
         if named.and_then(|n| n.parse::<i32>().ok()).is_none() {
             continue;
         }
-        if let Some(group) = Group::read(&path)? {
-            found.push((path, group));
+        match Group::read(&path) {
+            Ok(Some(group)) => found.push((path, group)),
+            Ok(None) => {}
+            Err(e) => crate::telemetry::say(&format!(
+                "sluice: the place {name}: {e:#}, so no process is ended by it"
+            )),
         }
     }
     found.sort_by_key(|(_, group)| group.id);
@@ -175,7 +214,8 @@ fn read(dir: &Path) -> Result<Vec<(PathBuf, Group)>> {
 
 /// End what the preview `name`, whose run in `dir` had `env`, left running:
 /// each process is asked to end, given `grace`, then killed. Nothing for a
-/// run with no mark. An error names what still runs once it was killed.
+/// run with no mark. Each process is said, by its number and its program,
+/// before it is asked. An error names what still runs at the end, and why.
 ///
 /// A group is ended only where it is still the one written down
 /// ([`Group::still_stands`]); where another has its number, it is left, and
@@ -193,7 +233,11 @@ pub(super) fn end(
     };
     let mark = word(MARK, mark);
     let mut groups = Vec::new();
-    for (path, group) in read(dir)? {
+    for (path, group) in read(name, dir)? {
+        // Written down as it started, before it was told from a preview's.
+        if processes.is_host(group.id) {
+            continue;
+        }
         if group.still_stands(processes) {
             groups.push(group);
         } else if processes.is_there(group.id) {
@@ -207,10 +251,26 @@ pub(super) fn end(
     }
     let deadline = processes.now() + grace;
     let (mut asked, mut gone, mut kills) = (BTreeSet::new(), 0, 0);
+    let mut refused: BTreeMap<i32, Errno> = BTreeMap::new();
+    let mut known = Known::default();
     loop {
-        let found = running(&mark, &mut groups, processes);
+        let found = running(&mark, &mut known, &mut groups, processes);
+        let new: Vec<Running> = found
+            .iter()
+            .filter(|p| asked.insert((p.pid, p.start)))
+            .cloned()
+            .collect();
+        if !new.is_empty() {
+            crate::telemetry::say(&format!(
+                "sluice: the place {name}: ending what its command left running: {}",
+                said(&new)
+            ));
+        }
         if found.is_empty() {
             gone += 1;
+            // The look that decides reads each environment again: a process
+            // may have taken on a program that shows its own since.
+            known = Known::default();
             // Looked at twice where something was ended: a process whose
             // environment is hidden can start one more as it ends.
             if asked.is_empty() || gone == 2 {
@@ -218,22 +278,32 @@ pub(super) fn end(
             }
         } else if processes.now() < deadline {
             gone = 0;
-            for p in &found {
-                if asked.insert((p.pid, p.start)) {
-                    processes.signal(p, Signal::SIGTERM);
-                }
+            for p in &new {
+                // One that may not be signalled is told by its kill.
+                let _ = processes.signal(p, Signal::SIGTERM);
             }
         } else if kills < KILLS {
             (gone, kills) = (0, kills + 1);
+            refused.clear();
             for p in &found {
-                asked.insert((p.pid, p.start));
-                processes.signal(p, Signal::SIGKILL);
+                if let Err(e) = processes.signal(p, Signal::SIGKILL) {
+                    refused.insert(p.pid, e);
+                }
             }
         } else {
-            bail!(
-                "what {name} started still runs, though sluice killed it: {}",
-                said(&found)
-            );
+            let each: Vec<String> = found
+                .iter()
+                .map(|p| match refused.get(&p.pid) {
+                    Some(e) => format!(
+                        "{} {}, which sluice may not end ({})",
+                        p.pid,
+                        p.program,
+                        e.desc()
+                    ),
+                    None => format!("{} {}, though sluice killed it", p.pid, p.program),
+                })
+                .collect();
+            bail!("what {name} started still runs: {}", each.join("; "));
         }
         processes.pause(BETWEEN);
     }
@@ -242,9 +312,14 @@ pub(super) fn end(
 /// Each process that carries `mark`, or runs in one of `groups` that still
 /// stands. What a group is found to hold is added to it, so it still stands
 /// once those written down have ended.
-fn running(mark: &str, groups: &mut [Group], processes: &dyn Processes) -> Vec<Running> {
+fn running(
+    mark: &str,
+    known: &mut Known,
+    groups: &mut [Group],
+    processes: &dyn Processes,
+) -> Vec<Running> {
     let mut found: BTreeMap<i32, Running> = processes
-        .marked(mark)
+        .marked(mark, known)
         .into_iter()
         .map(|p| (p.pid, p))
         .collect();
@@ -292,7 +367,7 @@ pub(super) fn still_running(
         );
     }
     let place = env.get(PLACE).filter(|p| !p.is_empty())?;
-    let found = processes.marked(&word(PLACE, place));
+    let found = processes.marked(&word(PLACE, place), &mut Known::default());
     (!found.is_empty()).then(|| {
         format!(
             "still running, and not sluice's to end: {}; end each by its number, then release \
@@ -304,13 +379,27 @@ pub(super) fn still_running(
 
 /// Each process of the host, this one aside, whose environment holds
 /// `word`, a variable and its value. One whose environment the host hides
-/// is not found.
-pub(super) fn marked(word: &str) -> Vec<Running> {
-    use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
+/// is not found. The environments that `known` tells of are not read again.
+pub(super) fn marked(word: &str, known: &mut Known) -> Vec<Running> {
+    known.look(
+        super::groups::every_pid(),
+        |new| carrying(word, new),
+        |p| crate::protect::started(p.pid) == Some(p.start),
+    )
+}
+
+/// Each of the processes `pids`, this one aside, whose environment holds
+/// `word`.
+fn carrying(word: &str, pids: &[i32]) -> Vec<Running> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
     let own = std::process::id();
+    let pids: Vec<Pid> = pids
+        .iter()
+        .filter_map(|pid| Some(Pid::from_u32(u32::try_from(*pid).ok()?)))
+        .collect();
     let mut system = System::new();
     let kind = ProcessRefreshKind::nothing().with_environ(UpdateKind::Always);
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, kind);
     system
         .processes()
         .iter()
@@ -348,10 +437,14 @@ pub(super) fn in_group(id: i32) -> Vec<Running> {
 }
 
 /// `signal` sent to `process`, where the one that was found still has its
-/// pid. One that may not be signalled is found again at the next look.
-pub(super) fn signal(process: &Running, signal: Signal) {
-    if crate::protect::started(process.pid) == Some(process.start) {
-        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(process.pid), signal);
+/// pid; the system's refusal, where it refuses it.
+pub(super) fn signal(process: &Running, signal: Signal) -> nix::Result<()> {
+    if crate::protect::started(process.pid) != Some(process.start) {
+        return Ok(());
+    }
+    match nix::sys::signal::kill(nix::unistd::Pid::from_raw(process.pid), signal) {
+        Err(Errno::ESRCH) => Ok(()),
+        sent => sent,
     }
 }
 
@@ -422,7 +515,111 @@ mod tests {
                 continue;
             }
             let said = format!("{:#}", ended.unwrap_err());
-            assert!(said.ends_with("killed it: 4202 program"), "{said}");
+            assert!(
+                said.ends_with("still runs: 4202 program, though sluice killed it"),
+                "{said}"
+            );
+        }
+    }
+
+    /// One that sluice may not signal is named as such, and never as one
+    /// that it killed.
+    #[test]
+    fn what_may_not_be_ended_is_named_as_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new();
+        host.has(4101, START, 4101);
+        host.marks(4101, "SLUICE_PREVIEW=one");
+        host.refuses(4101);
+        let ended = end("p", dir.path(), &preview(), GRACE, &*host);
+        let said = format!("{:#}", ended.unwrap_err());
+        assert!(
+            said.contains("4101 program, which sluice may not end"),
+            "{said}"
+        );
+        assert!(!said.contains("killed"), "{said}");
+    }
+
+    /// Each process is said once, by its number and its program, as it is
+    /// asked to end.
+    #[test]
+    fn what_is_ended_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new();
+        for pid in [4101, 4102] {
+            host.has(pid, START, 4101);
+            host.marks(pid, "SLUICE_PREVIEW=one");
+        }
+        host.outlives(4102, Signal::SIGTERM);
+        let (ended, said) =
+            crate::telemetry::capturing(|| end("p", dir.path(), &preview(), GRACE, &*host));
+        ended.unwrap();
+        assert_eq!(
+            said,
+            ["sluice: the place p: ending what its command left running: 4101 program, 4102 program"]
+        );
+    }
+
+    /// sluice's host process, whose group was written down as it started,
+    /// goes on, and nothing of it is signalled.
+    #[test]
+    fn a_kept_group_that_is_sluices_host_process_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new();
+        host.has(4201, START, 4201);
+        host.hosts(4201);
+        wrote(dir.path(), 4201, &format!("4201 {START} {BOOT}\n"));
+        end("p", dir.path(), &preview(), GRACE, &*host).unwrap();
+        assert!(host.log().is_empty(), "{:?}", host.log());
+    }
+
+    /// A file that names no group, as one cut short, is said and passed
+    /// over, and the others end.
+    #[test]
+    fn a_file_that_names_no_group_holds_nothing_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new();
+        host.has(4201, START, 4201);
+        wrote(dir.path(), 4101, "");
+        wrote(dir.path(), 4201, &format!("4201 {START} {BOOT}\n"));
+        let (ended, said) =
+            crate::telemetry::capturing(|| end("p", dir.path(), &preview(), GRACE, &*host));
+        ended.unwrap();
+        assert_eq!(host.log(), ["SIGTERM 4201"]);
+        assert!(
+            said.iter().any(|l| l.contains("holds no process group")),
+            "{said:?}"
+        );
+    }
+
+    /// Each environment is read at the first look alone, however many looks
+    /// a process takes to end, and again at the look that decides that
+    /// nothing is left.
+    #[test]
+    fn an_environment_is_read_once_until_the_last_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new();
+        host.has(4101, START, 4101);
+        host.marks(4101, "SLUICE_PREVIEW=one");
+        host.outlives(4101, Signal::SIGTERM);
+        host.has(4401, START, 4401);
+        end("p", dir.path(), &preview(), GRACE, &*host).unwrap();
+        assert!(host.waited() >= GRACE);
+        assert_eq!(host.reads(), [vec![4101, 4401], vec![4401]]);
+
+        // One that started between two looks is read at the second.
+        let mut known = Known::default();
+        for (all, new) in [(vec![1, 2], vec![1, 2]), (vec![2, 3], vec![3])] {
+            let mut read = Vec::new();
+            known.look(
+                all.into_iter().collect(),
+                |pids| {
+                    read = pids.to_vec();
+                    Vec::new()
+                },
+                |_| true,
+            );
+            assert_eq!(read, new);
         }
     }
 
@@ -452,40 +649,57 @@ mod tests {
         }
     }
 
-    /// The system's own read finds a child by its mark, or the host hides
-    /// its environment; its group finds it either way, and a signal meant
-    /// for another process of its pid is not sent.
+    /// The variable that has [`a_child_waits_for_its_end`] wait.
+    const WAITS: &str = "SLUICE_TEST_WAITS";
+
+    /// The child of the test after it, in a process of its own: this test's
+    /// program, whose environment every host shows, as macOS does not show
+    /// that of its own `sleep`. It ends with its input. In any other run it
+    /// has nothing to do.
+    #[test]
+    fn a_child_waits_for_its_end() {
+        if std::env::var_os(WAITS).is_some() {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        }
+    }
+
+    /// The system's own read finds a child by its mark, and by its group,
+    /// and a signal meant for another process of its pid is not sent.
     #[test]
     fn a_child_is_found_and_only_it_is_signalled() {
         use std::os::unix::process::CommandExt as _;
         let mark = format!("a-test-{}", std::process::id());
-        let mut child = std::process::Command::new("sleep")
-            .arg("30")
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "runs::left::tests::a_child_waits_for_its_end"])
             .env(MARK, &mark)
+            .env(WAITS, "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
             .process_group(0)
             .spawn()
             .unwrap();
         let pid = child.id() as i32;
         let by_group = in_group(pid);
-        let by_mark = marked(&word(MARK, &mark));
+        let mut known = Known::default();
+        let by_mark = marked(&word(MARK, &mark), &mut known);
+        let again = marked(&word(MARK, &mark), &mut known);
         let later = Running {
             start: by_group.first().map_or(0, |p| p.start) + 9,
             pid,
             program: String::new(),
         };
-        signal(&later, Signal::SIGKILL);
+        signal(&later, Signal::SIGKILL).unwrap();
         let lives = child.try_wait().unwrap().is_none();
         for found in &by_group {
-            signal(found, Signal::SIGKILL);
+            signal(found, Signal::SIGKILL).unwrap();
         }
         let _ = child.kill();
         let status = child.wait().unwrap();
         assert!(lives, "a signal for a later process ended the child");
         assert!(!status.success());
         assert_eq!(by_group.iter().map(|p| p.pid).collect::<Vec<_>>(), [pid]);
-        assert!(
-            by_mark.is_empty() || by_mark.iter().all(|p| p.pid == pid),
-            "{by_mark:?}"
-        );
+        assert_eq!(by_mark.iter().map(|p| p.pid).collect::<Vec<_>>(), [pid]);
+        assert_eq!(again, by_mark, "a later look finds it with no read");
+        assert!(marked(&word(MARK, &mark), &mut known).is_empty());
     }
 }
