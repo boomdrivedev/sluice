@@ -10,10 +10,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use sluice::host_process::room::{Asked, Asker, Holding, Shared};
+use sluice::host_process::room::{take_asker, Asked, Asker, Holding, Shared};
 use sluice_seams::{
-    AtBound, Cost, DeclaredCost, Equip, Equipped, HostRun, KeptOutTask, Launch, Limits, NotRun,
-    Part, Platform, Progress, Proof, Reading, Reads, Refusals, RunHandle, RunKind, RunLogs,
+    AtBound, Cost, DeclaredCost, Equip, Equipped, GoesLast, HostRun, KeptOutTask, Launch, Limits,
+    NotRun, Part, Platform, Progress, Proof, Reading, Reads, Refusals, RunHandle, RunKind, RunLogs,
     RunReport, RunRequest, Running, Setting, Settings, TaskProgress, Tests,
 };
 use tokio::time::Instant;
@@ -111,6 +111,20 @@ impl Tests for Roomed<'_> {
         };
         Ok(match asked {
             Asked::Held(id) => Some(self.part(kind, id)),
+            Asked::Refused(_) => None,
+        })
+    }
+
+    fn hold_take(
+        &self,
+        branch: &str,
+        goes_last: &GoesLast,
+        cost: &DeclaredCost,
+    ) -> Result<Option<Part>> {
+        let wall = chrono::Utc::now();
+        let asker = take_asker(&self.repository, goes_last, wall, Instant::now())?;
+        Ok(match self.ask(&asker, Some(branch), cost)? {
+            Asked::Held(id) => Some(self.part(RunKind::Queue, id)),
             Asked::Refused(_) => None,
         })
     }

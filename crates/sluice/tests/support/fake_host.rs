@@ -291,6 +291,7 @@ impl sluice::host_process::HostProcess for FakeProcess {
             drained: room.drained().map(str::to_string),
             repositories: room.repositories()?,
             in_line: room.in_line(),
+            combinations: room.combinations(tokio::time::Instant::now())?,
         };
         let named = sluice::host_process::protocol::Named {
             version: here
@@ -497,7 +498,7 @@ impl sluice::host_process::Holding for FakeHolding<'_> {
 
 impl Drop for FakeHolding<'_> {
     fn drop(&mut self) {
-        self.roomed.room.lock().let_go(self.waiter);
+        self.roomed.room.let_go(self.waiter);
     }
 }
 

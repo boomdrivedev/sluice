@@ -26,10 +26,20 @@
 //! hold less than it, the reserve keeps the rest of it free for them, and
 //! once they hold it or more it keeps nothing. The room beyond what it
 //! keeps is contested, and the turn decides it
-//! (`a-candidates-run-starts-first-and-takes-turns-with-sessions-runs@4a62f61f7359`).
+//! (`a-candidates-run-starts-first-and-takes-turns-with-sessions-runs@42f2dbfed30a`).
 //! A combination that can't start, its round asking no more, is owed
 //! nothing once a pass of its repository ends without its ask, so it keeps
 //! no contested room from the sessions.
+//!
+//! A part that frees goes, in this order, to:
+//!
+//! 1. the take past its hour whose hour began first, where the part before
+//!    went to another run while such a take waited;
+//! 2. the combinations that do not go last and the sessions' line, by the
+//!    turn, the combinations among themselves by the share and the wait;
+//! 3. the takes that go last, once nothing of 2 waits that could take the
+//!    part: those past their hour first, the one whose hour began first
+//!    before the others, and then the rest by the share and the wait.
 //!
 //! - A combination's part is held where its cost fits the room left, less
 //!   what the sessions waiting are owed while the turn is theirs and what
@@ -41,7 +51,20 @@
 //!   combination has waited longest. Among the branches of one repository
 //!   it puts first the one that has waited longest, whichever asks first.
 //!   Nothing under test is stopped for the share
-//!   (`a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@71463377c673`).
+//!   (`a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@8aa62d48b80f`).
+//! - A take that sluice made and nobody waits for goes last on the whole
+//!   host: its part is held where its cost fits the room left less what
+//!   each waiting branch's ordinary combination is owed, and less what the
+//!   sessions' line is owed beyond what the reserve keeps, so it can start
+//!   in the reserve while only sessions wait. It moves no turn. The core
+//!   says at each ask whether a run goes last, so work that joins the branch
+//!   gives the wait its ordinary turn, from the moment it began.
+//! - Once such a take's hour is over ([`TAKE_GOES_LAST_FOR`]), each second
+//!   part is a take's: as another run is held while one waits, the next part
+//!   is owed to the first of them, whoever has the turn, and as one is held,
+//!   the next is another run's. Two parts in a row never go to takes while
+//!   another run waits
+//!   (`a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@8aa62d48b80f`).
 //! - A session's or a preview's part is held where no session's or
 //!   preview's run waits ahead of it, and its cost fits the room left less
 //!   what the reserve keeps, and less what the combinations waiting are
@@ -53,7 +76,7 @@
 //!   asked from in its repository, takes a new number, in their order, so
 //!   they stand behind every wait that was there and worktrees take turns.
 //!   Each preview is a worktree of its own
-//!   (`a-candidates-run-starts-first-and-takes-turns-with-sessions-runs@4a62f61f7359`).
+//!   (`a-candidates-run-starts-first-and-takes-turns-with-sessions-runs@42f2dbfed30a`).
 //! - A session's or a preview's part given back unstarted puts its wait
 //!   back in the line at the number it had, before each run that stood
 //!   behind it, until its asker lets it go.
@@ -90,10 +113,11 @@ use std::time::Duration;
 // runtime it reads the system's clock.
 use tokio::time::Instant;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use sluice_core::costs::{self, Cost, DeclaredCost};
-use sluice_seams::{Part, RunKind, Running};
+use sluice_seams::{GoesLast, Part, RunKind, Running};
 
 use crate::host_count::{self, Admission, HostCount};
 pub use crate::host_count::{BranchRuns, Holds};
@@ -102,6 +126,12 @@ use crate::runs::supervised;
 /// How long a pass, or a step, of a repository keeps the room owed to it: one
 /// that has run longer keeps none, and its waits keep their moments.
 pub const PASS_KEEPS: Duration = Duration::from_secs(5 * 60);
+
+/// How long a take that sluice made and nobody waits for goes last, from the
+/// first landing that its branch lacks: past it, each second part that frees
+/// is such a take's
+/// (`a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@8aa62d48b80f`).
+pub const TAKE_GOES_LAST_FOR: Duration = Duration::from_secs(60 * 60);
 
 /// Whose the next run a combination and a session both want is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +206,43 @@ pub struct InLine {
     pub branch: Option<String>,
 }
 
+/// Why a combination waits for room, as `sluice status` says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitsFor {
+    /// Its turn, by its repository's runs under test and its wait.
+    Turn,
+    /// It holds only takes that nobody waits for: it goes last.
+    GoesLast,
+    /// It is such a take past its hour: each second part goes to it.
+    SecondPart,
+    /// Its repository's pass has run for [`PASS_KEEPS`]: no room is kept for
+    /// it.
+    LongPass,
+}
+
+/// A combination that waits for room. Its times are those the room keeps,
+/// so it reads the same until the room changes or an hour of it ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingCombination {
+    /// Its repository, by its common git directory.
+    pub repository: PathBuf,
+    /// The branch its run is for, where its ask named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// When it came to wait, RFC 3339.
+    pub asked_at: String,
+    /// Its repository's runs under test.
+    pub under_test: usize,
+    pub why: WaitsFor,
+    /// The base it takes in, where it goes last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takes: Option<String>,
+    /// When each second part becomes its own, RFC 3339, where it goes last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hour_ends_at: Option<String>,
+}
+
 /// One repository's share of the host's bound: its runs under test, a part
 /// of any kind held for each, and its runs waiting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +256,17 @@ pub struct Share {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asker {
     Queue(PathBuf),
+    /// A round's combination that holds only takes that sluice made, on a
+    /// branch where nobody waits: it goes last.
+    Take {
+        repository: PathBuf,
+        /// The base it takes in.
+        base: String,
+        /// The first landing of the base that the branch lacks.
+        since: DateTime<Utc>,
+        /// When its hour is over, on the room's clock.
+        due: Instant,
+    },
     Session(u64),
     /// A check asked for at a landed revision, whose round asks again and
     /// waits for nothing.
@@ -198,9 +276,30 @@ pub enum Asker {
 impl Asker {
     fn kind(&self) -> RunKind {
         match self {
-            Asker::Queue(_) => RunKind::Queue,
+            Asker::Queue(_) | Asker::Take { .. } => RunKind::Queue,
             Asker::Session(_) => RunKind::Session,
             Asker::Asked => RunKind::Asked,
+        }
+    }
+
+    /// The repository of a combination's round, and what of it goes last.
+    fn combination(&self) -> Option<(&PathBuf, Option<Last>)> {
+        match self {
+            Asker::Queue(repository) => Some((repository, None)),
+            Asker::Take {
+                repository,
+                base,
+                since,
+                due,
+            } => Some((
+                repository,
+                Some(Last {
+                    base: base.clone(),
+                    since: *since,
+                    due: *due,
+                }),
+            )),
+            Asker::Session(_) | Asker::Asked => None,
         }
     }
 }
@@ -241,13 +340,60 @@ struct Going {
     cost: Cost,
 }
 
+/// What a wait that goes last is for, and until when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Last {
+    /// The base that it takes in.
+    base: String,
+    /// The first landing of the base that the branch lacks.
+    since: DateTime<Utc>,
+    /// When its hour is over.
+    due: Instant,
+}
+
 /// A combination's wait for room, for one branch of a repository.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct QueueWait {
     /// When it began: its first ask refused since it last held a part.
     since: Instant,
+    /// The same moment, as a person reads it.
+    asked_at: DateTime<Utc>,
+    /// What its last ask said of its going last; `None` for a run that takes
+    /// its ordinary turn.
+    last: Option<Last>,
     /// The cost of its last ask, which it is owed before any run behind it.
     cost: Cost,
+}
+
+impl QueueWait {
+    /// Whether it goes last and its hour is over at `now`.
+    fn past_its_hour(&self, now: Instant) -> bool {
+        self.last.as_ref().is_some_and(|l| l.due <= now)
+    }
+
+    /// Whether it goes last, its hour not over at `now`.
+    fn before_its_hour(&self, now: Instant) -> bool {
+        self.last.as_ref().is_some_and(|l| l.due > now)
+    }
+
+    /// Whether it takes its ordinary turn.
+    fn takes_its_turn(&self, _: Instant) -> bool {
+        self.last.is_none()
+    }
+}
+
+/// Which waits an order is of, at a moment.
+type Of = fn(&QueueWait, Instant) -> bool;
+
+/// A combination's wait, by its repository and branch.
+type Waits<'a> = (&'a (PathBuf, Option<String>), &'a QueueWait);
+
+/// The next run that a part that frees is owed to.
+struct Next {
+    repository: PathBuf,
+    cost: Cost,
+    /// Whether it is a take that goes last.
+    take: bool,
 }
 
 /// A pass, or a step, of a repository under way.
@@ -321,6 +467,9 @@ pub struct Room {
     /// Each part held since the last [`Room::waits`], with its wait.
     waits: Vec<Wait>,
     turn: Turn,
+    /// Whether the next part is a take's past its hour, where one waits: the
+    /// last one went to another run while such a take waited.
+    second: bool,
     next: u64,
     /// The runs counted at the last look, so a run that ended is found.
     last: Option<usize>,
@@ -344,6 +493,7 @@ impl Room {
             passes: BTreeMap::new(),
             waits: Vec::new(),
             turn: Turn::Queue,
+            second: false,
             next: 1,
             last: None,
             drained: None,
@@ -640,53 +790,121 @@ impl Room {
         Some(wait)
     }
 
-    /// The repositories with a combination waiting that room is kept for at
-    /// `now`, in the order the share puts them in: the one with the fewest
-    /// runs under test first, and among equals the one that has waited
-    /// longest. Each comes with its runs under test, and the moment and the
+    /// Whether the pass or step of `repository` under way has run for
+    /// [`PASS_KEEPS`] at `now`, so that no room is kept for it.
+    fn long_pass(&self, repository: &Path, now: Instant) -> bool {
+        self.passes
+            .get(repository)
+            .is_some_and(|p| now >= p.began + PASS_KEEPS)
+    }
+
+    /// The waits that `of` names, in the order the share puts them in: the
+    /// one whose repository would have the fewest runs under test once those
+    /// of its own branches before it start, and among equals the one that has
+    /// waited longest. Each comes with those runs, and with how many of its
+    /// own branches come before it.
+    fn ranked(&self, of: Of, now: Instant) -> Result<Vec<(usize, usize, Waits<'_>)>> {
+        let under = self.under_test()?;
+        let mut by_repository: BTreeMap<&PathBuf, Vec<Waits<'_>>> = BTreeMap::new();
+        for wait in self.queue_waits.iter().filter(|(_, w)| of(w, now)) {
+            by_repository.entry(&wait.0 .0).or_default().push(wait);
+        }
+        let mut ranked = Vec::new();
+        for (repository, mut waits) in by_repository {
+            waits.sort_by_key(|(of, w)| {
+                let of: &(PathBuf, Option<String>) = of;
+                (w.since, &of.1)
+            });
+            let under = under.get(repository).copied().unwrap_or(0);
+            let each = waits.into_iter().enumerate();
+            ranked.extend(each.map(|(before, wait)| (under + before, before, wait)));
+        }
+        ranked.sort_by_key(|(under, _, (of, w))| (*under, w.since, *of));
+        Ok(ranked)
+    }
+
+    /// The takes past their hour at `now`, the one whose hour began first
+    /// before the others.
+    fn past_their_hour(&self, now: Instant) -> Vec<Waits<'_>> {
+        let waits = self.queue_waits.iter();
+        let mut takes: Vec<_> = waits.filter(|(_, w)| w.past_its_hour(now)).collect();
+        takes.sort_by_key(|(of, w)| (w.last.as_ref().map(|l| l.since), w.since, *of));
+        takes
+    }
+
+    /// The take past its hour that room is kept for first at `now`, where
+    /// the next part is such a take's.
+    fn second_part(&self, now: Instant) -> Option<Waits<'_>> {
+        self.past_their_hour(now)
+            .into_iter()
+            .filter(|_| self.second)
+            .find(|((r, _), _)| !self.long_pass(r, now))
+    }
+
+    /// The repositories with a combination waiting, of those `of` names, that
+    /// room is kept for at `now`, in the order the share puts them in: the one
+    /// with the fewest runs under test first, and among equals the one that
+    /// has waited longest. Each comes with its runs under test, and the moment and the
     /// cost of its branch that has waited longest. One whose pass has run
     /// for [`PASS_KEEPS`] is passed by.
-    fn line(&self, now: Instant) -> Result<Vec<(usize, Instant, PathBuf, Cost)>> {
-        let under = self.under_test()?;
-        let mut first: BTreeMap<&PathBuf, &QueueWait> = BTreeMap::new();
-        for ((r, _), w) in &self.queue_waits {
-            if self
-                .passes
-                .get(r)
-                .is_some_and(|p| now >= p.began + PASS_KEEPS)
-            {
-                continue;
-            }
-            let longest = first.entry(r).or_insert(w);
-            if w.since < longest.since {
-                *longest = w;
-            }
-        }
-        let mut line: Vec<_> = first
+    fn line(&self, of: Of, now: Instant) -> Result<Vec<(usize, Instant, PathBuf, Cost)>> {
+        Ok(self
+            .ranked(of, now)?
             .into_iter()
-            .map(|(r, w)| {
-                (
-                    under.get(r).copied().unwrap_or(0),
-                    w.since,
-                    r.clone(),
-                    w.cost,
-                )
+            .filter(|(_, before, ((r, _), _))| *before == 0 && !self.long_pass(r, now))
+            .map(|(under, _, ((r, _), w))| (under, w.since, r.clone(), w.cost))
+            .collect())
+    }
+
+    /// Every combination that waits, in the order in which they start: the
+    /// take past its hour that the next part is owed to, then those that take
+    /// their turn, then the takes that go last.
+    pub fn combinations(&self, now: Instant) -> Result<Vec<WaitingCombination>> {
+        let under = self.under_test()?;
+        let ranked = |of: Of| -> Result<Vec<Waits<'_>>> {
+            let ranked = self.ranked(of, now)?.into_iter();
+            Ok(ranked.map(|(_, _, wait)| wait).collect())
+        };
+        let mut order: Vec<Waits<'_>> = self.second_part(now).into_iter().collect();
+        let second = order.first().map(|(of, _)| *of);
+        order.extend(ranked(QueueWait::takes_its_turn)?);
+        let past = self.past_their_hour(now).into_iter();
+        order.extend(past.filter(|(of, _)| Some(*of) != second));
+        order.extend(ranked(QueueWait::before_its_hour)?);
+        let said = |at: DateTime<Utc>| at.to_rfc3339_opts(SecondsFormat::Secs, true);
+        Ok(order
+            .into_iter()
+            .map(|((repository, branch), w)| WaitingCombination {
+                repository: repository.clone(),
+                branch: branch.clone(),
+                asked_at: said(w.asked_at),
+                under_test: under.get(repository).copied().unwrap_or(0),
+                why: if self.long_pass(repository, now) {
+                    WaitsFor::LongPass
+                } else if w.past_its_hour(now) {
+                    WaitsFor::SecondPart
+                } else if w.last.is_some() {
+                    WaitsFor::GoesLast
+                } else {
+                    WaitsFor::Turn
+                },
+                takes: w.last.as_ref().map(|l| l.base.clone()),
+                hour_ends_at: w.last.as_ref().map(|l| said(l.since + TAKE_GOES_LAST_FOR)),
             })
-            .collect();
-        line.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
-        Ok(line)
+            .collect())
     }
 
     /// The costs of the combinations that come before `repository`'s of
-    /// `branch` for the next room at `now`: those of its own branches that
-    /// have waited longer, however long its pass has run, and those of the
-    /// repositories that would have fewer runs under test once these start,
-    /// and among equals have waited longer. One that asks with no wait
+    /// `branch` for the next room at `now`, of the waits that `of` names:
+    /// those of its own branches that have waited longer, however long its
+    /// pass has run, and those of the repositories that would have fewer runs
+    /// under test once these start, and among equals have waited longer. One that asks with no wait
     /// recorded waits from its ask.
     fn ahead_of(
         &self,
         repository: &Path,
         branch: &Option<String>,
+        of: Of,
         now: Instant,
     ) -> Result<Vec<Cost>> {
         let waits = self
@@ -696,13 +914,13 @@ impl Room {
         let mut ahead: Vec<Cost> = self
             .queue_waits
             .iter()
-            .filter(|((r, b), _)| r == repository && b != branch)
+            .filter(|((r, b), w)| r == repository && b != branch && of(w, now))
             .filter(|((_, b), w)| (w.since, false, b) < (since, waits.is_none(), branch))
             .map(|(_, w)| w.cost)
             .collect();
         let under = self.under_test()?.get(repository).copied().unwrap_or(0) + ahead.len();
         ahead.extend(
-            self.line(now)?
+            self.line(of, now)?
                 .into_iter()
                 .filter(|(n, s, r, _)| {
                     r != repository && (*n, *s, r.as_path()) < (under, since, repository)
@@ -712,29 +930,74 @@ impl Room {
         Ok(ahead)
     }
 
-    /// The repository whose combination the next free room is owed to at
-    /// `now`, where one waits: the one the share puts first. None while the
-    /// host is drained.
-    pub fn owed(&self, now: Instant) -> Result<Option<PathBuf>> {
+    /// The combination that the next part is owed to at `now`, where one
+    /// waits: a take past its hour where the part is such a take's, then the
+    /// one the share puts first, and then a take that goes last, where the
+    /// room that every other run leaves holds it now. None while the host is
+    /// drained.
+    fn next_run(&self, now: Instant) -> Result<Option<Next>> {
         if self.drained.is_some() {
             return Ok(None);
         }
-        Ok(self.line(now)?.into_iter().next().map(|(_, _, r, _)| r))
+        if let Some(((repository, _), w)) = self.second_part(now) {
+            return Ok(Some(Next {
+                repository: repository.clone(),
+                cost: w.cost,
+                take: true,
+            }));
+        }
+        let first = self
+            .line(QueueWait::takes_its_turn, now)?
+            .into_iter()
+            .next();
+        if let Some((_, _, repository, cost)) = first {
+            return Ok(Some(Next {
+                repository,
+                cost,
+                take: false,
+            }));
+        }
+        let kept = |(r, _): &(PathBuf, Option<String>)| !self.long_pass(r, now);
+        let past = self.past_their_hour(now).into_iter();
+        let mut takes = past
+            .filter(|(of, _)| kept(of))
+            .map(|((r, _), w)| (r.clone(), w.cost));
+        let first = match takes.next() {
+            Some(first) => Some(first),
+            None => {
+                let line = self.line(QueueWait::before_its_hour, now)?;
+                line.into_iter().next().map(|(_, _, r, cost)| (r, cost))
+            }
+        };
+        let Some((repository, cost)) = first else {
+            return Ok(None);
+        };
+        let holds = self.holds()?;
+        let free = self.allocation.less(&holds.total());
+        let left = self.left_to_takes(free, self.kept(&holds), now)?;
+        Ok(cost.fits(&left).then_some(Next {
+            repository,
+            cost,
+            take: true,
+        }))
     }
 
-    /// The repository [`Room::owed`] names, where the room free now holds
-    /// its run.
-    fn startable(&self, now: Instant) -> Result<Option<PathBuf>> {
-        if self.drained.is_some() {
+    /// The repository whose combination the next free room is owed to at
+    /// `now`, where one waits: the one the room's order puts first, a take
+    /// that goes last only where it can start. None while the host is
+    /// drained.
+    pub fn owed(&self, now: Instant) -> Result<Option<PathBuf>> {
+        Ok(self.next_run(now)?.map(|n| n.repository))
+    }
+
+    /// The combination [`Room::owed`] names the repository of, where the room
+    /// free now holds its run.
+    fn startable(&self, now: Instant) -> Result<Option<Next>> {
+        let Some(next) = self.next_run(now)? else {
             return Ok(None);
-        }
+        };
         let free = self.allocation.less(&self.holds()?.total());
-        Ok(self
-            .line(now)?
-            .into_iter()
-            .next()
-            .filter(|(.., cost)| cost.fits(&free))
-            .map(|(_, _, r, _)| r))
+        Ok(Some(next).filter(|n| n.cost.fits(&free)))
     }
 
     /// What `costs` in turn are owed of `left`: each the cost it fits in
@@ -753,19 +1016,58 @@ impl Room {
         owed
     }
 
-    /// What the combinations waiting are owed of `free` at `now`.
+    /// What the combinations that take their turn are owed of `free` at `now`.
     fn owed_to_combinations(&self, free: Cost, now: Instant) -> Result<Cost> {
         Ok(Room::owed_of(
             free,
-            self.line(now)?.into_iter().map(|(.., cost)| cost),
+            self.line(QueueWait::takes_its_turn, now)?
+                .into_iter()
+                .map(|(.., cost)| cost),
         ))
     }
 
-    /// What the sessions and previews waiting are owed of `free`: of the
-    /// room beyond `kept`, what the reserve keeps, each in the line's
-    /// order.
-    fn owed_to_sessions(&self, free: Cost, kept: Cost) -> Cost {
-        Room::owed_of(free.less(&kept), self.session_waits.iter().map(|w| w.cost))
+    /// The costs of every combination that waits, that `of` names, that room
+    /// is kept for at `now`: one for each branch.
+    fn each_branch(&self, of: Of, now: Instant) -> Result<Vec<Cost>> {
+        Ok(self
+            .ranked(of, now)?
+            .into_iter()
+            .filter(|(_, _, ((r, _), _))| !self.long_pass(r, now))
+            .map(|(_, _, (_, w))| w.cost)
+            .collect())
+    }
+
+    /// What the take past its hour that the next part belongs to is owed of
+    /// `free` at `now`.
+    fn owed_to_the_second_part(&self, free: Cost, now: Instant) -> Cost {
+        Room::owed_of(free, self.second_part(now).map(|(_, w)| w.cost))
+    }
+
+    /// The room of `free` that a take that goes last may start in at `now`,
+    /// `kept` what the reserve keeps: less what the take past its hour is
+    /// owed where the part is its own, less what each waiting branch's
+    /// ordinary combination is owed, and less what the sessions' line is owed
+    /// of the room beyond the reserve.
+    fn left_to_takes(&self, free: Cost, kept: Cost, now: Instant) -> Result<Cost> {
+        let mut before: Vec<Cost> = self
+            .second_part(now)
+            .map(|(_, w)| w.cost)
+            .into_iter()
+            .collect();
+        before.extend(self.each_branch(QueueWait::takes_its_turn, now)?);
+        let owed = Room::owed_of(free, before);
+        let sessions = self.owed_to_sessions(free, kept, owed);
+        Ok(free.less(&owed.plus(&sessions)))
+    }
+
+    /// What the sessions and previews waiting are owed of `free`, once the
+    /// combinations are owed `owed`: of the room beyond `kept`, what the
+    /// reserve keeps, each in the line's order.
+    fn owed_to_sessions(&self, free: Cost, kept: Cost, owed: Cost) -> Cost {
+        Room::owed_of(
+            Room::sessions_room(free, kept, owed),
+            self.session_waits.iter().map(|w| w.cost),
+        )
     }
 
     /// The room a session's or a preview's run may take of `free`, once
@@ -799,20 +1101,27 @@ impl Room {
                 .iter()
                 .find(|w| w.id == *id)
                 .and_then(|w| w.branch.clone()),
-            Asker::Queue(_) | Asker::Asked => None,
+            Asker::Queue(_) | Asker::Take { .. } | Asker::Asked => None,
         });
         let kind = asker.kind();
         let cost = self.cost_of(kind, declared);
-        if let Asker::Queue(repo) = asker {
-            if let Some(pass) = self.passes.get_mut(repo) {
+        let combination = asker.combination();
+        if let Some((repo, last)) = &combination {
+            if let Some(pass) = self.passes.get_mut(*repo) {
                 pass.asked.insert(branch.clone());
+            }
+            // Whether it goes last is this ask's to say, whatever the one
+            // before it said; the wait keeps its moment.
+            if let Some(w) = self.queue_waits.get_mut(&((*repo).clone(), branch.clone())) {
+                w.last.clone_from(last);
             }
         }
         if self.drained.is_some() {
-            match asker {
-                Asker::Queue(repo) => self.queue_wait(repo, &branch, cost, now),
-                Asker::Session(id) => self.session_wait(*id, cost),
-                Asker::Asked => {}
+            if let Some((repo, last)) = combination {
+                self.queue_wait(repo, &branch, cost, last, now);
+            }
+            if let Asker::Session(id) = asker {
+                self.session_wait(*id, cost);
             }
             return Ok(Asked::Refused(Why::Drained));
         }
@@ -821,36 +1130,78 @@ impl Room {
         let kept = self.kept(&holds);
         // Whose the next contested run is, once the part is held.
         let mut turn = self.turn;
+        // The next part is a take's past its hour, whoever has the turn.
+        let second = self.owed_to_the_second_part(free, now);
         let refused = match asker {
             Asker::Queue(repo) => {
                 let sessions = match self.turn {
-                    Turn::Sessions => self.owed_to_sessions(free, kept),
+                    Turn::Sessions => self.owed_to_sessions(free, kept, second),
                     Turn::Queue => Cost::default(),
                 };
-                let left = free.less(&sessions);
-                let ahead = Room::owed_of(left, self.ahead_of(repo, &branch, now)?);
+                let left = free.less(&second).less(&sessions);
+                let ahead = self.ahead_of(repo, &branch, QueueWait::takes_its_turn, now)?;
+                let ahead = Room::owed_of(left, ahead);
                 if cost.fits(&left.less(&ahead)) {
                     // Room a waiting session could have taken: the next
                     // contested room is the sessions'.
+                    let before = second.plus(&ahead);
                     if !self.session_waits.is_empty()
-                        && Room::sessions_room(free, kept, ahead.plus(&cost))
-                            != Room::sessions_room(free, kept, ahead)
+                        && Room::sessions_room(free, kept, before.plus(&cost))
+                            != Room::sessions_room(free, kept, before)
                     {
                         turn = Turn::Sessions;
                     }
                     None
                 } else {
-                    self.queue_wait(repo, &branch, cost, now);
                     Some(Why::Full)
                 }
+            }
+            Asker::Take {
+                repository: repo,
+                since,
+                due,
+                ..
+            } => {
+                let of = (repo.clone(), branch.clone());
+                let waits = self.queue_waits.get(&of).map_or(now, |w| w.since);
+                let mine = (Some(*since), waits, &of);
+                let past = *due <= now;
+                // The takes past their hour that come before it.
+                let mut before: Vec<Cost> = self
+                    .past_their_hour(now)
+                    .into_iter()
+                    .filter(|(o, w)| {
+                        **o != of
+                            && !self.long_pass(&o.0, now)
+                            && (!past || (w.last.as_ref().map(|l| l.since), w.since, *o) < mine)
+                    })
+                    .map(|(_, w)| w.cost)
+                    .collect();
+                let left = match self.second && past && before.is_empty() {
+                    // The part is its own.
+                    true => free,
+                    false => {
+                        let left = self.left_to_takes(free, kept, now)?;
+                        // The first of them has its part among what
+                        // `left_to_takes` keeps, where the part is its own.
+                        let counted = usize::from(self.second && !before.is_empty());
+                        if !past {
+                            let of: Of = QueueWait::before_its_hour;
+                            before.extend(self.ahead_of(repo, &branch, of, now)?);
+                        }
+                        left.less(&Room::owed_of(left, before.into_iter().skip(counted)))
+                    }
+                };
+                (!cost.fits(&left)).then_some(Why::Full)
             }
             Asker::Session(id) => {
                 self.session_wait(*id, cost);
                 let first = self.session_waits.first().map(|w| w.id) == Some(*id);
                 let owed = match self.turn {
-                    Turn::Queue => self.owed_to_combinations(free, now)?,
+                    Turn::Queue => self.owed_to_combinations(free.less(&second), now)?,
                     Turn::Sessions => Cost::default(),
                 };
+                let owed = second.plus(&owed);
                 if !first || !cost.fits(&Room::sessions_room(free, kept, Cost::default())) {
                     Some(Why::Full)
                 } else if !cost.fits(&Room::sessions_room(free, kept, owed)) {
@@ -861,13 +1212,18 @@ impl Room {
                 }
             }
             Asker::Asked => {
-                let combinations = self.owed_to_combinations(free, now)?;
-                let sessions = self.owed_to_sessions(free, kept);
+                let mut waiting = self.each_branch(QueueWait::takes_its_turn, now)?;
+                waiting.extend(self.each_branch(|w, _| w.last.is_some(), now)?);
+                let combinations = Room::owed_of(free, waiting);
+                let sessions = self.owed_to_sessions(free, kept, Cost::default());
                 let left = Room::sessions_room(free, kept, combinations).less(&sessions);
                 (!cost.fits(&left)).then_some(Why::Full)
             }
         };
         if let Some(why) = refused {
+            if let Some((repo, last)) = combination {
+                self.queue_wait(repo, &branch, cost, last, now);
+            }
             return Ok(Asked::Refused(why));
         }
         let entry = host_count::Entry {
@@ -889,8 +1245,8 @@ impl Room {
                     // Another room over the host's registry took the room
                     // between the count and the admission.
                     None => {
-                        if let Asker::Queue(repo) = asker {
-                            self.queue_wait(repo, &branch, cost, now);
+                        if let Some((repo, last)) = combination {
+                            self.queue_wait(repo, &branch, cost, last, now);
                         }
                         return Ok(Asked::Refused(Why::Full));
                     }
@@ -903,18 +1259,30 @@ impl Room {
         self.turn = turn;
         let wait = match asker {
             Asker::Session(id) => self.take_turn(*id),
-            Asker::Queue(_) | Asker::Asked => None,
+            Asker::Queue(_) | Asker::Take { .. } | Asker::Asked => None,
         };
         // The run's wait for room, from the ask first refused to this hold,
         // zero where none was.
         let since = match asker {
-            Asker::Queue(repo) => self
+            Asker::Queue(repo)
+            | Asker::Take {
+                repository: repo, ..
+            } => self
                 .queue_waits
                 .remove(&(repo.clone(), branch.clone()))
                 .map(|w| w.since),
             Asker::Session(_) => wait.as_ref().map(|w| w.since),
             Asker::Asked => None,
         };
+        // The next part is a take's past its hour once another run took one
+        // while such a take waits, and another run's once a take did.
+        match asker {
+            Asker::Queue(_) | Asker::Session(_) => {
+                self.second = !self.past_their_hour(now).is_empty();
+            }
+            Asker::Take { due, .. } if *due <= now => self.second = false,
+            Asker::Take { .. } | Asker::Asked => {}
+        }
         // A run that is owed no room waited for none.
         if *asker != Asker::Asked {
             self.waits.push(Wait {
@@ -948,12 +1316,25 @@ impl Room {
     }
 
     /// `repository`'s combination of `branch` waits from `now`, or still
-    /// waits, owed `cost`, the cost of its last ask.
-    fn queue_wait(&mut self, repository: &Path, branch: &Option<String>, cost: Cost, now: Instant) {
-        self.queue_waits
-            .entry((repository.to_path_buf(), branch.clone()))
-            .and_modify(|w| w.cost = cost)
-            .or_insert(QueueWait { since: now, cost });
+    /// waits from the moment it began, owed `cost`, the cost of its last ask,
+    /// and goes last as `last`, that ask's, says.
+    fn queue_wait(
+        &mut self,
+        repository: &Path,
+        branch: &Option<String>,
+        cost: Cost,
+        last: Option<Last>,
+        now: Instant,
+    ) {
+        let of = (repository.to_path_buf(), branch.clone());
+        let wait = self.queue_waits.entry(of).or_insert_with(|| QueueWait {
+            since: now,
+            asked_at: Utc::now(),
+            last: None,
+            cost,
+        });
+        wait.cost = cost;
+        wait.last = last;
     }
 
     /// A pass of `repository` begins at `now`, or a step of one branch of it
@@ -1120,6 +1501,30 @@ fn entry_kind(kind: RunKind) -> host_count::Kind {
     }
 }
 
+/// Who asks for a run of `repository` that goes last as `goes_last` says,
+/// where the wall clock reads `wall` as the room's reads `now`.
+pub fn take_asker(
+    repository: &Path,
+    goes_last: &GoesLast,
+    wall: DateTime<Utc>,
+    now: Instant,
+) -> Result<Asker> {
+    let since = &goes_last.since;
+    let since = DateTime::parse_from_rfc3339(since)
+        .with_context(|| format!("reading {since:?}, when a take's hour began"))?
+        .with_timezone(&Utc);
+    // One that is over already is over now.
+    let left = (since + TAKE_GOES_LAST_FOR - wall)
+        .to_std()
+        .unwrap_or_default();
+    Ok(Asker::Take {
+        repository: repository.to_path_buf(),
+        base: goes_last.base.clone(),
+        since,
+        due: now + left,
+    })
+}
+
 /// What a freed part's repository is told: the host process's task of it
 /// passes at once.
 pub type Owed = Arc<dyn Fn(&Path) + Send + Sync>;
@@ -1186,10 +1591,19 @@ impl Shared {
         let waiting = {
             let mut room = self.lock();
             room.drained = None;
-            room.line(Instant::now()).unwrap_or_default()
+            let now = Instant::now();
+            // Those that take their turn first, the takes that go last after.
+            let order = room.combinations(now).unwrap_or_default();
+            let mut told = BTreeSet::new();
+            order
+                .into_iter()
+                .filter(|c| !room.long_pass(&c.repository, now))
+                .map(|c| c.repository)
+                .filter(|r| told.insert(r.clone()))
+                .collect::<Vec<_>>()
         };
         self.changed();
-        for (_, _, repository, _) in waiting {
+        for repository in waiting {
             self.tell(&repository);
         }
     }
@@ -1238,9 +1652,50 @@ impl Shared {
     fn kept_less(&self) {
         let next = self.lock().startable(Instant::now()).ok().flatten();
         self.changed();
-        if let Some(repository) = next {
-            self.tell(&repository);
+        if let Some(next) = next {
+            self.tell(&next.repository);
         }
+    }
+
+    /// The session's or preview's wait `id` is let go, however its command
+    /// ended ([`Room::let_go`]).
+    pub fn let_go(&self, id: u64) {
+        self.lock().let_go(id);
+        self.a_sessions_wait_ended();
+    }
+
+    /// A session's or a preview's wait ended, by its run's start or its
+    /// command's end: another is first in the line now, and a take that goes
+    /// last can start in what the line is owed no longer, so its repository is
+    /// told where it can.
+    pub fn a_sessions_wait_ended(&self) {
+        let next = self.lock().startable(Instant::now()).ok().flatten();
+        self.changed();
+        if let Some(next) = next.filter(|n| n.take) {
+            self.tell(&next.repository);
+        }
+    }
+
+    /// A part for a run of `repository` on `branch` that holds only takes
+    /// that sluice made and nobody waits for, as the check seam's `hold_take`
+    /// gives it: the room's clock judges the hour that `goes_last` counts
+    /// from its landing.
+    pub fn hold_take(
+        &self,
+        repository: &Path,
+        branch: &str,
+        goes_last: &GoesLast,
+        declared: &DeclaredCost,
+    ) -> Result<Option<Part>> {
+        let now = Instant::now();
+        let asker = take_asker(repository, goes_last, Utc::now(), now)?;
+        let asked = self
+            .lock()
+            .ask(&asker, repository, Some(branch), declared, now)?;
+        Ok(match asked {
+            Asked::Held(id) => Some(self.part(RunKind::Queue, id)),
+            Asked::Refused(_) => None,
+        })
     }
 
     /// A part of `kind` for a run of `repository` on `branch`, whose checks
@@ -1738,7 +2193,7 @@ mod tests {
         );
     }
 
-    /// `a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@71463377c673`:
+    /// `a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@8aa62d48b80f`:
     /// the turns of worktrees move no combination: with one always waiting,
     /// a combination's run starts before each of the line's.
     #[test]
@@ -2893,5 +3348,526 @@ mod tests {
         assert_eq!(room.repositories().unwrap()[&idle].waiting, 1);
         room.ended(a);
         held_for(&mut room, &Asker::Queue(idle.clone()), &idle, now);
+    }
+
+    // -- a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test:
+    // takes that nobody waits for --
+
+    /// What the wall clock reads as a test's room reads its first moment.
+    fn noon() -> DateTime<Utc> {
+        "2026-12-29T12:00:00Z".parse().unwrap()
+    }
+
+    /// The asker of a take of `main` in `repository` that nobody waits for,
+    /// whose landing was `minutes` before `now`.
+    fn take(repository: &Path, minutes: u64, now: Instant) -> Asker {
+        let since = noon() - Duration::from_secs(60 * minutes);
+        let last = GoesLast {
+            base: "main".into(),
+            since: since.to_rfc3339(),
+        };
+        take_asker(repository, &last, noon(), now).unwrap()
+    }
+
+    /// An ask of `asker` at `now` for a run of `branch` of `repository`: its
+    /// part, `None` where it is refused.
+    fn asks(
+        room: &mut Room,
+        asker: &Asker,
+        (repository, branch): (&Path, &str),
+        now: Instant,
+    ) -> Option<u64> {
+        match room
+            .ask(asker, repository, Some(branch), &EVEN, now)
+            .unwrap()
+        {
+            Asked::Held(id) => Some(id),
+            Asked::Refused(_) => None,
+        }
+    }
+
+    /// Takes into two older branches wait, and then `main` of another
+    /// repository, with more runs under test: the part that frees is `main`'s,
+    /// and the next one the take's that waited longest.
+    #[test]
+    fn a_take_nobody_waits_for_goes_last() {
+        let now = Instant::now();
+        let at = |secs| now + Duration::from_secs(secs);
+        let (cloud, other) = others();
+        let main = Asker::Queue(other.clone());
+        let mut room = Room::new(runs(2), 2, 0);
+        let going = [(); 2].map(|()| {
+            let id = held_for(&mut room, &main, &other, now);
+            room.started(id);
+            id
+        });
+        let last = take(&cloud, 1, now);
+        assert_eq!(asks(&mut room, &last, (&cloud, "bolt/a"), at(1)), None);
+        assert_eq!(asks(&mut room, &last, (&cloud, "bolt/b"), at(2)), None);
+        assert_eq!(asks(&mut room, &main, (&other, "main"), at(3)), None);
+        room.ended(going[0]);
+        assert_eq!(room.owed(at(4)).unwrap(), Some(other.clone()));
+        assert_eq!(asks(&mut room, &last, (&cloud, "bolt/a"), at(4)), None);
+        assert_eq!(asks(&mut room, &last, (&cloud, "bolt/b"), at(4)), None);
+        assert!(asks(&mut room, &main, (&other, "main"), at(4)).is_some());
+        room.ended(going[1]);
+        assert_eq!(room.owed(at(5)).unwrap(), Some(cloud.clone()));
+        assert_eq!(asks(&mut room, &last, (&cloud, "bolt/b"), at(5)), None);
+        assert!(asks(&mut room, &last, (&cloud, "bolt/a"), at(5)).is_some());
+    }
+
+    /// A take waits first, then an agent's check, and the part that frees is
+    /// the check's.
+    #[test]
+    fn a_waiting_check_starts_before_a_take_that_goes_last() {
+        let now = Instant::now();
+        let mut room = Room::new(runs(1), 1, 0);
+        let going = go(&mut room, &queue(), now);
+        let last = take(&repo(), 1, now);
+        assert_eq!(asks(&mut room, &last, (&repo(), "bolt/x"), now), None);
+        let agent = Asker::Session(room.wait(&repo(), "", None));
+        assert_eq!(refused(&mut room, &agent, now), Why::Full);
+        room.ended(going);
+        assert_eq!(room.owed(now).unwrap(), None, "the take is not next");
+        assert_eq!(asks(&mut room, &last, (&repo(), "bolt/x"), now), None);
+        let check = go(&mut room, &agent, now);
+        room.ended(check);
+        assert_eq!(room.owed(now).unwrap(), Some(repo()));
+        assert!(asks(&mut room, &last, (&repo(), "bolt/x"), now).is_some());
+    }
+
+    /// Two parts are free and two branches of one repository wait: each has
+    /// its part before a take of another repository that asks first.
+    #[test]
+    fn a_take_leaves_room_for_each_branch_that_waits() {
+        let now = Instant::now();
+        let (cloud, other) = others();
+        let ordinary = Asker::Queue(cloud.clone());
+        let mut room = Room::new(runs(2), 2, 0);
+        let going = [go(&mut room, &queue(), now), go(&mut room, &queue(), now)];
+        for branch in ["bolt/a", "bolt/b"] {
+            assert_eq!(asks(&mut room, &ordinary, (&cloud, branch), now), None);
+        }
+        for id in going {
+            room.ended(id);
+        }
+        let last = take(&other, 1, now);
+        assert_eq!(asks(&mut room, &last, (&other, "bolt/x"), now), None);
+        for branch in ["bolt/a", "bolt/b"] {
+            assert!(asks(&mut room, &ordinary, (&cloud, branch), now).is_some());
+        }
+        assert_eq!(asks(&mut room, &last, (&other, "bolt/x"), now), None);
+    }
+
+    /// Agents' checks hold all but the reserve and more of them wait: a take
+    /// starts in the reserve, and the next room the agents may take is theirs.
+    #[test]
+    fn a_take_that_goes_last_starts_in_the_reserve() {
+        let now = Instant::now();
+        let mut room = Room::new(runs(2), 2, 1);
+        let first = Asker::Session(room.wait(&repo(), "/w/a", None));
+        let going = go(&mut room, &first, now);
+        let next = Asker::Session(room.wait(&repo(), "/w/b", None));
+        assert_eq!(refused(&mut room, &next, now), Why::Full);
+        let turn = room.turn();
+        let last = take(&repo(), 1, now);
+        assert!(asks(&mut room, &last, (&repo(), "bolt/x"), now).is_some());
+        assert_eq!(room.turn(), turn);
+        assert_eq!(refused(&mut room, &next, now), Why::Full);
+        room.ended(going);
+        held(&mut room, &next, now);
+    }
+
+    /// Nothing else waits and the host has room: the take starts at once.
+    #[test]
+    fn a_take_starts_at_once_with_room_to_spare() {
+        let now = Instant::now();
+        let mut room = Room::new(runs(2), 2, 0);
+        go(&mut room, &queue(), now);
+        let last = take(&repo(), 1, now);
+        assert!(asks(&mut room, &last, (&repo(), "bolt/x"), now).is_some());
+        assert_eq!(room.waits().pop().unwrap().waited, Duration::ZERO);
+    }
+
+    /// Work joins the branch of a take that waits: its next ask is for its
+    /// ordinary turn, which it has from the moment at which it first waited.
+    #[test]
+    fn a_take_keeps_its_moment_as_it_gets_its_turn() {
+        let now = Instant::now();
+        let at = |secs| now + Duration::from_secs(secs);
+        let (cloud, other) = others();
+        let (ours, theirs) = (Asker::Queue(cloud.clone()), Asker::Queue(other.clone()));
+        let mut room = Room::new(runs(1), 1, 0);
+        let going = go(&mut room, &queue(), now);
+        let last = take(&cloud, 1, now);
+        assert_eq!(asks(&mut room, &last, (&cloud, "bolt/x"), now), None);
+        assert_eq!(asks(&mut room, &theirs, (&other, "main"), at(10)), None);
+        let order = |room: &Room| -> Vec<(PathBuf, WaitsFor)> {
+            let order = room.combinations(at(20)).unwrap().into_iter();
+            order.map(|c| (c.repository, c.why)).collect()
+        };
+        let (turn, goes_last) = (WaitsFor::Turn, WaitsFor::GoesLast);
+        assert_eq!(
+            order(&room),
+            [(other.clone(), turn), (cloud.clone(), goes_last)]
+        );
+        assert_eq!(asks(&mut room, &ours, (&cloud, "bolt/x"), at(20)), None);
+        assert_eq!(order(&room), [(cloud.clone(), turn), (other.clone(), turn)]);
+        room.ended(going);
+        assert_eq!(asks(&mut room, &theirs, (&other, "main"), at(30)), None);
+        assert!(asks(&mut room, &ours, (&cloud, "bolt/x"), at(30)).is_some());
+        assert_eq!(
+            room.waits().pop().unwrap().waited,
+            Duration::from_secs(30),
+            "timed from its first ask"
+        );
+    }
+
+    /// Takes of two repositories wait: the part goes to the one with the
+    /// fewest runs under test, though the other's waited longer.
+    #[test]
+    fn among_takes_that_go_last_the_fewest_under_test_goes_first() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        let (cloud, other) = others();
+        let mut room = Room::new(runs(2), 2, 0);
+        let going = go(&mut room, &queue(), now);
+        let theirs = held_for(&mut room, &Asker::Queue(cloud.clone()), &cloud, now);
+        room.started(theirs);
+        let (busy, idle) = (take(&cloud, 1, now), take(&other, 1, now));
+        assert_eq!(asks(&mut room, &busy, (&cloud, "bolt/x"), now), None);
+        assert_eq!(asks(&mut room, &idle, (&other, "bolt/x"), later), None);
+        room.ended(going);
+        assert_eq!(room.owed(later).unwrap(), Some(other.clone()));
+        assert_eq!(asks(&mut room, &busy, (&cloud, "bolt/x"), later), None);
+        assert!(asks(&mut room, &idle, (&other, "bolt/x"), later).is_some());
+    }
+
+    /// The names of the runs that start in `parts` parts of a bound of one,
+    /// one after the other, `takes` waiting past their hour, by their branch
+    /// and the minutes since their landing, and a combination and an agent's
+    /// check waiting all the time where they are named: at each end every
+    /// run that waits asks, the takes first.
+    fn parts_go_to(takes: &[(&'static str, u64)], checks: bool, parts: usize) -> Vec<&'static str> {
+        let now = Instant::now();
+        let (cloud, other) = others();
+        let main = Asker::Queue(other.clone());
+        let mut room = Room::new(runs(1), 1, 0);
+        let mut going = go(&mut room, &queue(), now);
+        let mut takes: Vec<(&'static str, Asker)> = takes
+            .iter()
+            .map(|(branch, minutes)| (*branch, take(&cloud, *minutes, now)))
+            .collect();
+        for (branch, asker) in &takes {
+            assert_eq!(asks(&mut room, asker, (&cloud, *branch), now), None);
+        }
+        assert_eq!(asks(&mut room, &main, (&other, "main"), now), None);
+        let mut agent = checks.then(|| Asker::Session(room.wait(&repo(), "", None)));
+        let mut order = Vec::new();
+        for _ in 0..parts {
+            room.ended(going);
+            let mut started = Vec::new();
+            for (branch, asker) in &takes {
+                let asked = asks(&mut room, asker, (&cloud, *branch), now);
+                started.extend(asked.map(|id| (*branch, id)));
+            }
+            if let Some(waiting) = &agent {
+                let asked = asks(&mut room, waiting, (&repo(), "main"), now);
+                started.extend(asked.map(|id| ("check", id)));
+            }
+            let asked = asks(&mut room, &main, (&other, "main"), now);
+            started.extend(asked.map(|id| ("main", id)));
+            assert_eq!(started.len(), 1, "one part, after {order:?}: {started:?}");
+            let (name, id) = started[0];
+            room.started(id);
+            going = id;
+            order.push(name);
+            // The next combination and the next check come to wait at once.
+            takes.retain(|(branch, _)| *branch != name);
+            if name == "main" {
+                assert_eq!(asks(&mut room, &main, (&other, "main"), now), None);
+            }
+            if name == "check" {
+                agent = Some(Asker::Session(room.wait(&repo(), "", None)));
+            }
+        }
+        order
+    }
+
+    /// A take has waited for over an hour while combinations and agents'
+    /// checks wait all the time: the second part is its own, and the turn goes
+    /// on between the two others.
+    #[test]
+    fn a_take_past_its_hour_gets_each_second_part() {
+        assert_eq!(
+            parts_go_to(&[("bolt/x", 61)], true, 4),
+            ["main", "bolt/x", "check", "main"]
+        );
+        // Before its hour it has none of them.
+        assert_eq!(
+            parts_go_to(&[("bolt/x", 59)], true, 4),
+            ["main", "check", "main", "check"]
+        );
+    }
+
+    /// Two takes past their hour: the one that waited longer has the second
+    /// part, another run the next one, and the other take the one after.
+    #[test]
+    fn of_two_takes_past_their_hour_the_longest_waiting_goes_first() {
+        assert_eq!(
+            parts_go_to(&[("bolt/a", 61), ("bolt/b", 90)], false, 4),
+            ["main", "bolt/b", "main", "bolt/a"]
+        );
+    }
+
+    /// A take past its hour starts in the part that is its own, whoever has
+    /// the turn, and the turn stays theirs.
+    #[test]
+    fn a_take_past_its_hour_moves_no_turn() {
+        for turn in [Turn::Queue, Turn::Sessions] {
+            let now = Instant::now();
+            let (_, other) = others();
+            let mut room = Room::new(runs(1), 1, 0);
+            let going = go(&mut room, &queue(), now);
+            let last = take(&repo(), 61, now);
+            assert_eq!(asks(&mut room, &last, (&repo(), "bolt/x"), now), None);
+            let main = Asker::Queue(other.clone());
+            assert_eq!(asks(&mut room, &main, (&other, "main"), now), None);
+            let agent = Asker::Session(room.wait(&repo(), "", None));
+            assert_eq!(refused(&mut room, &agent, now), Why::Full);
+            (room.turn, room.second) = (turn, true);
+            room.ended(going);
+            assert_eq!(room.owed(now).unwrap(), Some(repo()));
+            assert_eq!(asks(&mut room, &main, (&other, "main"), now), None);
+            assert_eq!(refused(&mut room, &agent, now), Why::CombinationFirst);
+            assert!(asks(&mut room, &last, (&repo(), "bolt/x"), now).is_some());
+            assert_eq!(room.turn(), turn);
+            assert!(!room.second, "the next part is another run's");
+        }
+    }
+
+    /// The hour that a take's landing begins is judged on the room's clock:
+    /// one of an hour and a minute ago is over, and one of fifty minutes ago
+    /// is over ten minutes later.
+    #[test]
+    fn the_hour_is_judged_on_the_rooms_clock() {
+        let shared = Shared::new(Room::new(runs(1), 1, 0));
+        let going = shared.hold(RunKind::Queue, &repo(), "main", &EVEN).unwrap();
+        assert!(going.is_some());
+        for (branch, minutes) in [("bolt/a", 61), ("bolt/b", 50)] {
+            let since = Utc::now() - Duration::from_secs(60 * minutes);
+            let last = GoesLast {
+                base: "main".into(),
+                since: since.to_rfc3339_opts(SecondsFormat::Secs, true),
+            };
+            let part = shared.hold_take(&repo(), branch, &last, &EVEN).unwrap();
+            assert!(part.is_none(), "{branch} found room");
+        }
+        let why = |after: u64| -> Vec<(String, WaitsFor)> {
+            let at = Instant::now() + Duration::from_secs(60 * after);
+            let waiting = shared.lock().combinations(at).unwrap().into_iter();
+            waiting.map(|c| (c.branch.unwrap(), c.why)).collect()
+        };
+        let (a, b) = ("bolt/a".to_string(), "bolt/b".to_string());
+        assert_eq!(
+            why(0),
+            [
+                (a.clone(), WaitsFor::SecondPart),
+                (b.clone(), WaitsFor::GoesLast)
+            ]
+        );
+        assert_eq!(
+            why(11),
+            [(a, WaitsFor::SecondPart), (b, WaitsFor::SecondPart)]
+        );
+    }
+
+    /// A session's wait that ends, by its run's start or by its command's end,
+    /// tells the repository of a take that can start then, and nobody where
+    /// none can.
+    #[test]
+    fn a_sessions_wait_that_ends_wakes_a_waiting_take() {
+        let waiting = |shared: &Shared, cores: usize| {
+            let now = Instant::now();
+            let id = shared.lock().wait(&repo(), "", None);
+            let last = take(&others().0, 1, now);
+            let (asker, declared) = (last, costing(cores, 0));
+            let mut room = shared.lock();
+            let asked = room.ask(&asker, &others().0, Some("bolt/x"), &declared, now);
+            assert_eq!(asked.unwrap(), Asked::Refused(Why::Full));
+            id
+        };
+        let listening = |bound: usize| {
+            let shared = Shared::new(Room::new(runs(bound), bound, 0));
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let tells = told.clone();
+            shared.on_free(move |r| tells.lock().unwrap().push(r.to_path_buf()));
+            (shared, told)
+        };
+
+        // Its command ended, and the room it was owed is the take's.
+        let (shared, told) = listening(1);
+        let id = waiting(&shared, 4);
+        shared.let_go(id);
+        assert_eq!(*told.lock().unwrap(), [others().0]);
+
+        // Its run started in less than it was owed.
+        let (shared, told) = listening(1);
+        let id = waiting(&shared, 2);
+        let asker = Asker::Session(id);
+        let now = Instant::now();
+        let asked = shared
+            .lock()
+            .ask(&asker, &repo(), None, &costing(2, 0), now);
+        assert!(matches!(asked.unwrap(), Asked::Held(_)));
+        shared.a_sessions_wait_ended();
+        assert_eq!(*told.lock().unwrap(), [others().0]);
+
+        // The host is full, so no take can start.
+        let (shared, told) = listening(1);
+        let going = shared.hold(RunKind::Queue, &repo(), "main", &EVEN).unwrap();
+        assert!(going.is_some());
+        let id = waiting(&shared, 4);
+        shared.let_go(id);
+        assert!(told.lock().unwrap().is_empty());
+    }
+
+    /// A run of the recorded day: when it was ready and how long it took, in
+    /// seconds, and whether it held only takes that nobody waited for.
+    #[derive(Deserialize)]
+    struct Recorded {
+        repository: PathBuf,
+        branch: String,
+        ready: u64,
+        took: u64,
+        take: bool,
+    }
+
+    /// How long each run of `day` waits with `bound` runs at once, its takes
+    /// asked for last where `last`, and as any combination otherwise: in the
+    /// day's order. A clock that this moves stands for the day's.
+    fn replayed(day: &[Recorded], bound: usize, last: bool) -> Vec<u64> {
+        let start = Instant::now();
+        let mut room = Room::new(runs(bound), bound, 0);
+        let mut waited: Vec<Option<u64>> = vec![None; day.len()];
+        let mut coming: Vec<usize> = (0..day.len()).collect();
+        coming.sort_by_key(|i| day[*i].ready);
+        let mut coming = coming.into_iter().peekable();
+        let mut waiting: Vec<usize> = Vec::new();
+        // The runs going, by when each ends, with its part.
+        let mut going: Vec<(u64, u64)> = Vec::new();
+        let mut a_take_went = false;
+        loop {
+            let ends = going.iter().map(|(end, _)| *end).min();
+            let comes = coming.peek().map(|i| day[*i].ready);
+            let Some(at) = ends.into_iter().chain(comes).min() else {
+                break;
+            };
+            let now = start + Duration::from_secs(at);
+            // What comes at the moment a part frees waits before it does.
+            if comes == Some(at) {
+                while let Some(i) = coming.next_if(|i| day[*i].ready <= at) {
+                    waiting.push(i);
+                }
+            } else {
+                going.retain(|(end, id)| {
+                    if *end <= at {
+                        room.ended(*id);
+                    }
+                    *end > at
+                });
+            }
+            // Every branch asks for its first run, until none finds room.
+            let mut found = true;
+            while found {
+                found = false;
+                let mut asked = BTreeSet::new();
+                for i in waiting.clone() {
+                    let run = &day[i];
+                    if !asked.insert((&run.repository, &run.branch)) {
+                        continue;
+                    }
+                    let since = Duration::from_secs(run.ready);
+                    let asker = match last && run.take {
+                        true => Asker::Take {
+                            repository: run.repository.clone(),
+                            base: "main".into(),
+                            since: noon() + since,
+                            due: start + since + TAKE_GOES_LAST_FOR,
+                        },
+                        false => Asker::Queue(run.repository.clone()),
+                    };
+                    let of = (run.repository.as_path(), run.branch.as_str());
+                    let Some(id) = asks(&mut room, &asker, of, now) else {
+                        continue;
+                    };
+                    room.started(id);
+                    going.push((at + run.took, id));
+                    waited[i] = Some(at - run.ready);
+                    waiting.retain(|w| *w != i);
+                    let hour = TAKE_GOES_LAST_FOR.as_secs();
+                    let past = last && run.take && at - run.ready >= hour;
+                    assert!(
+                        !(past && a_take_went && waiting.iter().any(|w| !day[*w].take)),
+                        "two parts in a row went to takes at {at}"
+                    );
+                    a_take_went = past;
+                    found = true;
+                }
+            }
+        }
+        let started = waited.into_iter().enumerate();
+        started
+            .map(|(i, w)| w.unwrap_or_else(|| panic!("run {i} never started")))
+            .collect()
+    }
+
+    /// The recorded day, 2026-12-26: 221 runs of six repositories on one
+    /// host, replayed with takes as ordinary combinations and with takes last.
+    /// It prints the waits of each, and `main`'s are no longer with takes last.
+    #[test]
+    fn a_recorded_day_waits_less_for_main_with_takes_last() {
+        let day: Vec<Recorded> = include_str!("room/day.jsonl")
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(day.len(), 221);
+        for bound in [1, 2] {
+            let mut of_main = Vec::new();
+            for last in [false, true] {
+                let waited = replayed(&day, bound, last);
+                let order = if last { "takes last" } else { "takes in turn" };
+                println!("{bound} at once, {order}, in seconds:");
+                let kinds: [(&str, fn(&Recorded) -> bool); 3] = [
+                    ("main", |r| r.branch == "main"),
+                    ("other submissions", |r| r.branch != "main" && !r.take),
+                    ("takes", |r| r.take),
+                ];
+                for (name, of) in kinds {
+                    let runs = day.iter().zip(&waited).filter(|(r, _)| of(r));
+                    let mut waits: Vec<u64> = runs.map(|(_, w)| *w).collect();
+                    waits.sort_unstable();
+                    let count = waits.len();
+                    let sum: u64 = waits.iter().sum();
+                    let longest = waits[count - 1];
+                    println!(
+                        "  {name}: {count} runs, mean {}, median {}, nine of ten within {}, \
+                         longest {longest}, over a minute {}",
+                        sum / count as u64,
+                        waits[count / 2],
+                        waits[(count * 9).div_ceil(10) - 1],
+                        waits.iter().filter(|w| **w > 60).count()
+                    );
+                    if name == "main" {
+                        of_main.push((sum, longest));
+                    }
+                }
+            }
+            let [(sum, longest), (sum_last, longest_last)] = of_main[..] else {
+                panic!("two orders");
+            };
+            assert!(sum_last <= sum, "{bound} at once: main's mean is longer");
+            assert!(longest_last <= longest, "{bound} at once: main's longest");
+        }
     }
 }

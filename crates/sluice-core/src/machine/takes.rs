@@ -9,7 +9,7 @@ use sluice_seams::{Rev, Submitter};
 use super::{Change, Draft, NewSubmission};
 use crate::line::Line;
 use crate::records::State;
-use crate::takes::{holds_take, is_take_of};
+use crate::takes::{holds_take, is_take_of, BY_SLUICE};
 
 /// A landing of the base to take in.
 #[derive(Clone, Debug)]
@@ -50,7 +50,7 @@ pub(super) fn take(draft: &mut Draft, take: &Take) {
         from: Submitter {
             // No person and no agent submits it.
             agent: match draft.named() {
-                true => "sluice".into(),
+                true => BY_SLUICE.into(),
                 false => take.base.clone(),
             },
             worktree: take.base.clone(),
