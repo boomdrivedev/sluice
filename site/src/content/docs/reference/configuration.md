@@ -72,7 +72,11 @@ lock. Under the `command` runner, the toolchain and the fetch are the
 only steps. Equipping stops at the first step that fails,
 a fetch among them, and the run never starts.
 
-moon and proto fetch their own plugins from ghcr.io, under the owner that
+Every step here, the fetch of a tool that the computer doesn't have yet
+among them, is kept from the computer's credentials as
+[a test is](#what-no-test-may-reach). No step gets more than a test does.
+
+moon and proto fetch their own plugins under the owner that
 `MOON_BUILTIN_REGISTRY_NAMESPACE` and `PROTO_BUILTIN_REGISTRY_NAMESPACE`
 name. sluice names the owner only for a tool that it runs itself: moon's
 under `runner = "moon"`, and proto's where that checkout also holds a
@@ -80,6 +84,17 @@ under `runner = "moon"`, and proto's where that checkout also holds a
 their maker publishes under now, on a host and in a pool's job. A value
 the host sets wins, and one the `toolchain` prints wins over both. Under
 the `command` runner sluice adds neither.
+
+With that owner, sluice also sets `MOON_PLUGINS_USE_URL_DIST` and
+`PROTO_PLUGINS_USE_URL_DIST` to `true`: each plugin comes from its release
+on GitHub, not from the registry at ghcr.io. On macOS the tools' registry
+client checks a certificate through the system's key store, which no step
+reaches, so a plugin from a registry fails there with `bad certificate
+format`. That holds for a mirror, and for a plugin that `.prototools`
+itself names at a registry: name the plugin by its `https://` address, or
+fetch it once outside sluice, and runs find it in the cache. Where the
+host names a mirror as the owner, sluice leaves the two variables out;
+where the `toolchain` names one, have it set them to `false`.
 
 A combination that affects none of its branch's required tasks runs
 nothing, so it stops after `moon --version`. sluice equips an agent's
@@ -2062,6 +2077,7 @@ the `[[caches]]`, and the key. It refuses a variable it sets for every
 run itself: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`,
 `LANG`, `TERM`, `PROTO_HOME`, `MOON_HOME`,
 `MOON_BUILTIN_REGISTRY_NAMESPACE`, `PROTO_BUILTIN_REGISTRY_NAMESPACE`,
+`MOON_PLUGINS_USE_URL_DIST`, `PROTO_PLUGINS_USE_URL_DIST`,
 `NIX_CONFIG`, `DEVENV_CORES`, `DEVENV_MAX_JOBS`, `LC_*` and `SLUICE_*`. It
 refuses one variable set by two caches.
 

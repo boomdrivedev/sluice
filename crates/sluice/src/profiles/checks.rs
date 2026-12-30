@@ -1509,7 +1509,7 @@ fn fetch_call(cx: &Context, argv: &[&str]) -> EquipStep {
 /// What a check may need of sluice's own environment: paths, the user,
 /// the locale, the terminal, the tool homes `PATH` points into, and where
 /// moon's and proto's plugins come from.
-const KEEP: [&str; 12] = [
+const KEEP: [&str; 14] = [
     "PATH",
     "HOME",
     "USER",
@@ -1522,9 +1522,12 @@ const KEEP: [&str; 12] = [
     "PROTO_HOME",
     "MOON_HOME",
     // Where moon and proto fetch their own plugins from, which a fresh home
-    // has none of. Each names the registry's owner and changes no check.
-    moon::MOONS_PLUGINS_FROM.0,
-    moon::PROTOS_PLUGINS_FROM.0,
+    // has none of: the registry's owner, or each plugin's own address. None
+    // of them changes a check.
+    moon::MOONS_PLUGINS_FROM.owner_in,
+    moon::MOONS_PLUGINS_FROM.by_address,
+    moon::PROTOS_PLUGINS_FROM.owner_in,
+    moon::PROTOS_PLUGINS_FROM.by_address,
 ];
 
 /// Whether a run keeps `name` of the environment it is started from, `KEEP`
@@ -1638,8 +1641,15 @@ fn environment(
     // A toolchain's script is sourced over these, so a value of the
     // repository's own shell wins, as one of the host's does here.
     if matches!(request.tests.get("runner"), Some(Setting::Text(r)) if r == "moon") {
-        for (name, owner) in Moon.plugins_from(&request.place.path) {
-            env.entry(name.into()).or_insert_with(|| owner.into());
+        for from in Moon.plugins_from(&request.place.path) {
+            let owner = env
+                .entry(from.owner_in.into())
+                .or_insert_with(|| from.owner.into());
+            // Another owner is a mirror, which holds them at the registry alone.
+            if owner == from.owner {
+                env.entry(from.by_address.into())
+                    .or_insert_with(|| moon::BY_ADDRESS.into());
+            }
         }
     }
     env.insert(
@@ -6800,9 +6810,20 @@ mod tests {
             };
             let moons = ("MOON_BUILTIN_REGISTRY_NAMESPACE", "titon");
             let protos = ("PROTO_BUILTIN_REGISTRY_NAMESPACE", "titon");
-            assert_eq!(of("moon", &pinned, &[]), named(&[moons, protos]));
-            assert_eq!(of("moon", &bare, &[]), named(&[moons]));
+            let moons_at = ("MOON_PLUGINS_USE_URL_DIST", "true");
+            let protos_at = ("PROTO_PLUGINS_USE_URL_DIST", "true");
+            let all = named(&[moons, moons_at, protos, protos_at]);
+            assert_eq!(of("moon", &pinned, &[]), all);
+            assert_eq!(of("moon", &bare, &[]), named(&[moons, moons_at]));
             assert_eq!(of("command", &pinned, &[]), named(&[]));
+            // A host that names the same owner as sluice names no mirror.
+            assert_eq!(of("moon", &pinned, &[moons, protos]), all);
+            // A host that asks for the registry gets it.
+            let registry = ("PROTO_PLUGINS_USE_URL_DIST", "false");
+            assert_eq!(
+                of("moon", &pinned, &[registry]),
+                named(&[moons, moons_at, protos, registry])
+            );
 
             let host = [
                 ("MOON_BUILTIN_REGISTRY_NAMESPACE", "a-mirror"),
@@ -6816,7 +6837,7 @@ mod tests {
             let homes = [("MOON_HOME", "/moon-home"), ("PROTO_HOME", "/proto-home")];
             assert_eq!(
                 of("moon", &pinned, &host),
-                named(&[mirror, homes[0], protos, homes[1]])
+                named(&[mirror, homes[0], protos, homes[1], protos_at])
             );
             assert_eq!(
                 of("command", &pinned, &host),

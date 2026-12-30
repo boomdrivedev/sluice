@@ -2204,6 +2204,8 @@ mod tests {
                 "PROTO_HOME",
                 "MOON_BUILTIN_REGISTRY_NAMESPACE",
                 "PROTO_BUILTIN_REGISTRY_NAMESPACE",
+                "MOON_PLUGINS_USE_URL_DIST",
+                "PROTO_PLUGINS_USE_URL_DIST",
                 "NIX_CONFIG",
                 "DEVENV_CORES",
                 "DEVENV_MAX_JOBS",

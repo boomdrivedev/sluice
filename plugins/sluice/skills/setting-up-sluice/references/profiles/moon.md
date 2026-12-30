@@ -112,7 +112,11 @@ tests names no test, and its task's fail counts.
   itself sets `MOON_BUILTIN_REGISTRY_NAMESPACE=titon`, where moon's plugins
   come from, and, where the checkout holds a `.prototools`,
   `PROTO_BUILTIN_REGISTRY_NAMESPACE=titon`, where proto's come from, unless
-  the host or the toolchain names another.
+  the host or the toolchain names another. With that owner it also sets
+  `MOON_PLUGINS_USE_URL_DIST=true` and `PROTO_PLUGINS_USE_URL_DIST=true`, so
+  each plugin is downloaded from its release and no registry is asked: on
+  macOS the registry's client needs the system's key store, which no run
+  reaches. A toolchain that names a mirror sets both to `false`.
 
 ## Verify
 

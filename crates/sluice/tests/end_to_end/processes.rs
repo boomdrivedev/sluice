@@ -912,6 +912,179 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
     });
 }
 
+/// The services by which macOS gives a key or a right, each refused to every
+/// step and every check of a run, and one that is not, by which the question
+/// is known to be asked.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+#[test]
+#[ignore = "a run asks it from inside its hold: `asks_the_services` starts it there"]
+fn each_service_that_gives_a_key_is_refused_here() {
+    use std::ffi::{c_char, c_int, CString};
+    unsafe extern "C" {
+        static bootstrap_port: u32;
+        fn bootstrap_look_up(at: u32, name: *const c_char, port: *mut u32) -> c_int;
+    }
+    /// What the kernel's bootstrap answers a lookup that a sandbox refuses.
+    const NOT_PRIVILEGED: c_int = 1100;
+    let looked_up = |name: &str| {
+        let name = CString::new(name).unwrap();
+        let mut port = 0;
+        // SAFETY: the name ends in a nul and outlives the call, which writes
+        // one port name at `port`.
+        unsafe { bootstrap_look_up(bootstrap_port, name.as_ptr(), &mut port) }
+    };
+    assert_eq!(looked_up("com.apple.cfprefsd.daemon"), 0);
+    for service in [
+        "com.apple.SecurityServer",
+        "com.apple.securityd.xpc",
+        "com.apple.securityd.general",
+        "com.apple.ctkd.token-client",
+        "com.apple.authd",
+    ] {
+        assert_eq!(looked_up(service), NOT_PRIVILEGED, "{service}");
+    }
+}
+
+/// The command that runs [`each_service_that_gives_a_key_is_refused_here`]
+/// where it is started, and exits as it ends.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+fn asks_the_services() -> String {
+    format!(
+        "'{}' --exact processes::each_service_that_gives_a_key_is_refused_here --ignored",
+        std::env::current_exe().unwrap().display()
+    )
+}
+
+/// A run, in the sandbox and under the open executor, of a repository that
+/// pins moon, on a computer whose home is empty, with the toolchain that
+/// `toolchain` writes in a folder of the run's own: its steps end and its
+/// command, which is refused each service that gives a key, passes. `after`
+/// is given each run's folder.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+fn starts_with_no_tools_yet(
+    kit: &Kit,
+    name: &str,
+    toolchain: impl Fn(&Path) -> String,
+    after: impl Fn(&Path),
+) {
+    use crate::support::{moon_checks, moon_request, run_to_its_end, Repo};
+    use sluice_seams::{Limits, Outcome, Setting};
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = std::fs::canonicalize(support::folder(kit, &format!("{name}-home"))).unwrap();
+    std::env::set_var("HOME", &home);
+    // What the shell that starts the test says of the tools is not the run's.
+    for tool in ["MOON", "PROTO"] {
+        for of in ["HOME", "BUILTIN_REGISTRY_NAMESPACE", "PLUGINS_USE_URL_DIST"] {
+            std::env::remove_var(format!("{tool}_{of}"));
+        }
+    }
+    sluice::credentials::prepare().unwrap();
+    for kind in ["open", "sandbox"] {
+        let name = format!("{name}-{kind}");
+        let repo = Repo::new(kit, &name);
+        repo.write(".prototools", "moon = \"2.6.1\"\n");
+        repo.write(".moon/workspace.yml", "projects: []\n");
+        // A toolchain of moon's, whose plugin moon fetches itself.
+        repo.write(".moon/toolchains.yml", "node:\n  version: \"22.23.2\"\n");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "pins"]);
+        let own = home.join(kind);
+        std::fs::create_dir_all(&own).unwrap();
+        let prints = own.join("toolchain");
+        std::fs::write(&prints, toolchain(&own)).unwrap();
+        std::fs::set_permissions(&prints, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut request = moon_request(&repo, &name, &[], None);
+        request.replay = false;
+        request.tests.insert(
+            "toolchain".into(),
+            Setting::List(vec![prints.to_string_lossy().into()]),
+        );
+        request.command = Some(asks_the_services());
+        request.limits = Limits {
+            executor: Some(kind.into()),
+            ..Limits::default()
+        };
+        let checks = moon_checks(kit, &repo.dir().join(".git"));
+        let (_, report) = run_to_its_end(&checks, &request);
+        assert_eq!(report.executor.kind, kind);
+        assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{kind}");
+        after(&own);
+    }
+}
+
+/// A run whose tools are not in the cache yet fetches them and starts, while
+/// the step that fetches them, the one that sets moon up and the check are
+/// each refused every service that gives a key
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`). The
+/// stand-ins of proto and moon fail as the real ones do when they ask a
+/// registry with the key store shut.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+#[test]
+fn a_run_with_no_tools_yet_starts_in_the_sandbox_or_out_of_it() {
+    support::in_kit(|kit| {
+        use std::os::unix::fs::PermissionsExt as _;
+        let stand_in = |tool: &str, then: &str| {
+            format!(
+                "#!/bin/sh\n\
+                 if [ \"$1\" = --version ]; then echo 'moon 2.6.1'; exit 0; fi\n\
+                 {asks} >&2 || exit 1\n\
+                 if [ \"${tool}_PLUGINS_USE_URL_DIST\" != true ]; then\n  \
+                   echo 'bad certificate format' >&2; exit 1\nfi\n{then}\n",
+                asks = asks_the_services(),
+            )
+        };
+        let toolchain = |own: &Path| {
+            let bin = own.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let moon = own.join("moon.in");
+            let installs = format!("cp '{}' '{}/moon'", moon.display(), bin.display());
+            for (at, text) in [
+                (moon, stand_in("MOON", "touch \"$MOON_HOME/set-up\"")),
+                (bin.join("proto"), stand_in("PROTO", &installs)),
+            ] {
+                std::fs::write(&at, text).unwrap();
+                std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            format!(
+                "#!/bin/sh\necho 'export MOON_HOME=\"{}\" PATH=\"{}:$PATH\"'\n",
+                own.display(),
+                bin.display()
+            )
+        };
+        starts_with_no_tools_yet(&kit, "e2e-no-tools", toolchain, |own| {
+            assert!(own.join("bin/moon").is_file(), "proto installed moon");
+            assert!(own.join("set-up").is_file(), "moon was set up");
+        });
+    });
+}
+
+/// As [`a_run_with_no_tools_yet_starts_in_the_sandbox_or_out_of_it`], with
+/// the real proto of the PATH and the network: proto fetches moon, and moon
+/// its Node toolchain, each into a home of the test's own that is empty. By
+/// hand, on a Mac, outside every sandbox:
+/// `cargo nextest run -p sluice --features tools --test end_to_end
+/// --run-ignored only -E 'test(a_real_fetch_with_an_empty_home)'`.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+#[test]
+#[ignore = "it fetches real tools over the network: by hand, on a Mac"]
+fn a_real_fetch_with_an_empty_home_starts_in_the_sandbox_or_out_of_it() {
+    support::in_kit(|kit| {
+        let toolchain = |own: &Path| {
+            let own = own.display();
+            format!(
+                "#!/bin/sh\necho 'export PROTO_HOME=\"{own}/proto\" MOON_HOME=\"{own}/moon\" \
+                 PATH=\"{own}/proto/bin:{own}/proto/shims:$PATH\"'\n"
+            )
+        };
+        starts_with_no_tools_yet(&kit, "e2e-real-fetch", toolchain, |own| {
+            assert!(own.join("proto/tools/moon/2.6.1").is_dir(), "moon");
+            assert!(own.join("proto/tools/node/22.23.2").is_dir(), "Node");
+            assert!(own.join("moon/plugins").is_dir(), "moon's plugins");
+        });
+    });
+}
+
 /// A check, in the sandbox and under the open executor alike, reaches no
 /// socket on which sluice's host process takes commands, by a program of its
 /// own or by sluice's, which says so at once. git's hook asks on the socket

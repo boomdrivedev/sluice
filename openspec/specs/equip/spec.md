@@ -326,9 +326,9 @@ whose runner is `command` SHALL be given neither by sluice.
 
 - **WHEN** a pool's job runs `proto install`, `moon --version` and `moon
   setup` with an empty proto home and an empty moon home, and its
-  environment sets neither variable
-- **THEN** each step is given `titon` for both, and proto and moon fetch
-  their plugins from there
+  environment sets none of the four variables
+- **THEN** each step is given `titon` for both owners and `true` for both
+  addresses, and proto and moon fetch their plugins from there
   (`a_run_says_where_moons_and_protos_plugins_come_from` in
   `crates/sluice/src/profiles/checks.rs`)
 
@@ -347,10 +347,34 @@ whose runner is `command` SHALL be given neither by sluice.
   a `.prototools`
   (`a_run_says_where_moons_and_protos_plugins_come_from`)
 
+### Requirement: A run fetches the plugins from their releases and asks no registry
+
+With each owner that is `titon`, whoever named it, each step and each run
+SHALL be given `MOON_PLUGINS_USE_URL_DIST=true` for moon's plugins and
+`PROTO_PLUGINS_USE_URL_DIST=true` for proto's, by which the tool downloads
+each plugin from its release's address. With another owner, a mirror, sluice
+SHALL give no such variable for that tool. No step SHALL reach more of the
+computer than a check does
+(`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
+
+#### Scenario: A computer with none of the tools yet
+
+- **WHEN** a run, in the sandbox and under the open executor, starts with an
+  empty proto home and an empty moon home, on a Mac
+- **THEN** its tools and their plugins are fetched and its command starts,
+  and that command is refused each of the five services by which macOS gives
+  a key or a right
+  (`a_run_with_no_tools_yet_starts_in_the_sandbox_or_out_of_it`, with
+  stand-ins, and
+  `a_real_fetch_with_an_empty_home_starts_in_the_sandbox_or_out_of_it`, by
+  hand with the network, both in
+  `crates/sluice/tests/end_to_end/processes.rs`)
+
 ### Requirement: Another owner of the plugins wins over sluice's
 
-A value that the host sets for `MOON_BUILTIN_REGISTRY_NAMESPACE` or
-`PROTO_BUILTIN_REGISTRY_NAMESPACE` SHALL reach each equip step and each
+A value that the host sets for `MOON_BUILTIN_REGISTRY_NAMESPACE`,
+`PROTO_BUILTIN_REGISTRY_NAMESPACE`, `MOON_PLUGINS_USE_URL_DIST` or
+`PROTO_PLUGINS_USE_URL_DIST` SHALL reach each equip step and each
 run, whatever the runner, in place of sluice's. A value that the script of
 the toolchain sets SHALL win over both, since each command runs with the
 script sourced. No workflow and no policy names them.
@@ -360,8 +384,9 @@ script sourced. No workflow and no policy names them.
 - **WHEN** the host sets `MOON_BUILTIN_REGISTRY_NAMESPACE` to `a-mirror`
   and does not set proto's, and the working copy of a moon run holds a
   `.prototools`
-- **THEN** the run is given `a-mirror` for moon's plugins and `titon` for
-  proto's (`a_run_says_where_moons_and_protos_plugins_come_from`)
+- **THEN** the run is given `a-mirror` for moon's plugins and no address
+  for them, and `titon` with the address for proto's
+  (`a_run_says_where_moons_and_protos_plugins_come_from`)
 
 ### Requirement: Every working copy a check or a command runs in is equipped through the setup
 

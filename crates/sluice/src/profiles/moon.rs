@@ -5,8 +5,8 @@
 //!
 //! The project and task graph is read from the place, which holds the
 //! candidate; every moon command gets the run's environment, so of `MOON_*`
-//! in sluice's own only moon's home and [`MOONS_PLUGINS_FROM`] reach it,
-//! and stdin from `/dev/null`, but the affected reading of a run's plan, which is handed the files the run
+//! in sluice's own only moon's home and what [`MOONS_PLUGINS_FROM`] names
+//! reach it, and stdin from `/dev/null`, but the affected reading of a run's plan, which is handed the files the run
 //! changed on its stdin.
 //!
 //! A required task moon skipped is read through the dependencies the plan
@@ -61,17 +61,44 @@ const CHECKPOINT: &str = "\u{25AE}\u{25AE}\u{25AE}\u{25AE} ";
 /// process it runs for that task.
 pub(crate) const CHECK_VARIABLE: &str = "MOON_TARGET";
 
+/// Where a tool fetches its own plugins from, by the variables that say so.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PluginsFrom {
+    /// The variable that names their owner at the registry.
+    pub owner_in: &'static str,
+    /// The owner that sluice names where the environment names none.
+    pub owner: &'static str,
+    /// The variable that, as [`BY_ADDRESS`], has the tool download each
+    /// plugin from its release's own address, and ask no registry.
+    pub by_address: &'static str,
+}
+
+/// What [`PluginsFrom::by_address`] is set to. On macOS the tools' client of
+/// the registry checks a certificate by asking the service that holds the
+/// computer's keys, which no run reaches; the client that downloads the tools
+/// themselves asks no such service
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
+pub(crate) const BY_ADDRESS: &str = "true";
+
 /// Where moon fetches its own plugins from, given to each run whose checks
 /// moon runs and whose environment names no other: `ghcr.io/moonrepo`, the
-/// default of moon 2.6, serves them no more. It can go once the moon that
-/// repositories pin asks at the new address by itself.
-pub(crate) const MOONS_PLUGINS_FROM: (&str, &str) = ("MOON_BUILTIN_REGISTRY_NAMESPACE", "titon");
+/// default of moon 2.6, serves them no more. The owner can go once the moon
+/// that repositories pin asks at the new address by itself.
+pub(crate) const MOONS_PLUGINS_FROM: PluginsFrom = PluginsFrom {
+    owner_in: "MOON_BUILTIN_REGISTRY_NAMESPACE",
+    owner: "titon",
+    by_address: "MOON_PLUGINS_USE_URL_DIST",
+};
 
 /// The same for proto's own plugins, given where `proto install` is one of
-/// the steps that equip the run's working copy. It can go once the proto
-/// that repositories pin, and the one that sluice's setup installs, ask at
-/// the new address by themselves.
-pub(crate) const PROTOS_PLUGINS_FROM: (&str, &str) = ("PROTO_BUILTIN_REGISTRY_NAMESPACE", "titon");
+/// the steps that equip the run's working copy. The owner can go once the
+/// proto that repositories pin, and the one that sluice's setup installs, ask
+/// at the new address by themselves.
+pub(crate) const PROTOS_PLUGINS_FROM: PluginsFrom = PluginsFrom {
+    owner_in: "PROTO_BUILTIN_REGISTRY_NAMESPACE",
+    owner: "titon",
+    by_address: "PROTO_PLUGINS_USE_URL_DIST",
+};
 
 /// The oldest moon the runner reads: 2.6 added `wait` and `cleanup`
 /// dependencies, which a repository's checks use to bring up what they
@@ -738,9 +765,9 @@ impl Moon {
     }
 
     /// Where the plugins of each tool that this runner runs for
-    /// `working_copy` come from, by the variable that says so: moon's, and
+    /// `working_copy` come from, by the variables that say so: moon's, and
     /// proto's where [`Moon::steps`] calls proto.
-    pub fn plugins_from(&self, working_copy: &Path) -> Vec<(&'static str, &'static str)> {
+    pub fn plugins_from(&self, working_copy: &Path) -> Vec<PluginsFrom> {
         let mut from = vec![MOONS_PLUGINS_FROM];
         if pins_its_tools(working_copy) {
             from.push(PROTOS_PLUGINS_FROM);
