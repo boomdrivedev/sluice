@@ -4739,7 +4739,7 @@ mod tests {
     #[test]
     fn an_accepted_release_ends_its_command() {
         use std::sync::OnceLock;
-        use weir_resident::children::{Ended, Halt, Run, Stopped};
+        use weir_resident::children::{Call, Ended, Halt, Run, Stopped};
         /// Answers the first release command once its failure is accepted.
         struct Hangs {
             place: &'static str,

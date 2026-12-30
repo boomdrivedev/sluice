@@ -722,7 +722,7 @@ pub fn names_a_live_host(value: &str) -> bool {
 /// it runs. No process started at the epoch.
 pub fn started(pid: i32) -> Option<u64> {
     #[cfg(target_os = "macos")]
-    let start = told(pid).map(|p| p.pbi_start_tvsec);
+    let start = bsd_info(pid).map(|p| p.pbi_start_tvsec);
     #[cfg(not(target_os = "macos"))]
     let start = process(
         pid,
@@ -736,7 +736,7 @@ pub fn started(pid: i32) -> Option<u64> {
 /// program's name, where it runs. macOS gives 31 bytes of the name at most.
 pub fn running(pid: i32) -> Option<(u64, String)> {
     #[cfg(target_os = "macos")]
-    let found = told(pid).map(|p| (p.pbi_start_tvsec, name_of(&p)));
+    let found = bsd_info(pid).map(|p| (p.pbi_start_tvsec, name_of(&p)));
     #[cfg(not(target_os = "macos"))]
     let found = process(pid, sysinfo::ProcessRefreshKind::nothing(), |p| {
         (p.start_time(), p.name().to_string_lossy().into_owned())
@@ -749,7 +749,7 @@ pub fn running(pid: i32) -> Option<(u64, String)> {
 /// every process and reads this one's arguments and environment: a run's
 /// supervisor asks it of each process group of its command ten times a second.
 #[cfg(target_os = "macos")]
-fn told(pid: i32) -> Option<libc::proc_bsdinfo> {
+fn bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
     let mut found = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
     // SAFETY: the call writes at most `size` bytes to `found`, which holds
@@ -789,7 +789,7 @@ fn name_of(process: &libc::proc_bsdinfo) -> String {
 /// The parent of the process `pid`, where it runs.
 pub fn parent(pid: i32) -> Option<i32> {
     #[cfg(target_os = "macos")]
-    let parent = told(pid).map(|p| p.pbi_ppid);
+    let parent = bsd_info(pid).map(|p| p.pbi_ppid);
     #[cfg(not(target_os = "macos"))]
     let parent = process(pid, sysinfo::ProcessRefreshKind::nothing(), |p| p.parent())
         .flatten()
