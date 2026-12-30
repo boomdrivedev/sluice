@@ -211,7 +211,7 @@ impl ForgeRefs for FakeRemote<'_> {
         }
         if let Some(lease) = lease {
             let at = self.0.on_github(&format!("refs/heads/{branch}"))?;
-            if at.as_ref() != Some(lease) {
+            if at.unwrap_or_else(|| Rev::new("")) != *lease {
                 bail!("pushing {branch} to origin failed: [rejected] {branch} (stale info)");
             }
         }
@@ -2507,6 +2507,75 @@ fn a_merge_waits_for_githubs_answer() {
     });
 }
 
+/// GitHub does not answer for the first of two requests as they are to land:
+/// that one sits out, and the other is tested without it and lands. The first
+/// lands once GitHub answers.
+#[test]
+fn a_request_behind_an_unreadable_one_lands() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (first, _) = g.by_hand_offered("ann/first", &[("f.txt", Some("f\n"))]);
+        g.step();
+        let (behind, _) = g.by_hand_offered("bob/behind", &[("b.txt", Some("b\n"))]);
+        g.step();
+        g.step();
+        g.forge.fail_reviews(first, true);
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        for _ in 0..10 {
+            g.round();
+        }
+        assert_eq!(states(&g, behind), ["landed"], "{:?}", g.subs());
+        let waits = states(&g, first);
+        assert_eq!(waits.len(), 1, "{:?}", g.subs());
+        assert!(!["landed", "withdrawn"].contains(&waits[0].as_str()));
+        g.forge.fail_reviews(first, false);
+        g.step_until("landed", |g| states(g, first) == ["landed"]);
+    });
+}
+
+/// GitHub's one query counts an approval that its reads of one request do
+/// not: what let the request into the queue lets it land.
+#[test]
+fn an_approval_only_the_query_counts_lands() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.forge.counted_by_the_query_alone("reviewer");
+        let (n, _) = g.by_hand_offered("ann/fix", &[("f.txt", Some("f\n"))]);
+        g.step_until("landed", |g| states(g, n) == ["landed"]);
+    });
+}
+
+/// The host stops once the landing is written and before its push, and the
+/// approval goes then, which no list says. The next round asks before it
+/// pushes: nothing lands, and the request leaves the queue, saying whose
+/// approval went.
+#[test]
+fn an_approval_taken_back_after_its_landing_was_written() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (n, _) = g.by_hand_offered("ann/fix", &[("f.txt", Some("f\n"))]);
+        g.step();
+        g.step();
+        let tip = g.f.world.tip("main");
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        g.f.world.crash(sluice_fakes::Crash::BeforeMove);
+        let (code, said) = g.sluice(&["step", "main"]);
+        assert_eq!(code, sluice::INTERNAL, "{said}");
+        assert_eq!(states(&g, n), ["landing"], "{:?}", g.subs());
+        g.gh().dismiss_unlisted(n, "reviewer").unwrap();
+        for _ in 0..3 {
+            g.round();
+            assert_eq!(g.f.world.tip("main"), tip, "{:?}", g.subs());
+        }
+        assert_eq!(states(&g, n), ["withdrawn"], "{:?}", g.subs());
+        assert!(says(&g, n).contains(TAKEN_BACK), "{}", says(&g, n));
+    });
+}
+
 /// One of two approvals is taken back: with `reviews = 1` the other holds
 /// the request in the queue, in its place; with `reviews = 2` it leaves, and
 /// one new approval beside the one that stands brings it back.
@@ -3494,6 +3563,64 @@ fn a_commit_pushed_during_a_submit_stays_on_the_branch() {
         assert_eq!(g.pull_from(&w).head, theirs.0);
         assert_eq!(g.word(&own), Value::Null);
         assert_eq!(g.word(&theirs), Value::Null);
+    });
+}
+
+/// The branch holds another person's commit on GitHub and no request is open
+/// from it, since none was opened yet or somebody closed it: a submit that
+/// lacks the commit is refused, naming it, and pushes and opens nothing. With
+/// the commit taken in it goes through.
+#[test]
+fn a_submit_with_no_open_request_overwrites_no_commit() {
+    for closed in [false, true] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, "reviews = 1");
+            let w = g.session("shared", &[("s.txt", "s\n")]);
+            let own = g.f.seams().driver.session(&w).unwrap().head;
+            if closed {
+                g.submitted(&w, &["--no-wait"]);
+                g.gh().close(g.pull_from(&w).number).unwrap();
+            }
+            let before = (g.pushed(&w), g.forge.held().unwrap().pulls.len());
+            let lock = [("lock.txt", Some("fixed\n"))];
+            let theirs = g.f.world.work_saying(&own, &lock, "Fix the lock");
+            let host = g.host();
+            host.refs.moved.locked().insert(w.clone(), theirs.clone());
+            let (code, said) = g.submit(&w, &["--no-wait"]);
+            assert_eq!(code, 2, "{said}");
+            for part in [
+                "lacks 1 commit that its branch on the remote holds",
+                &format!("{} Fix the lock", theirs.short()),
+            ] {
+                assert!(said.contains(part), "{part}: {said}");
+            }
+            let after = (g.pushed(&w), g.forge.held().unwrap().pulls.len());
+            assert_eq!(after, before, "nothing pushed or opened");
+
+            let taken_in = g.f.world.merge_ours(&own, &theirs, "Take the fix in");
+            g.moves(&w, &taken_in);
+            g.submitted(&w, &["--no-wait"]);
+            assert_eq!(g.pushed(&w), Some(taken_in));
+        })
+    }
+}
+
+/// An agent whose request was closed amends what it submitted, and submits
+/// it again: the branch holds its own work alone, which it may replace.
+#[test]
+fn an_agent_amends_the_work_of_a_closed_request() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("amended", &[("a.txt", "a\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from(&w);
+        g.gh().close(pull.number).unwrap();
+        let host = g.host();
+        let held = Rev::new(&pull.head);
+        host.refs.moved.locked().insert(w.clone(), held);
+        let head = g.rebase(&w, &[("a.txt", Some("better\n"))]);
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.pushed(&w), Some(head));
     });
 }
 

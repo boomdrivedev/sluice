@@ -1383,18 +1383,25 @@ pub trait PullRequests {
         Ok(Intake::default())
     }
 
-    /// Whether `subs`, a landing of `branch`, may land now, asked right before
-    /// it is written: an error where a pull request of them has no word any
-    /// more, and where that cannot be read. One with no word leaves the
-    /// queue at the next intake.
-    fn may_land(
+    /// Those of `subs`, a landing of `branch`, that may not land now, each
+    /// with why, asked right before the landing is written and again before a
+    /// later round pushes it: a pull request that has no word any more, and one
+    /// whose word cannot be read. The next intake takes the first out of the
+    /// queue, and reads the second again.
+    fn withheld(
         &self,
         _seams: Seams<'_>,
         _clock: &dyn Clock,
         _branch: &str,
         _subs: &[&Submission],
-    ) -> Result<()> {
-        Ok(())
+    ) -> BTreeMap<u64, String> {
+        BTreeMap::new()
+    }
+
+    /// Those of `subs`, queued on `branch`, that [`PullRequests::withheld`]
+    /// gave and that no intake settled since, with nothing asked.
+    fn sitting_out(&self, _branch: &str, _subs: &[&Submission]) -> BTreeSet<u64> {
+        BTreeSet::new()
     }
 
     /// Whether another host keeps `branch` on its remote and takes its pull
@@ -4033,7 +4040,7 @@ fn refusal(
             request,
             missing,
             first,
-        } => words::lacks_head_refusal(named, *request, *missing, first),
+        } => words::lacks_head_refusal(named, request.as_ref(), *missing, first),
         SubmitRefusal::KeptOut(kept) => words::kept_out_refusal(branch, named, kept),
         SubmitRefusal::Settings { refusals, behind } => {
             words::settings_refusal(branch, named, refusals, *behind)

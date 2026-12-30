@@ -100,7 +100,8 @@ the agent working in export takes it into its branch and submits again
 ```
 
 Somebody pushed to your pull request's branch, and your worktree doesn't
-have it. Nothing was pushed, and the pull request and its submission are as
+have it. Where no pull request is open, the refusal says `that its branch on
+the remote holds` and means the same. Nothing was pushed, and the pull request and its submission are as
 they were; exit `2`. Fetch the pull request's branch, merge it into yours,
 and submit again. Never force the push yourself: it would drop their work.
 

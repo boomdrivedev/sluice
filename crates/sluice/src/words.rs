@@ -629,10 +629,11 @@ pub fn kept_out_refusal(branch: &str, worktree: &str, kept: &[KeptOut]) -> Strin
 }
 
 /// The refusal of a submit whose head lacks `missing` commits of pull request
-/// `request`, the `first` of them by id and subject.
+/// `request`, or of its branch on the remote where no request is open from
+/// that, the `first` of them by id and subject.
 pub fn lacks_head_refusal(
     worktree: &str,
-    request: u64,
+    request: Option<&u64>,
     missing: usize,
     first: &[(Rev, String)],
 ) -> String {
@@ -640,10 +641,11 @@ pub fn lacks_head_refusal(
         1 => ("", "it"),
         _ => ("s", "them"),
     };
-    let mut said = format!(
-        "refused: {worktree} lacks {missing} commit{s} of pull request #{request}, which this \
-         submit would take off its branch:"
-    );
+    let of = match request {
+        Some(n) => format!("of pull request #{n}, which this submit would take off its branch"),
+        None => "that its branch on the remote holds, which this submit would take off it".into(),
+    };
+    let mut said = format!("refused: {worktree} lacks {missing} commit{s} {of}:");
     for (rev, subject) in first {
         said.push_str(&format!("\n  {} {subject}", rev.short()));
     }

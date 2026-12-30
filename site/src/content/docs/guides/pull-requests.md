@@ -130,8 +130,9 @@ brings it in again; a ready mark or a reopening doesn't.
   nothing.
 - While enough approvals still count, it keeps its place.
 
-sluice counts once more right before it merges. If GitHub doesn't answer, the
-merge waits until it does. After the merge, only a revert takes it back.
+sluice counts once more right before it merges. If GitHub doesn't answer for a
+pull request, that one waits until it does, and the others in the queue are
+tested without it and merge. After the merge, only a revert takes it back.
 
 ### Where sluice keeps an offer
 
@@ -148,8 +149,13 @@ Before this version, a pull request that a person opened was taken once it
 was ready. After it, each one already open waits once, with its check
 saying for what: submit it from its branch, or have somebody who may push
 approve its latest commit. One from a branch that sluice lands on needs the
-submit. One that an older sluice queued with neither leaves the queue and
-waits the same way.
+submit.
+
+What an older sluice queued leaves the queue at the first pass and waits the
+same way, unless its approvals offer it. That holds for what your agents
+submitted too, since an older sluice kept no offer: each needs one new submit.
+Let the queue empty before you update, and nothing in it has to be submitted
+twice.
 
 Update the host that runs the branch's queue first, since an older sluice there
 still merges a pull request that nobody offered. Then update each host that
@@ -325,6 +331,10 @@ the agent working in batch-review takes it into its branch and submits again
 
 Merge the pull request's branch from GitHub into the worktree's, then
 submit again.
+
+The same holds where no pull request is open from the branch, because none
+was opened yet or somebody closed it: sluice then compares the worktree with
+the branch on GitHub, and the refusal names that.
 
 An agent may still rebase or amend its own work. When the pull request's
 latest commit was submitted in the same name, and this worktree's branch

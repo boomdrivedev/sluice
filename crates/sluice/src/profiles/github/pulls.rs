@@ -36,7 +36,7 @@
 //! posts the outcome and, when a pull request is sent back, comments once.
 //! Intake moves no branch: it fetches heads and asks the core to submit,
 //! forecast and withdraw, as any driver does.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -818,6 +818,9 @@ pub struct Pulls {
     /// Each queued submission of a pull request whose word this process
     /// read, by branch and number, and whether a submit gave it.
     worded: Mutex<BTreeMap<(String, u64), bool>>,
+    /// Each queued submission of a pull request that sat out of a landing, by
+    /// branch and number, and why, until an intake settles it.
+    out: Mutex<BTreeMap<(String, u64), SatOut>>,
     /// What the host keeps of its calls to GitHub, each branch's readings
     /// among them.
     kept: Kept,
@@ -989,6 +992,16 @@ struct Target {
     signed: bool,
 }
 
+/// Why a queued pull request sat out of the landing it was in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SatOut {
+    /// It had no word: the next intake takes it out on that read, and asks
+    /// no other whether it has one.
+    Gone,
+    /// Whether it had one could not be read: each intake reads it again.
+    Unread,
+}
+
 /// Whether this host takes a branch's pull requests in this pass.
 enum Taking {
     /// It keeps the branch, and asks GitHub at once: a pass decides it only
@@ -1033,6 +1046,7 @@ impl Pulls {
             shown: Mutex::default(),
             log_lines: Mutex::default(),
             worded: Mutex::default(),
+            out: Mutex::default(),
             kept,
             discovery: chrono::TimeDelta::from_std(discovery).unwrap_or(chrono::TimeDelta::MAX),
             seen: Mutex::default(),
@@ -1492,8 +1506,18 @@ impl Pulls {
         }
         // A queued request whose word is gone leaves the queue: once for each
         // submission this process did not queue, as one that an older sluice
-        // queued with no word, and whenever its reviews were read.
+        // queued with no word, whenever its reviews were read, and where it
+        // sat out of a landing, by what was read there.
         let mut gone = false;
+        let live: BTreeSet<u64> = status
+            .submissions
+            .iter()
+            .filter(|e| !e.state.is_out())
+            .map(|e| e.id)
+            .collect();
+        self.out
+            .locked()
+            .retain(|(of, id), _| of != branch || live.contains(id));
         for p in ours.iter().filter(|p| !p.draft) {
             let live = latest.get(&place(p.number)).filter(|e| queued_at(e, p));
             let Some(sub) = live else { continue };
@@ -1501,11 +1525,19 @@ impl Pulls {
             let r = work
                 .get_mut(&p.number)
                 .expect("a reading of each open request");
-            let known = self.worded.locked().contains_key(&(branch.into(), sub.id));
-            if r.moved || known && r.lists.is_none() {
-                continue;
+            let key = (branch.to_string(), sub.id);
+            let known = self.worded.locked().contains_key(&key);
+            let sat_out = self.out.locked().get(&key).copied();
+            let read = match sat_out {
+                Some(SatOut::Gone) => Ok(false),
+                _ if r.moved => continue,
+                None if known && r.lists.is_none() => continue,
+                _ => self.word_stands(s, forge, &t, &*pushed, sub, p, r),
+            };
+            if read.is_ok() {
+                self.out.locked().remove(&key);
             }
-            match self.word_stands(s, forge, &t, &*pushed, sub, p, r) {
+            match read {
                 Ok(true) => {}
                 Ok(false) => {
                     let own = Requester::Session(sub.from.agent.clone());
@@ -2213,7 +2245,8 @@ impl Pulls {
     }
 
     /// Whether this process is yet to read the word of `p`, which the queue
-    /// holds at its head, and what it kept, `r`, does not say it.
+    /// holds at its head, and what it kept, `r`, does not say it; or could not
+    /// read it when `p` was to land.
     fn unread_word(
         &self,
         t: &Target,
@@ -2223,7 +2256,11 @@ impl Pulls {
     ) -> bool {
         let live = latest.get(&place(p.number)).filter(|e| queued_at(e, p));
         live.is_some_and(|e| {
-            let read = self.worded.locked().contains_key(&(e.branch.clone(), e.id));
+            let key = (e.branch.clone(), e.id);
+            if self.out.locked().get(&key) == Some(&SatOut::Unread) {
+                return true;
+            }
+            let read = self.worded.locked().contains_key(&key);
             let offered = || self.record(&e.branch, p, r).is_some_and(|w| w.offers);
             !read && !(t.conditions.reviews == 0 && offered())
         })
@@ -2295,6 +2332,83 @@ impl Pulls {
             self.queued_by(branch, sub.id, word.submit);
         }
         Ok(word.is_some())
+    }
+
+    /// Those of `requests`, each a pull request's number with its submission
+    /// on `branch`, that may not land by what GitHub says of their words now,
+    /// each with why. One that cannot be read says nothing of another.
+    fn words_now(
+        &self,
+        s: &Sluice<'_>,
+        branch: &str,
+        requests: &[(u64, &Submission)],
+    ) -> Result<BTreeMap<u64, (SatOut, String)>> {
+        let Some(t) = self.target(s, branch)? else {
+            return Ok(BTreeMap::new());
+        };
+        let submitted = |e: &Submission| {
+            let worded = self.worded.locked();
+            t.conditions.reviews == 0 && worded.get(&(branch.to_string(), e.id)) == Some(&true)
+        };
+        let asked: Vec<_> = requests.iter().filter(|(_, e)| !submitted(e)).collect();
+        if asked.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let forge = self.forge(branch)?;
+        let pushed = self.pushed(&t.remote)?;
+        let whole = match forge.requests(&t.repo, branch) {
+            Ok(whole) => whole,
+            // The allowance is spent: nothing more is asked.
+            Err(e) if retry::limited(&e).is_some() => {
+                let why = format!("its word could not be read: {e:#}");
+                let unread = asked
+                    .iter()
+                    .map(|(_, e)| (e.id, (SatOut::Unread, why.clone())));
+                return Ok(unread.collect());
+            }
+            // Refused otherwise: each is read alone.
+            Err(_) => Vec::new(),
+        };
+        let mut kept = self.kept.readings(&t.repo, branch).requests;
+        let mut stands = |n: u64, sub: &Submission| -> Result<bool> {
+            let q = whole.iter().find(|q| q.pull.number == n);
+            let known = || self.known.locked().get(&place(n)).map(|k| k.pull.clone());
+            let p = match q.map(|q| q.pull.clone()).or_else(known) {
+                Some(p) if p.head == sub.head.0 => p,
+                _ => forge
+                    .pull(&t.repo, n)?
+                    .filter(|p| p.head == sub.head.0)
+                    .ok_or_else(|| anyhow!("#{n} is not at the head that was tested"))?,
+            };
+            let mut r = Reading {
+                head: p.head.clone(),
+                draft: p.draft,
+                ..Reading::default()
+            };
+            if let Some(k) = kept.remove(&n) {
+                (r.posted_on, r.posted) = (k.posted_on, k.posted);
+            }
+            if let Some(q) = q {
+                read_whole(&mut r, q);
+            }
+            left_for_the_next(&r)?;
+            self.word_stands(s, forge, &t, &*pushed, sub, &p, &mut r)
+        };
+        let mut out = BTreeMap::new();
+        for (n, sub) in asked {
+            match stands(*n, sub) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let why = format!("#{n} has no word any more");
+                    out.insert(sub.id, (SatOut::Gone, why));
+                }
+                Err(e) => {
+                    let why = format!("whether #{n}'s word stands is not known: {e:#}");
+                    out.insert(sub.id, (SatOut::Unread, why));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Submission `id` of `branch` is queued on a word that a submit gave, or
@@ -3494,9 +3608,7 @@ fn refusal_word(r: &SubmitRefusal) -> String {
         SubmitRefusal::NamedTwice(_) => "it is named twice".into(),
         // Only a worktree's submit is refused so; the arm keeps the match
         // whole.
-        SubmitRefusal::LacksHead { request, .. } => {
-            format!("its head lacks commits of pull request #{request}")
-        }
+        SubmitRefusal::LacksHead { .. } => "its head lacks commits that its branch holds".into(),
         SubmitRefusal::KeptOut(kept) => format!(
             "its branch requires {}, which the task runner keeps out of CI",
             kept.iter()
@@ -4918,60 +5030,55 @@ impl crate::PullRequests for Pulls {
 
     /// Each pull request's word is read afresh, but where a submit gave it
     /// and the policy asks for no review: nobody takes that word back at
-    /// GitHub.
-    fn may_land(
+    /// GitHub. Read as intake reads it, by the one query, or alone where that
+    /// is refused, so the two never count one approval differently.
+    fn withheld(
         &self,
         seams: Seams<'_>,
         clock: &dyn Clock,
         branch: &str,
         subs: &[&Submission],
-    ) -> Result<()> {
-        let s = Sluice::new(seams, clock).as_peer(self.peer.clone());
+    ) -> BTreeMap<u64, String> {
         let requests: Vec<(u64, &Submission)> = subs
             .iter()
             .filter_map(|e| Some((number(&e.from.worktree)?, *e)))
             .collect();
         if requests.is_empty() {
-            return Ok(());
+            return BTreeMap::new();
         }
-        let Some(t) = self.target(&s, branch)? else {
-            return Ok(());
-        };
-        let submitted = |e: &Submission| {
-            let worded = self.worded.locked();
-            t.conditions.reviews == 0 && worded.get(&(branch.to_string(), e.id)) == Some(&true)
-        };
-        for (n, sub) in requests.into_iter().filter(|(_, e)| !submitted(e)) {
-            let forge = self.forge(branch)?;
-            let known = self.known.locked().get(&place(n)).map(|k| k.pull.clone());
-            let p = match known.filter(|p| p.head == sub.head.0) {
-                Some(p) => p,
-                None => forge
-                    .pull(&t.repo, n)?
-                    .filter(|p| p.head == sub.head.0)
-                    .ok_or_else(|| anyhow!("#{n} is not at the head that was tested"))?,
-            };
-            let kept = self.kept.readings(&t.repo, branch).requests.remove(&n);
-            let mut r = kept
-                .map(|r| Reading {
-                    posted_on: r.posted_on,
-                    posted: r.posted,
-                    ..Reading::default()
-                })
-                .unwrap_or_default();
-            let pushed = self.pushed(&t.remote)?;
-            let stands = self
-                .word_stands(&s, forge, &t, &*pushed, sub, &p, &mut r)
-                .with_context(|| format!("whether #{n}'s word stands is not known"))?;
-            if !stands {
-                // The next intake asks at once, reads its word again, and
-                // takes it out.
-                self.worded.locked().remove(&(branch.into(), sub.id));
-                self.kept.moved(&t.repo, branch, clock.now())?;
-                bail!("#{n} has no word any more: its approvals no longer count to enough");
-            }
+        let s = Sluice::new(seams, clock).as_peer(self.peer.clone());
+        let read = self.words_now(&s, branch, &requests);
+        let read = read.unwrap_or_else(|e| {
+            let why = format!("its word could not be read: {e:#}");
+            let unread = |(_, e): &(u64, &Submission)| (e.id, (SatOut::Unread, why.clone()));
+            requests.iter().map(unread).collect()
+        });
+        if read.is_empty() {
+            return BTreeMap::new();
         }
-        Ok(())
+        // The next intake asks at once.
+        let asks = self.target(&s, branch).and_then(|t| match t {
+            Some(t) => self.kept.moved(&t.repo, branch, clock.now()),
+            None => Ok(()),
+        });
+        if let Err(e) = asks {
+            crate::telemetry::warn(&format!("sluice: warning: {e:#}"));
+        }
+        let mut out = self.out.locked();
+        read.into_iter()
+            .map(|(id, (sat_out, why))| {
+                out.insert((branch.to_string(), id), sat_out);
+                (id, why)
+            })
+            .collect()
+    }
+
+    fn sitting_out(&self, branch: &str, subs: &[&Submission]) -> BTreeSet<u64> {
+        let out = self.out.locked();
+        subs.iter()
+            .map(|e| e.id)
+            .filter(|id| out.contains_key(&(branch.to_string(), *id)))
+            .collect()
     }
 
     /// By the reflog of the session's own branch, which held the head, and
@@ -5706,15 +5813,48 @@ impl Pulls {
         // read stays off GitHub.
         let submitter = |from: &Submitter| self.submitter(from);
         // Refused before the first edit or push: a head that lacks what its
-        // branch holds by a request open from it, into whichever branch,
-        // which the push would take off it.
+        // branch holds, by a request open from it, into whichever branch, or,
+        // where none is open, on the remote, which the push would take off
+        // it. What it was read at is the push's lease, so a commit that
+        // reached the branch since refuses the push; an empty one is the
+        // branch's absence.
+        let mut leases: BTreeMap<String, Rev> = BTreeMap::new();
         for ((name, session, _), submitted) in read.iter().zip(&submitted) {
             if submitted.from_remote {
                 continue;
             }
+            let from = &session.from.worktree;
+            let pushed = self.pushed(&t.remote)?;
+            let mut held = Vec::new();
+            for p in open_from(from) {
+                held.push((Some(p.number), Rev::new(&p.head)));
+            }
+            if held.is_empty() {
+                let src = format!("refs/heads/{from}");
+                let dst = format!("refs/sluice/{}/submitted-over", pushed.name());
+                let at = pushed.fetch_ref(&src, &dst)?;
+                // What the branch it goes into holds already is not lost.
+                let lands = match &at {
+                    Some(at) => seams.branch.contains(&t.tip, at)?,
+                    None => false,
+                };
+                leases.insert(from.clone(), at.clone().unwrap_or_else(|| Rev::new("")));
+                held.extend(at.filter(|_| !lands).map(|at| (None, at)));
+            } else {
+                leases.insert(from.clone(), held[0].1.clone());
+            }
             let by = submitter(&session.from);
-            for p in open_from(&session.from.worktree) {
-                let lacks = self.lacks_head(seams, forge, &t, p, &submitted.head, by.as_deref())?;
+            for (request, at) in held {
+                if at == submitted.head {
+                    continue;
+                }
+                if let Some(n) = request {
+                    let p = open.iter().find(|p| p.number == n);
+                    self.fetch_head(&*pushed, p.expect("an open request"))?;
+                }
+                let by = by.as_deref();
+                let lacks =
+                    self.lacks_head(seams, forge, &t, from, request, &at, &submitted.head, by)?;
                 if let Some(r) = lacks {
                     refused.push((name.to_string(), r));
                     break;
@@ -5746,14 +5886,10 @@ impl Pulls {
                 head: head.0.clone(),
             });
             let existing = existing(&head_ref);
-            // The head it was read at is the push's lease, so a commit that
-            // reached the branch since refuses the push.
             let push = || -> Result<()> {
                 if !submitted.from_remote {
-                    let held = open_from(&head_ref).into_iter().next();
-                    let lease = held.map(|p| Rev::new(&p.head));
                     self.pushed(&t.remote)?
-                        .push_branch(head, &head_ref, lease.as_ref())?;
+                        .push_branch(head, &head_ref, leases.get(&head_ref))?;
                 }
                 Ok(())
             };
@@ -5991,49 +6127,48 @@ impl Pulls {
     }
 
     /// The refusal of a submit of `head` by `by` that would take commits off
-    /// the branch of `p`, a request open from it into any branch: `head`
-    /// lacks `p`'s head, and that is no work of the submitter's own, which
-    /// they may rebase or amend. It is theirs where a submit's record on
-    /// it is in their name, taken or not, and the worktree's own branch stood at it
-    /// once; a name is not enough, since two people with none share their
-    /// branch's, and a name the public may not read is on no record: then the
-    /// record names nobody, and the reflog alone tells whose it is. What of that cannot be read says nothing for them.
+    /// the branch `from`, which holds `at`, on this host too, by `request`
+    /// open from it into any branch, or on the remote where none is: `head`
+    /// lacks `at`, and that is no work of the submitter's own, which they may
+    /// rebase or amend. It is theirs where a submit's record on it is in their
+    /// name, taken or not, and the worktree's own branch stood at it once; a
+    /// name is not enough, since two people with none share their branch's,
+    /// and a name the public may not read is on no record: then the record
+    /// names nobody, and the reflog alone tells whose it is. What of that
+    /// cannot be read says nothing for them.
     #[allow(clippy::too_many_arguments)]
     fn lacks_head(
         &self,
         seams: Seams<'_>,
         forge: &dyn Forge,
         t: &Target,
-        p: &Pull,
+        from: &str,
+        request: Option<u64>,
+        at: &Rev,
         head: &Rev,
         by: Option<&str>,
     ) -> Result<Option<SubmitRefusal>> {
-        if p.head == head.0 {
-            return Ok(None);
-        }
-        let at = self.fetch_head(&*self.pushed(&t.remote)?, p)?;
-        if seams.branch.contains(head, &at)? {
+        if seams.branch.contains(head, at)? {
             return Ok(None);
         }
         let own = || -> Result<bool> {
             // Whichever request it was submitted in: it is the head's.
-            let posted = forge.posted_all(&t.repo, &p.head)?;
+            let posted = forge.posted_all(&t.repo, at.as_str())?;
             let submitted = posted
                 .iter()
                 .filter_map(SubmitRecord::read)
-                .any(|r| r.head == p.head && r.by.as_deref() == by);
-            Ok(submitted && self.refs.held_by_branch(&p.head_ref, &at)?)
+                .any(|r| r.head == at.0 && r.by.as_deref() == by);
+            Ok(submitted && self.refs.held_by_branch(from, at)?)
         };
         match own() {
             Ok(true) => return Ok(None),
             Ok(false) => {}
             Err(e) => crate::telemetry::warn(&format!(
-                "sluice: warning: whether #{}'s head is the submitter's own work is not known: \
-                 {e:#}",
-                p.number
+                "sluice: warning: whether what {from} holds is the submitter's own work is not \
+                 known: {e:#}"
             )),
         }
-        let lacked = seams.branch.lacked(head, &at)?;
+        let lacked = seams.branch.lacked(head, at)?;
         let first = lacked
             .iter()
             .take(NAMED_COMMITS)
@@ -6044,7 +6179,7 @@ impl Pulls {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Some(SubmitRefusal::LacksHead {
-            request: p.number,
+            request,
             missing: lacked.len(),
             first,
         }))

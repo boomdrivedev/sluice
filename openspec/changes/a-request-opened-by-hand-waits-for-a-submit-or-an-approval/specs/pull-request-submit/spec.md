@@ -4,8 +4,8 @@
 
 ### Requirement: A submit that lacks the pull request's head is refused
 Where the head a submit would send does not hold the current head of each pull
-request open from its branch, into whichever branch it is, the submit SHALL be refused, exit 2, before it
-edits, pushes, withdraws or marks anything, but for the submitter's own work.
+request open from its branch, into whichever branch it is, the submit SHALL be refused, exit 2, before it edits, pushes,
+withdraws or marks anything, but for the submitter's own work.
 It SHALL give the count of the commits missing, the first ten by id and
 subject, and say to take them in and submit again. A commit that reaches the
 branch after that read SHALL refuse the push.
@@ -30,8 +30,22 @@ branch after that read SHALL refuse the push.
 - **WHEN** a group submit names two worktrees, and the second lacks its pull request's head
 - **THEN** nothing is pushed for either, and the refusal names the second worktree
 
+### Requirement: A submit with no pull request open overwrites no commit
+Where no pull request is open from the branch, the submit SHALL be refused in
+the same way where its head lacks what the remote's branch of that name holds
+and the branch submitted to does not. A commit that reaches the branch after
+that read, or a branch that appears after it, SHALL refuse the push.
+
+#### Scenario: No pull request opened yet, or a closed one
+- **WHEN** no pull request is open from `unit/x`, another person's `Fix the lock` is on that branch on the remote, and an agent whose worktree lacks it submits `unit/x`
+- **THEN** the submit exits 2 naming that commit, nothing is pushed, and no pull request is opened
+
+#### Scenario: The branch is not on the remote
+- **WHEN** the remote holds no branch `unit/x`, and an agent submits it
+- **THEN** the branch is pushed, and a pull request is opened from it
+
 ### Requirement: A submitter may rebase its own submitted work
-A submit whose head lacks the pull request's current head SHALL go on where
+A submit whose head lacks the head that its branch holds SHALL go on where
 sluice's record of a submit on that head, a refused group act's too, names the
 submitter as sluice would now, or names nobody where it may post no name, and
 the worktree's own branch held that head. The push SHALL replace that head
@@ -44,6 +58,10 @@ alone. Where any of these cannot be read, the submit SHALL be refused.
 #### Scenario: A rebased branch with a person's commit on it
 - **WHEN** an agent submits a branch, a person pushes a commit to it, and the agent rebases its own copy, which lacks that commit, and submits again
 - **THEN** the submit is refused, naming the person's commit, and the branch on the remote is as it was
+
+#### Scenario: Amended after its pull request was closed
+- **WHEN** an agent's pull request is closed, and the agent amends the branch in the same worktree and submits again
+- **THEN** the branch is at the amended head, and a pull request is opened there
 
 #### Scenario: Amended after a refused group submit
 - **WHEN** a group submit is refused for want of a review, and the agent amends one of its branches and submits it alone

@@ -33,7 +33,7 @@ Rules: `a-ready-pull-request-is-its-persons-standing-offer@5b5666c28e93`,
   request can write, and which each host reads alike.
 - No read of GitHub that intake does not make today, but for a request that
   waits with no word, for a queued one whose word a host has not read yet, and
-  for one read of the approvals before a merge that rests on them.
+  for one read of the requests before a merge that rests on approvals.
 
 **Non-Goals:**
 
@@ -179,11 +179,24 @@ follows, and one whose giver may no longer push do not count.
   them takes the request out, also where a submit is the word.
 - Where enough approvals still count, the request stays in, in its place.
 - The count is read at each asking that reads the request, and once more right
-  before the landing is written. The round asks the driver of the pull
-  requests there, after its last ask of the branch's remote; a landing that
-  the forge refused is asked for again before each push of it. Where GitHub
-  does not answer, nothing is written, and the next round asks again. Once the
-  landing is written nothing takes it back but a revert.
+  before the landing is written, after the round's last ask of the branch's
+  remote. A landing of an earlier round, one that the forge refused, whose push
+  had no answer or whose host stopped, is asked for again before each push of
+  it, and dropped where one of it may not land; its passes stand. Once the
+  branch holds the landing nothing takes it back but a revert.
+- That last read is intake's own: the one query, or each request alone where
+  GitHub refuses that. So an approval that only one of the two counts is never
+  counted by one and not by the other. What it finds is what intake then acts
+  on: a request with no word leaves the queue at the next intake, which does
+  not weigh a second read against the first. An approval given again between
+  the two is lost, and one more brings the request back.
+- Where GitHub does not answer for a request, that request alone sits out
+  (`what-sluice-reads-of-one-pull-request-decides-that-request-alone`). The
+  round decides again without it, as it does for one that waits for a manual
+  gate's approval, and the others are formed, tested and landed. Each intake
+  that asks GitHub reads it again, and names it in the branch's log and
+  `sluice status` while it cannot. Where nothing else is queued, its
+  combination and passes stand and wait for the answer.
 - It leaves as a withdrawal does, and so does the treatment of the combination
   it stands in. There is no blame, no comment and no draft mark. Its check
   reads as one with no word does, and its summary says `Ann took the approval
@@ -225,11 +238,14 @@ and waits by its check, also where a submit updated it.
 
 `opening` fetches the head of each request open from the branch, into
 whichever branch it is, since the push moves them all, and asks whether the
-submitted head holds it. Where one does not, the act is refused before
+submitted head holds it. Where none is open, it fetches the branch itself from
+the remote and asks the same of that, but for what the branch submitted to
+holds already. Where one does not, the act is refused before
 the first description or push, with the count and the first ten commits by
 id and subject, and the way on: take them in, then submit again. The push
-carries the request's head as its lease (`push`'s `lease`), so a commit that
-arrives between the read and the push refuses the push. A branch that sluice
+carries the head it read as its lease (`push`'s `lease`), or the branch's
+absence, so a commit that arrives between the read and the push refuses the
+push. A branch that sluice
 lands on is submitted as its remote holds it, so it is not asked.
 
 The refusal protects commits that somebody else pushed. So a submitter may
@@ -283,16 +299,21 @@ is then not enough, since another host may have posted since.
   The notes say to update each host that submits.
 - [The host that leads a branch has an older sluice] → It still lands a request
   with no word. The notes say to update the host that leads first.
-- [A request that an older sluice queued with no word] → It leaves the queue at
-  the first pass of the new one, and a submit or an approval offers it.
+- [Everything that an older sluice queued has no record, what an agent
+  submitted too] → Each that enough approvals do not offer leaves the queue at
+  the first pass of the new one, and one new submit or an approval offers it.
+  The notes say to let the queue empty before the update.
 - [An agent rebases or amends work that an older sluice submitted] → Its head
   has no record, so the submit is refused, naming the agent's own commits. The
   notes give the way on: take that head in, as with `git merge`, and submit.
-- [GitHub does not answer the read before a merge] → The branch's round writes
-  nothing until it does. The host's log says why.
-- [A landing written and not yet pushed, or refused by the forge] → The first is
-  pushed, whoever takes an approval back in that moment. The second is read
-  again before each push.
+- [GitHub does not answer the read before a merge] → That request sits out, and
+  the rest is tested again without it. It then lands behind them, tested again
+  too. Nothing is tested again where it is alone in the queue.
+- [An approval taken back between the last read and the push that follows it in
+  the same round] → It lands. A landing that a later round pushes is read again.
+- [A branch on the remote with no pull request, pushed past sluice by the agent
+  itself and then rebased] → No record says whose it is, so the submit is
+  refused, naming the commits, as with a request.
 - [Who holds the app's credential can post a word] → That holder can push the
   branch today. The credential is given only to the team's hosts.
 - [One more check shows on each submitted head] → It is neutral, says who

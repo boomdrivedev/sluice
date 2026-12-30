@@ -49,8 +49,8 @@ pub trait ForgeRefs {
     /// whichever of the remote's refs holds it, `None` where the remote
     /// serves no such commit.
     fn fetch_commit(&self, rev: &Rev, dst: &str) -> Result<Option<Rev>>;
-    /// `rev` pushed to the remote's `branch`, where that holds `lease`;
-    /// whatever it held where there is none.
+    /// `rev` pushed to the remote's `branch`, where that holds `lease`, an
+    /// empty one the branch's absence; whatever it held where there is none.
     fn push_branch(&self, rev: &Rev, branch: &str, lease: Option<&Rev>) -> Result<()>;
 }
 

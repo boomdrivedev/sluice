@@ -263,6 +263,10 @@ refused: export lacks 1 commit of pull request #41, which this submit would take
 the agent working in export takes it into its branch and submits again
 ```
 
+Where no pull request is open from the branch, sluice compares the worktree
+with the branch on the remote and refuses the same way: `export lacks 1 commit
+that its branch on the remote holds`.
+
 The refusal counts the commits and names the first ten. Merge the pull
 request's branch into the worktree's, then submit again. In an act of
 several worktrees, one refused so refuses them all, and nothing is pushed

@@ -207,6 +207,9 @@ struct Failing {
     named: Option<String>,
     /// The pull requests whose head moves while the query reads them.
     moving: std::collections::BTreeSet<u64>,
+    /// Those whose approvals the query counts and the reads of one request do
+    /// not.
+    query_alone: std::collections::BTreeSet<String>,
 }
 
 /// GitHub's words for a request its app may not make.
@@ -323,6 +326,13 @@ impl FileForge {
     /// whole, as GitHub refuses one it cannot answer.
     pub fn refuse_query(&self, refuse: bool) {
         self.failing.lock().unwrap().query = refuse;
+    }
+
+    /// The query of a branch's pull requests counts the approvals of `user`,
+    /// and the read of one request's reviews says that they may not push.
+    pub fn counted_by_the_query_alone(&self, user: &str) {
+        let mut f = self.failing.lock().unwrap();
+        f.query_alone.insert(user.into());
     }
 
     /// Refuse, or take again, each post of a check run or a comment and
@@ -765,8 +775,12 @@ impl Forge for FileForge {
         if self.failing.lock().unwrap().reviews.contains(&number) {
             bail!("GitHub answered 502 Bad Gateway for pull request {number}'s reviews");
         }
-        let reviews = self.held()?.reviews.remove(&number).unwrap_or_default();
-        let rights = &self.failing.lock().unwrap().rights;
+        let mut reviews = self.held()?.reviews.remove(&number).unwrap_or_default();
+        let failing = self.failing.lock().unwrap();
+        for r in &mut reviews {
+            r.may_push &= !failing.query_alone.contains(&r.user);
+        }
+        let rights = &failing.rights;
         let approved = reviews.iter().filter(|r| r.state == "APPROVED");
         if let Some(r) = approved.into_iter().find(|r| rights.contains(&r.user)) {
             bail!(

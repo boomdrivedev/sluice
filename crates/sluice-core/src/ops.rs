@@ -247,12 +247,12 @@ pub enum SubmitRefusal {
     NotLandedOn,
     /// A group names this place already, as the place given.
     NamedTwice(String),
-    /// The head does not hold the head of the pull request open from its
-    /// branch, whose commits a push would take off the branch: how many it
-    /// lacks, and the first ten, each by its id and its message's first
-    /// line.
+    /// The head does not hold what its branch holds on the remote, whose
+    /// commits a push would take off the branch: the pull request open from
+    /// it, where one is, how many commits it lacks, and the first ten, each by
+    /// its id and its message's first line.
     LacksHead {
-        request: u64,
+        request: Option<u64>,
         missing: usize,
         first: Vec<(Rev, String)>,
     },

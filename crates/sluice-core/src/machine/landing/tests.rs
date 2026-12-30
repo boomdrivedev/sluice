@@ -496,6 +496,19 @@ fn a_landing_whose_commit_is_elsewhere_goes_back_to_the_queue() {
     assert!(kept.line.doc.outbox.is_empty(), "nobody is told");
 }
 
+/// A landing of which one may not land any more goes back to the queue before
+/// it is pushed, its passes kept, and is not told of as refused.
+#[test]
+fn a_landing_withheld_before_its_push_goes_back_to_the_queue() {
+    let (mut kept, chain) = passed(&["a"], 1);
+    land(&mut kept, &chain, &[(1, "l1")]).unwrap();
+    let changes = pushed(&mut kept, "l1", Came::Withheld);
+    assert_eq!(changes, [Change::LandingDropped(WhyDropped::Left)]);
+    assert_eq!(state(&kept, 1), State::Passed);
+    assert!(kept.line.doc.landing.is_none());
+    assert!(kept.line.doc.outbox.is_empty(), "nobody is told");
+}
+
 #[test]
 fn work_the_branch_holds_already_is_landed() {
     let mut kept = queue(&["a", "b"]);

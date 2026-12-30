@@ -783,8 +783,9 @@ impl PushedRefs {
 
     /// Set the remote's branch `branch` to `rev`: a session's own branch,
     /// which no policy protects, pushed for its pull request. With `lease`
-    /// it is set only while the remote holds the branch there, so no commit
-    /// that arrived since is lost; with none, whatever it held.
+    /// it is set only while the remote holds the branch there, or, where that
+    /// is empty, holds no such branch, so no commit that arrived since is
+    /// lost; with none, whatever it held.
     pub fn push_branch(&self, rev: &Rev, branch: &str, lease: Option<&Rev>) -> Result<()> {
         let name = format!("refs/heads/{branch}");
         let refspec = format!("+{rev}:{name}");

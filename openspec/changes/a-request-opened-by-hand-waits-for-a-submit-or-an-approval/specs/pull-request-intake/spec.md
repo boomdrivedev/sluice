@@ -127,17 +127,31 @@ back only by a new approval or a submit.
 
 ### Requirement: The approvals are counted right before the merge
 sluice SHALL read the approvals that a queued pull request's landing rests on
-again right before it writes that landing. Where too few count, or GitHub does
-not answer, it SHALL land nothing; where GitHub does not answer, it SHALL ask
-again, and SHALL NOT go by what it read before.
+again right before it writes that landing, and before each push of it in a
+later round, by the read that intake makes. Where too few count, the pull
+request SHALL leave the queue by that same read. Where GitHub does not answer
+for one, that pull request alone SHALL sit out of the landing until GitHub
+does, SHALL NOT go by what was read before, and SHALL hold back no other.
 
 #### Scenario: Dismissed right before the merge
 - **WHEN** the approval is dismissed after sluice last read the pull requests, and its combination has passed
-- **THEN** nothing lands, and the pull request leaves the queue
+- **THEN** nothing of it lands, and the pull request leaves the queue
 
 #### Scenario: GitHub does not answer right before the merge
-- **WHEN** GitHub refuses the read of the approvals before the landing is written
+- **WHEN** GitHub refuses the read of the approvals before the landing is written, and nothing else is queued
 - **THEN** nothing lands until GitHub answers, and it then lands where the approvals still count
+
+#### Scenario: Another behind the one that cannot be read
+- **WHEN** `#12` and then `#13` are queued, and GitHub does not answer for `#12` as they are to land
+- **THEN** `#13` is tested without `#12` and lands, `#12` stays in the queue, and it lands once GitHub answers and its approvals still count
+
+#### Scenario: An approval that one read counts and another does not
+- **WHEN** GitHub's one query of the pull requests counts an approval, its read of that one request does not, and the pull request is to land
+- **THEN** it lands, as it was queued
+
+#### Scenario: Dismissed after the landing was written
+- **WHEN** sluice's host stops between writing a landing and pushing it, and the approval is dismissed before it runs again
+- **THEN** the landing is dropped, nothing of it is pushed, and the pull request leaves the queue, its `sluice` check saying who took the approval back
 
 ### Requirement: A pull request queued with no word leaves the queue
 A host SHALL read the word of each queued pull request that it did not queue
@@ -145,7 +159,7 @@ itself once, and SHALL take out of the queue, as a withdrawal does, one whose
 head has none.
 
 #### Scenario: Queued by an older sluice
-- **WHEN** an older sluice queued a ready pull request that no submit offered and nobody approved, and the host that leads its branch starts with this one
+- **WHEN** an older sluice queued a ready pull request that nobody approved, by a submit of its own or with none, and the host that leads its branch starts with this one
 - **THEN** it leaves the queue at the first pass, nothing of it lands, and its `sluice` check reads `waiting: needs a submit or an approval`
 
 ### Requirement: What a submit posts names no computer

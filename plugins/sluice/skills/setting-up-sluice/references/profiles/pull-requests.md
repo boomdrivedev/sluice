@@ -60,8 +60,9 @@ log_lines = 40               # optional: post the end of a failed test's output
   request waits for its reviews and checks. A new commit needs its own.
 - A submit's offer is a neutral check that sluice's app posts on the commit,
   `sluice / submit into <branch>`. The marks in a description decide nothing.
-- A submit from a worktree that lacks commits of the pull request is refused,
-  exit 2, and pushes nothing: take them in and submit again. An agent may
+- A submit from a worktree that lacks commits of the pull request, or of its
+  branch on the remote where none is open, is refused, exit 2, and pushes
+  nothing: take them in and submit again. An agent may
   rebase or amend what it submitted itself from the same worktree.
 - A description that a person wrote or edited keeps its text.
 - One a submit opened names its agent in its description. Sent back
@@ -79,8 +80,8 @@ log_lines = 40               # optional: post the end of a failed test's output
   follows, or whose author may no longer push stops counting. With fewer left
   than `reviews`, or with no approval and no submit, the pull request leaves
   the queue, stays out of draft, and waits for a new approval or a submit.
-  sluice counts once more right before it merges, and waits where GitHub
-  doesn't answer.
+  sluice counts once more right before it merges. One that GitHub doesn't
+  answer for waits, and the others merge without it.
 - Where several hosts reach the branch, the host that leads it takes its
   pull requests in. Every other host asks GitHub nothing
   of them and withdraws nothing, and `sluice status` there shows the
@@ -103,8 +104,10 @@ log_lines = 40               # optional: post the end of a failed test's output
   check` says so.
 - Pull requests from forks are never taken.
 - Pull requests already open when the host moves to this sluice wait once for
-  a submit or an approval, those in the queue too. Update the host that leads
-  the branch first, since an older sluice there merges what nobody offered,
+  a submit or an approval. Those in the queue leave it and wait too, also what
+  an agent submitted through the older sluice, unless approvals offer them:
+  each needs one new submit. Let the queue empty before the update. Update the
+  host that leads the branch first, since an older sluice there merges what nobody offered,
   then each host that submits: an older one offers nothing. An agent that
   rebases or amends what it submitted before the update is refused: it merges
   the pull request's branch into its worktree and submits again.
