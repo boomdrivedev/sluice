@@ -67,15 +67,15 @@ that answers as the run starts, whatever its state folder.
 ### Requirement: A run finds its host process where the state folder was moved
 
 A run gets no `XDG_STATE_HOME`. Where the person set one for sluice, a run
-SHALL be told of it in `SLUICE_RUN_STATE`, and sluice's commands and git's
-hook in the run SHALL look for the host process there, so they start no
-other. A check that sets `XDG_STATE_HOME`, or a home of its own, SHALL
-reach the host process of its own.
+SHALL be told of it in `SLUICE_RUN_STATE`, and sluice's commands in the run
+SHALL look for the host process there, so they start no other. A check that
+sets `XDG_STATE_HOME`, or a home of its own, SHALL reach the host process of
+its own. git's hook asks the service that installed it.
 
 #### Scenario: A moved state folder
 
 - **WHEN** the host's `XDG_STATE_HOME` is not `~/.local/state` and a run's
-  git or sluice command looks for the host process
+  sluice command looks for the host process
 - **THEN** it looks in the moved folder
   (`a_run_is_told_of_a_moved_state_folder` in
   `crates/sluice/src/credentials.rs`, and

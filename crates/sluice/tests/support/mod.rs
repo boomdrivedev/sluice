@@ -713,6 +713,16 @@ pub fn env_of(c: &Command) -> Vec<(OsString, OsString)> {
 }
 
 #[cfg(feature = "tools")]
+/// The service that git's hook asks, of the sluice at `program` in `env`.
+pub fn service_of(program: &Path, env: &[(OsString, OsString)]) -> sluice::protect::Service {
+    sluice::protect::Service::of(program, |name| {
+        let (_, value) = env.iter().find(|(k, _)| k == name)?;
+        Some(value.clone())
+    })
+    .expect("the service's folders")
+}
+
+#[cfg(feature = "tools")]
 /// sluice's binary copied into `bin`: another sluice, at its own path.
 pub fn copied(bin: &Path) -> PathBuf {
     let copy = bin.join("sluice");

@@ -328,7 +328,7 @@ The hook SHALL run the sluice that installed it, by the path that it was
 installed with, never a `sluice` on the `PATH` of the command that ran
 git: what the hook refuses SHALL NOT turn on who ran git. Each change of
 sluice's in a repository SHALL put the hook back there where it stands
-for another sluice, and a read SHALL leave it as it stands. Only
+for another program, and a read SHALL leave it as it stands. Only
 `sluice protect`, `submit`, `wait`, `step` and `run` SHALL install a
 hook where none stands (1, 124;
 `a-read-of-sluice-changes-nothing`).
@@ -338,7 +338,7 @@ hook where none stands (1, 124;
 - **THEN** git fails with the installed sluice's refusal and `bolt/x` is where it was
 
 #### Scenario: A newer sluice's next command re-installs the hook
-- **WHEN** the hook names a sluice at one path, and a sluice at another path runs `sluice exec main -- true` in the repository
+- **WHEN** the hook names a sluice at one path, and a sluice at another path with the same folders runs `sluice exec main -- true` in the repository
 - **THEN** the hook names the second sluice's path, the hook chained beside it is unchanged, and the command says nothing of the hook
 
 #### Scenario: A read leaves the hook as it stands
@@ -348,6 +348,76 @@ hook where none stands (1, 124;
 #### Scenario: A removed hook is not put back by a reading command
 - **WHEN** `sluice protect --remove` took the hook out and someone runs `sluice status` in the repository
 - **THEN** the repository still has no sluice hook
+
+### Requirement: The hook asks the service that installed it
+
+The hook SHALL hold the folders of the service that installed it, its home
+and each XDG folder, and SHALL give them to the program that it runs. So it
+asks that service whoever runs git, in whatever environment. The hook that it
+chains SHALL get git's own environment.
+
+#### Scenario: git runs with another service's environment
+
+- **WHEN** a newer sluice with folders of its own installed the hook in a
+  clone, and git moves `bolt/x` there, in a linked worktree or in a bare
+  clone, with the environment of the computer's own older service
+- **THEN** the newer service refuses the write, and the older one is asked
+  nothing (`a_hook_asks_its_own_service_and_no_other` in
+  `crates/sluice/tests/end_to_end/git.rs`)
+
+### Requirement: The hook has no service hand over
+
+The hook SHALL ask the host process that answers as it is, older or newer,
+and SHALL ask none to hand over. Where none answers, it SHALL start its own
+service's, as a command does, and SHALL say so in one line. Where it gets no
+judgment, it SHALL refuse the write.
+
+#### Scenario: An older host process answers
+
+- **WHEN** the hook's program is newer than the host process that answers,
+  which has a socket for the hook or has none
+- **THEN** the host process is sent the transaction and nothing else
+  (`a_hook_has_no_host_process_hand_over` in
+  `crates/sluice/src/host_process/client.rs`)
+
+#### Scenario: No host process answers
+
+- **WHEN** the service that installed the hook does not run, and git moves
+  `bolt/x` from a shell with another state folder
+- **THEN** the hook starts that service, says so in one line and refuses the
+  write, and none is started for the shell's folder
+  (`sluice_protect_and_its_hook_through_sluice_host` in
+  `crates/sluice/tests/end_to_end/git.rs`)
+
+### Requirement: A service writes its own hooks anew as it starts
+
+As it starts, `sluice host` SHALL write anew each hook of its own in the
+repositories that it serves. A hook that names no service is its own where it
+runs the service's program, or the one that the service ran before. Any other
+such hook SHALL stay until a change in its repository.
+
+#### Scenario: A hook written before
+
+- **WHEN** a clone holds a hook that names no service, and the service whose
+  program the hook runs starts
+- **THEN** the hook names that service
+  (`a_hook_written_before_is_written_anew_as_its_service_starts` in
+  `crates/sluice/tests/end_to_end/git.rs`)
+
+### Requirement: A hook of another service stays
+
+A service SHALL NOT write over the hook of another service whose state folder
+is still on the computer. `sluice protect` SHALL fail there, naming that
+folder. Where the other service is gone, the next change SHALL put the hook
+back for its own service.
+
+#### Scenario: Two services and one clone
+
+- **WHEN** one service's hook is in a clone, and another service runs a change
+  or `sluice protect` there
+- **THEN** the hook stays as it was
+  (`a_hook_of_another_service_on_this_computer_stays` in
+  `crates/sluice/src/protect.rs`)
 
 ### Requirement: Judging a write fetches nothing
 

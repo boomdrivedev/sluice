@@ -32,8 +32,18 @@ const AGENT: &str = "SLUICE_AGENT";
 /// starts with, in their order.
 pub fn kept(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
     vars.into_iter()
-        .filter(|(k, _)| k.to_str().is_some_and(keeps))
+        .filter(|(k, v)| {
+            k.to_str()
+                .is_some_and(|k| keeps(k) && !(v.is_empty() && names_a_folder(k)))
+        })
         .collect()
+}
+
+/// Whether `name` says where a service's folders are. git's hook gives one
+/// that the service does not have as an empty one
+/// ([`crate::protect::Service`]), which is none.
+fn names_a_folder(name: &str) -> bool {
+    crate::protect::FOLDERS.contains(&name) || name == crate::credentials::STATE_VAR
 }
 
 /// Whether the host process keeps `name` of its starter's environment.
@@ -91,6 +101,20 @@ mod tests {
         }
         let vars: Vec<(&str, &str)> = started_from.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         assert_eq!(of(&vars), Vec::<String>::new());
+    }
+
+    /// A folder that git's hook gives as empty is none to the host process that
+    /// the hook starts.
+    #[test]
+    fn the_host_process_keeps_no_empty_folder() {
+        let started_from = [
+            ("HOME", "/Users/u"),
+            ("XDG_STATE_HOME", ""),
+            ("XDG_CONFIG_HOME", "/Users/u/.config"),
+            ("SLUICE_USER_SCRATCH", ""),
+            ("SLUICE_RUN_STATE", ""),
+        ];
+        assert_eq!(of(&started_from), vec!["HOME", "XDG_CONFIG_HOME"]);
     }
 
     /// No caller's trace context, so a round the host process runs nests

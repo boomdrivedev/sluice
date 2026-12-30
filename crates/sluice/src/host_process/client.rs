@@ -353,10 +353,10 @@ impl Client {
 
     /// What `sluice host` says of the git hook's `request`, asked on the
     /// hook's own socket, which answers inside a run and outside it alike,
-    /// whatever its version. Where nothing answers there, the host process
-    /// is started, or an older one handed over, as for any command, and
-    /// asked there again; one that has no such socket, an older sluice's, is
-    /// asked on its one socket.
+    /// whatever its version. One that has no such socket, an older sluice's,
+    /// is asked on its one socket, as it is: the hook has no host process hand
+    /// over. Where nothing answers on either, the host process is started, as
+    /// for any command, which the output says in one line.
     ///
     /// In a sandboxed run it is asked at the run's own door, the one socket
     /// of its that the run reaches, and none is started from there.
@@ -367,11 +367,22 @@ impl Client {
         if let Some(mut c) = self.answering_at(&self.paths.hook)? {
             return c.output(request, None);
         }
-        let mut reached = self.reach()?;
-        match self.answering_at(&self.paths.hook)? {
-            Some(mut c) => c.output(request, None),
-            None => reached.output(request, None),
+        if let Some(mut c) = self.answering()? {
+            return c.output(request, None);
         }
+        let mut started = self.start()?;
+        let mut output = match self.answering_at(&self.paths.hook)? {
+            Some(mut c) => c.output(request, None),
+            None => started.output(request, None),
+        }?;
+        output.stderr.insert(
+            0,
+            format!(
+                "sluice: no host process answered for {}, so git's hook started one",
+                self.paths.state.display()
+            ),
+        );
+        Ok(output)
     }
 
     /// The door of the sandboxed run that this command runs in, where the
@@ -1932,6 +1943,60 @@ mod tests {
             answers_on(&older.paths.socket, "0.147.0", "the one socket");
             let said = older.judged(&asked).unwrap();
             assert_eq!(said.stderr, ["the one socket"]);
+        })
+    }
+
+    /// The hook of a newer sluice has no host process hand over: an older one,
+    /// with a socket for the hook or with none, is sent the transaction and
+    /// nothing else.
+    #[test]
+    fn a_hook_has_no_host_process_hand_over() {
+        crate::in_kit(|kit, _| {
+            let asked = Request::ReferenceTransaction {
+                folder: "/w".into(),
+                git_dir: None,
+                by: "git branch -D unit/a".into(),
+                lines: String::new(),
+            };
+            for name in ["own-socket", "one-socket"] {
+                let dir = kit.state().join(name);
+                let client = Client {
+                    program: dir.join("no-such-sluice"),
+                    paths: paths_in(&dir),
+                    version: Version::parse("9.0.0"),
+                    env: Vec::new(),
+                };
+                let at = match name {
+                    "own-socket" => &client.paths.hook,
+                    _ => &client.paths.socket,
+                };
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                let listener = std::os::unix::net::UnixListener::bind(at).unwrap();
+                let named = named("0.147.0", 7, "2026-12-28T00:00:00Z");
+                let (heard, hears) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    for stream in listener.incoming().flatten() {
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut writer = stream;
+                        let _ = receive::<Hello>(&mut reader);
+                        let _ = send(&mut writer, &named);
+                        while let Ok(request) = receive::<Request>(&mut reader) {
+                            let _ = heard.send(request);
+                            let _ = send(&mut writer, &Answer::Output(Output::default()));
+                        }
+                    }
+                });
+                let output = client.judged(&asked).unwrap();
+                assert_eq!(output.code, 0, "{name}");
+                assert!(output.stderr.is_empty(), "{name}: {output:?}");
+                let first = hears.recv().unwrap();
+                assert!(
+                    matches!(first, Request::ReferenceTransaction { .. }),
+                    "{name}: {first:?}"
+                );
+                assert!(hears.try_recv().is_err(), "{name}: asked more than once");
+                assert!(!client.paths.log().exists(), "{name}: one was started");
+            }
         })
     }
 

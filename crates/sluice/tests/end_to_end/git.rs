@@ -1557,7 +1557,9 @@ fn a_chained_hook_gets_each_transaction_whole() {
                 at = chained.display()
             ),
         );
-        assert!(sluice::protect::install_at(&hooks, sluice_bin()).unwrap());
+        let env = support::env_of(&sluice_command(&repo, sluice_bin(), "no-state", &[]));
+        let service = support::service_of(sluice_bin(), &env);
+        assert!(sluice::protect::install_at(&hooks, &service).unwrap());
 
         let mut git = support::git_command(&kit);
         git.current_dir(repo.dir())
@@ -1928,8 +1930,10 @@ fn executable_at(from: &Path, to: &Path) {
 /// another path, makes `sluice protect`, which installs the hook naming
 /// that sluice's path, says so and names a worktree that holds a protected
 /// branch; removes it, saying so; and installs it again under `--json`.
-/// Then a person's write to a protected branch, where no `sluice host` runs
-/// for their state folder, starts one through the hook, which refuses it.
+/// Then a person's write to a protected branch, from a shell with another
+/// state folder, where the service that installed the hook does not run, starts
+/// that service again through the hook, which says so and refuses the write;
+/// none is started for the shell's own folder.
 #[test]
 fn sluice_protect_and_its_hook_through_sluice_host() {
     support::in_kit(|kit| {
@@ -1992,16 +1996,29 @@ fn sluice_protect_and_its_hook_through_sluice_host() {
         assert_eq!(doc["changed"], true, "{doc}");
         assert_eq!(doc["held"][0]["branch"], "bolt/x", "{doc}");
 
-        // A write where no `sluice host` runs for the writer's state folder.
+        // A write where the service that installed the hook does not run.
+        for args in [["protect", "--remove"], ["protect", "--json"]] {
+            let on = match args[1] {
+                "--remove" => "host-state",
+                _ => "hook-state",
+            };
+            let out = sluice_in(&repo, sluice_bin(), on, &args);
+            assert!(out.status.success(), "{}", text(&out));
+        }
+        let out = sluice_in(&repo, sluice_bin(), "hook-state", &["host", "--stop"]);
+        assert!(out.status.success(), "{}", text(&out));
         let state = repo.dir().join(".git/hook-state");
-        repo.with_host(&repo.dir().join(".git/no-config"), &state);
+        let shells = repo.dir().join(".git/shell-state");
+        repo.with_host(&repo.dir().join(".git/no-config"), &shells);
         let tip = repo.rev("bolt/x");
         let head = repo.rev("unit/a");
         let out = repo.git_raw(&["update-ref", "refs/heads/bolt/x", &head, &tip]);
         let t = text(&out);
         assert_eq!(out.status.code(), Some(128), "{t}");
         assert!(t.contains("bolt/x is protected by sluice"), "{t}");
+        assert_eq!(t.matches("so git's hook started one").count(), 1, "{t}");
         assert_eq!(repo.rev("bolt/x"), tip);
+        assert!(!shells.exists(), "a service of the shell's own folder");
         let log = std::fs::read_to_string(state.join("sluice/host/log")).unwrap_or_default();
         assert!(log.contains(" started, pid "), "{log}");
         // Its line names the repository, by the path the host found it at, and
@@ -2012,6 +2029,222 @@ fn sluice_protect_and_its_hook_through_sluice_host() {
         );
         assert!(log.lines().any(|l| l.contains(&refused)), "{log}");
         assert!(!log.contains("update-ref"), "{log}");
+    });
+}
+
+/// The environment of a service of the test's: each of its folders in the
+/// kit's folder `name`, and nothing of this computer's own service.
+fn folders_of(kit: &Kit, name: &str) -> Vec<(&'static str, PathBuf)> {
+    let at = support::folder(kit, name);
+    [
+        ("HOME", "home"),
+        ("XDG_STATE_HOME", "state"),
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_RUNTIME_DIR", "run"),
+    ]
+    .into_iter()
+    .map(|(variable, folder)| {
+        let folder = at.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        (variable, folder)
+    })
+    .collect()
+}
+
+/// The two services of [`a_hook_asks_its_own_service_and_no_other`] and the
+/// hook that a sluice wrote before it named its service.
+struct Two {
+    /// The computer's own, the older: its folders and its state folder.
+    first: (Vec<(&'static str, PathBuf)>, PathBuf),
+    /// The newer, with folders of its own.
+    second: (Vec<(&'static str, PathBuf)>, PathBuf),
+    newer: PathBuf,
+}
+
+impl Two {
+    fn new(kit: &Kit, name: &str) -> (Two, PathBuf) {
+        let older = support::packaged(kit, &format!("{name}-older"), Some("1.0.0"));
+        let newer = support::packaged(kit, &format!("{name}-newer"), Some("2.0.0"));
+        let of = |which: &str| {
+            let folders = folders_of(kit, &format!("{name}-{which}"));
+            let state = folders[1].1.join("sluice");
+            (folders, state)
+        };
+        let two = Two {
+            first: of("first"),
+            second: of("second"),
+            newer,
+        };
+        (two, older)
+    }
+
+    /// `program` in `dir` with the folders `folders`.
+    fn command(
+        kit: &Kit,
+        program: &Path,
+        folders: &[(&'static str, PathBuf)],
+        dir: &Path,
+    ) -> Command {
+        let mut c = Command::new(program);
+        support::isolated(&mut c, kit)
+            .current_dir(dir)
+            .envs(folders.iter().map(|(k, v)| (k, v)));
+        c
+    }
+
+    /// git with `args` in `dir`, in the first service's environment.
+    fn git(&self, repo: &Repo, dir: &Path, args: &[&str]) -> Output {
+        let mut git = support::git_command(repo.kit());
+        git.current_dir(dir)
+            .args(args)
+            .envs(self.first.0.iter().map(|(k, v)| (k, v)));
+        repo.programs().output("git", git).unwrap()
+    }
+
+    /// Each service stopped by its own sluice: a host process hands over to no
+    /// older one, so the kit's own stop, of no version, is refused.
+    fn stop(&self, repo: &Repo, older: &Path) {
+        for (program, folders) in [(older, &self.first.0), (&self.newer, &self.second.0)] {
+            let mut stop = Two::command(repo.kit(), program, folders, repo.dir());
+            stop.args(["host", "--stop"]);
+            let out = repo.programs().output("sluice", stop).unwrap();
+            assert!(out.status.success(), "{}", text(&out));
+        }
+    }
+
+    /// How many transactions the service of `state` judged, by its log.
+    fn judged(state: &Path) -> usize {
+        let log = std::fs::read_to_string(state.join("host/log")).unwrap_or_default();
+        log.matches("reference transaction, ").count()
+    }
+}
+
+/// Two services on one computer, an older one and a newer one with folders of
+/// its own: git in the newer one's clone, run with the older one's
+/// environment, asks the newer one, whose rule refuses a write to a protected
+/// branch. So it is in a clone, in a linked worktree and in a bare clone. The
+/// older one is asked nothing and goes on as the process that it was, with the
+/// hook's own socket and with none, as a still older sluice has it.
+#[test]
+fn a_hook_asks_its_own_service_and_no_other() {
+    support::in_kit(|kit| {
+        let (two, older) = Two::new(&kit, "two");
+        let repo = guarded(&kit, "two-clone");
+        repo.git(&["switch", "-q", "main"]);
+        let bare = repo.bare_origin();
+        let linked = support::folder(&kit, "two-worktrees").join("linked");
+        repo.git(&["worktree", "add", "-q", linked.to_str().unwrap(), "unit/a"]);
+        let plain = support::folder(&kit, "two-plain");
+        let first = Two::command(&kit, &older, &two.first.0, &plain);
+        let second = Two::command(&kit, &two.newer, &two.second.0, &plain);
+        let _first = support::daemon_like(&kit, &first);
+        let _second = support::daemon_like(&kit, &second);
+        let version = two.first.1.join("host/version");
+        let before = std::fs::read_to_string(&version).unwrap();
+
+        let service = support::service_of(&two.newer, &support::env_of(&second));
+        for hooks in [repo.dir().join(".git/hooks"), bare.join("hooks")] {
+            assert!(sluice::protect::install_at(&hooks, &service).unwrap());
+        }
+        let (tip, head) = (repo.rev("bolt/x"), repo.rev("unit/a"));
+        let refused = |dir: &Path| {
+            let judged = Two::judged(&two.second.1);
+            let out = two.git(
+                &repo,
+                dir,
+                &["update-ref", "refs/heads/bolt/x", &head, &tip],
+            );
+            let t = text(&out);
+            assert!(!out.status.success(), "{}: {t}", dir.display());
+            assert!(t.contains("bolt/x is protected by sluice"), "{t}");
+            assert!(Two::judged(&two.second.1) > judged, "the second judged it");
+        };
+        for dir in [repo.dir(), linked.as_path(), bare.as_path()] {
+            refused(dir);
+        }
+        let env = support::env_of(&first);
+        let client = sluice::host_process::client::Client::new(&older, env).unwrap();
+        std::fs::remove_file(&client.paths().hook).unwrap();
+        for dir in [repo.dir(), linked.as_path(), bare.as_path()] {
+            refused(dir);
+        }
+        // The deletion of a branch that sluice does not protect goes.
+        repo.git(&["branch", "gone", "main"]);
+        let out = two.git(&repo, repo.dir(), &["branch", "-D", "gone"]);
+        assert!(out.status.success(), "{}", text(&out));
+
+        assert_eq!(std::fs::read_to_string(&version).unwrap(), before);
+        let named = client
+            .answering()
+            .unwrap()
+            .expect("the first answers")
+            .named;
+        assert_eq!(named.version, "1.0.0");
+        assert_eq!(Two::judged(&two.first.1), 0, "the first judged nothing");
+        two.stop(&repo, &older);
+    });
+}
+
+/// A hook that a sluice wrote before a hook named its service is written anew
+/// as its service starts, naming it: git run with another service's
+/// environment is then judged by the hook's own.
+#[test]
+fn a_hook_written_before_is_written_anew_as_its_service_starts() {
+    support::in_kit(|kit| {
+        let (two, older) = Two::new(&kit, "before");
+        let repo = guarded(&kit, "before-clone");
+        let hook = repo.dir().join(".git/hooks/reference-transaction");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        let newer = two.newer.display();
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\n# sluice: refuses updates to branches sluice protects (docs: branch \
+                 protection). Installed by sluice.\n\
+                 input=$(cat)\n\
+                 case \"$1\" in\n\
+                 prepared)\n\
+                 \x20 if [ -x '{newer}' ]; then\n\
+                 \x20   printf '%s\\n' \"$input\" | '{newer}' hook reference-transaction \"$1\" || exit $?\n\
+                 \x20 fi\n\
+                 \x20 ;;\n\
+                 esac\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let plain = support::folder(&kit, "before-plain");
+        let first = Two::command(&kit, &older, &two.first.0, &plain);
+        let _first = support::daemon_like(&kit, &first);
+        // Started in the clone, so the clone is one that it serves.
+        let second = Two::command(&kit, &two.newer, &two.second.0, repo.dir());
+        let _second = support::daemon_like(&kit, &second);
+        let version = two.first.1.join("host/version");
+        let before = std::fs::read_to_string(&version).unwrap();
+        // Its answer comes once it has written its hooks.
+        let mut status = Two::command(&kit, &two.newer, &two.second.0, repo.dir());
+        status.args(["status", "bolt/x"]);
+        let out = repo.programs().output("sluice", status).unwrap();
+        let written = std::fs::read_to_string(&hook).unwrap();
+        let state = two.second.0[1].1.display().to_string();
+        assert!(
+            written.contains(&format!("XDG_STATE_HOME='{state}'")),
+            "{written}\n{}",
+            text(&out)
+        );
+
+        let (tip, head) = (repo.rev("bolt/x"), repo.rev("unit/a"));
+        let write = ["update-ref", "refs/heads/bolt/x", &head, &tip];
+        let out = two.git(&repo, repo.dir(), &write);
+        assert!(!out.status.success(), "{}", text(&out));
+        assert!(text(&out).contains("bolt/x is protected"), "{}", text(&out));
+        assert_eq!(std::fs::read_to_string(&version).unwrap(), before);
+        assert_eq!(Two::judged(&two.first.1), 0, "the first judged nothing");
+        assert!(Two::judged(&two.second.1) > 0, "the second judged it");
+        two.stop(&repo, &older);
     });
 }
 
