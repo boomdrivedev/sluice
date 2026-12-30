@@ -55,6 +55,38 @@ sluice's SHALL run for it (136, 137).
 - **WHEN** a pull request's only approving review was given on a commit before its current head
 - **THEN** it does not meet `reviews = 1`
 
+### Requirement: An approval counts only from somebody who may push
+An approving review SHALL count toward `reviews` only where its reviewer
+may push to the repository, as GitHub's own protection counts it, however
+sluice reads the review. An approval by anybody else SHALL count for
+nothing. Where `reviews` is 0, sluice SHALL ask nothing of who approved.
+Where GitHub does not answer whether a reviewer may push, the pull
+request SHALL wait, and hold up none outside its group.
+
+#### Scenario: An approval by somebody who may only read
+- **WHEN** `reviews = 1` and a pull request's only approving review on its head is by somebody who may not push to the repository
+- **THEN** it is not submitted, and its `sluice` check says it needs 1 review
+
+#### Scenario: An approval by somebody who may push
+- **WHEN** somebody who may push to the repository then approves the same head
+- **THEN** the next asking submits it
+
+#### Scenario: Reviews in two parts
+- **WHEN** a pull request has more reviews than one query gives, and an approval in a further part is by somebody who may not push
+- **THEN** it counts for nothing, as in the first part
+
+#### Scenario: The query is refused
+- **WHEN** GitHub refuses the query that reads the pull requests whole, and each is read alone
+- **THEN** an approval by somebody who may not push counts for nothing
+
+#### Scenario: Whether a reviewer may push is refused
+- **WHEN** GitHub refuses to say whether one pull request's reviewer may push, and another pull request meets its conditions
+- **THEN** the round names the first, which is not submitted, and submits the other
+
+#### Scenario: A policy that asks for no review
+- **WHEN** `reviews = 0` and GitHub refuses the query that reads the pull requests whole
+- **THEN** a pull request is submitted with none of its reviews read
+
 ### Requirement: A pull request no person opened waits for a submit
 A pull request whose author is a bot, or that GitHub names no author of,
 SHALL NOT be submitted by intake until `sluice submit` submits it,

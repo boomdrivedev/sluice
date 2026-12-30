@@ -510,7 +510,7 @@ fn one_pull(forge: &FileForge, query: &str, variables: &Value) -> Option<Value> 
     let mut node = json!({ "headRefOid": p.head });
     if variables["moreReviews"] == true {
         let after = &variables["reviews"];
-        node[REVIEWS] = listed(query, REVIEWS, &reviews_json(&held, p), after);
+        node[REVIEWS] = listed(query, REVIEWS, &reviews_json(&held, query, p), after);
     }
     if variables["moreChecks"] == true {
         let on = listed(
@@ -581,10 +581,15 @@ fn status_word(s: Standing) -> &'static str {
 }
 
 /// Each reviewer's latest review of `p` that decides anything, as GraphQL
-/// gives them.
-fn reviews_json(held: &Held, p: &Pull) -> Vec<Value> {
-    let all = held.reviews.get(&p.number).map_or(&[][..], Vec::as_slice);
-    latest_opinionated(all)
+/// gives them to `query`: everybody's, unless it asks for `writersOnly`.
+fn reviews_json(held: &Held, query: &str, p: &Pull) -> Vec<Value> {
+    let writers_only = query
+        .split_once(&format!("{REVIEWS}("))
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .is_some_and(|(asked, _)| asked.contains("writersOnly: true"));
+    let mut all = held.reviews.get(&p.number).cloned().unwrap_or_default();
+    all.retain(|r| r.may_push || !writers_only);
+    latest_opinionated(&all)
         .iter()
         .map(|r| {
             json!({
@@ -642,7 +647,7 @@ fn whole_json(held: &Held, query: &str, p: &Pull) -> Value {
         Some(bot) => json!({ "__typename": "Bot", "login": bot }),
         None => json!({ "__typename": "User", "login": a }),
     });
-    let reviews = listed(query, REVIEWS, &reviews_json(held, p), &Value::Null);
+    let reviews = listed(query, REVIEWS, &reviews_json(held, query, p), &Value::Null);
     let contexts = listed(query, "contexts", &contexts_json(held, p), &Value::Null);
     let marks = held.readied.get(&p.number).map_or(&[][..], Vec::as_slice);
     // The last ten ready marks.
@@ -943,6 +948,7 @@ fn uncut(forge: &FileForge, sync: Option<&Syncing>, failing: &Failing, r: &Reque
             json(200, pull_json(&forge.pull(&repo, n).unwrap().unwrap()))
         }
         ("GET", ["pulls", n, "reviews"]) => {
+            // Everybody's, with no word of who may push.
             let rs = forge.reviews(&repo, n.parse().unwrap()).unwrap();
             json(
                 200,
@@ -952,6 +958,11 @@ fn uncut(forge: &FileForge, sync: Option<&Syncing>, failing: &Failing, r: &Reque
                         .collect(),
                 ),
             )
+        }
+        ("GET", ["collaborators", user, "permission"]) => {
+            let reads = forge.held().unwrap().readers.contains(*user);
+            let role = if reads { "read" } else { "write" };
+            json(200, json!({ "permission": role, "role_name": role }))
         }
         ("GET", ["commits", sha, "check-runs"]) => {
             let mut runs: Vec<Value> = Vec::new();

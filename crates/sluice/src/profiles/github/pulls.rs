@@ -1654,8 +1654,9 @@ impl Pulls {
     }
 
     /// What pull request `p` lacks before sluice takes it: out of draft,
-    /// and its reviews and checks on its head. `drafted` keeps what GitHub
-    /// said of its head's drafts, where a check that skipped asked.
+    /// and its reviews and checks on its head, each read only where the
+    /// policy asks for one. `drafted` keeps what GitHub said of its head's
+    /// drafts, where a check that skipped asked.
     fn missing(
         &self,
         forge: &dyn Forge,
@@ -1667,9 +1668,13 @@ impl Pulls {
         if p.draft {
             return Ok(lacks(&t.conditions, p, &[], &[], || false));
         }
-        let reviews = forge
-            .reviews(&t.repo, p.number)
-            .with_context(|| format!("reading {here}'s reviews"))?;
+        let reviews = if t.conditions.reviews == 0 {
+            Vec::new()
+        } else {
+            forge
+                .reviews(&t.repo, p.number)
+                .with_context(|| format!("reading {here}'s reviews"))?
+        };
         let checks = if t.conditions.checks.is_empty() {
             Vec::new()
         } else {

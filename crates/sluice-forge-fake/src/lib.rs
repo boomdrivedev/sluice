@@ -13,7 +13,7 @@
 
 pub mod api;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -67,6 +67,9 @@ pub struct Held {
     pub next: u64,
     pub pulls: Vec<Pull>,
     pub reviews: BTreeMap<u64, Vec<Review>>,
+    /// Who may not push to the repository; anyone else may.
+    #[serde(default)]
+    pub readers: BTreeSet<String>,
     /// Other systems' check runs, by revision, oldest first: several of
     /// one name where a system ran it again.
     pub checks: BTreeMap<String, Vec<Check>>,
@@ -427,14 +430,27 @@ impl FileForge {
         }
     }
 
+    /// `user` may read the repository and may not push to it.
+    pub fn may_only_read(&self, user: &str) -> Result<()> {
+        self.change(|h| {
+            h.readers.insert(user.into());
+            let all = h.reviews.values_mut().flatten();
+            all.filter(|r| r.user == user)
+                .for_each(|r| r.may_push = false);
+            Ok(())
+        })
+    }
+
     /// `user` reviews pull request `number` on `commit`.
     pub fn review(&self, number: u64, user: &str, state: &str, commit: &str) -> Result<()> {
         self.change(|h| {
             self.touch(h, number);
+            let may_push = !h.readers.contains(user);
             h.reviews.entry(number).or_default().push(Review {
                 user: user.into(),
                 state: state.into(),
                 commit: commit.into(),
+                may_push,
             });
             Ok(())
         })
@@ -986,6 +1002,7 @@ mod tests {
             user: user.into(),
             state: state.into(),
             commit: commit.into(),
+            may_push: true,
         };
         let rs = [
             review("ann", "APPROVED", "old"),

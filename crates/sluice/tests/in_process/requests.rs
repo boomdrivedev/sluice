@@ -1443,6 +1443,45 @@ fn reviews_on_an_older_head_do_not_count() {
     });
 }
 
+/// The policy's `reviews`: an approval by somebody who may not push to the
+/// repository counts for nothing, and one by somebody who may push counts,
+/// where the one query reads them and where each request is read alone.
+#[test]
+fn an_approval_counts_only_from_one_who_may_push() {
+    for alone in [false, true] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, "reviews = 1");
+            g.f.world.hold_runs(true);
+            g.forge.refuse_query(alone);
+            g.gh().may_only_read("reader").unwrap();
+            let (n, head) = g.by_hand("unit/read", &[("r.txt", Some("r\n"))], false);
+            g.gh().review(n, "reader", "APPROVED", &head.0).unwrap();
+            g.round();
+            assert!(g.of(n).is_empty(), "alone: {alone}: {:?}", g.subs());
+            assert_eq!(g.posted(&head).unwrap().1, "waiting: needs 1 review");
+            g.gh().review(n, "writer", "APPROVED", &head.0).unwrap();
+            g.round();
+            assert_eq!(g.of(n).len(), 1, "alone: {alone}: {:?}", g.subs());
+        })
+    }
+}
+
+/// Under `reviews = 0` a pull request read alone is submitted with nothing
+/// asked of its reviews, nor of who gave them.
+#[test]
+fn a_policy_that_asks_for_no_review_reads_none() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 0");
+        g.f.world.hold_runs(true);
+        let (n, head) = g.by_hand("unit/free", &[("f.txt", Some("f\n"))], false);
+        g.gh().review(n, "reviewer", "APPROVED", &head.0).unwrap();
+        g.forge.refuse_query(true);
+        g.round();
+        assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+        assert_eq!(g.calls(&format!("reviews/{n}")), 0);
+    });
+}
+
 /// A fork's pull request is never submitted, whatever its conditions, and
 /// nothing is posted on it.
 #[test]

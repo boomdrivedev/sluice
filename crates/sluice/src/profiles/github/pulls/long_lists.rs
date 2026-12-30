@@ -301,6 +301,37 @@ fn an_approval_and_a_status_are_met_however_many_are_before_them() {
     })
 }
 
+/// An approval by somebody who may not push counts for nothing, in the first
+/// part of a pull request's reviews and in a further one, and one by
+/// somebody who may push counts, by the one query and by the reads of the
+/// request alone (`a-ready-pull-request-is-its-persons-standing-offer`).
+#[test]
+fn an_approval_counts_from_one_who_may_push_in_every_part() {
+    crate::in_kit(|kit, _| {
+        let g = OnGitHub::new(&kit);
+        let (app, f) = (g.app(skipping()), g.gh.forge.clone());
+        for reader in ["eve", "mal"] {
+            f.may_only_read(reader).unwrap();
+        }
+        f.review(g.n, "eve", "APPROVED", "aaa").unwrap();
+        for i in 0..40 {
+            f.review(g.n, &format!("r{i}"), "CHANGES_REQUESTED", "aaa")
+                .unwrap();
+        }
+        f.review(g.n, "mal", "APPROVED", "aaa").unwrap();
+        let one_review = Conditions {
+            reviews: 1,
+            ..Conditions::default()
+        };
+        let lacks = vec!["1 review".to_string()];
+        assert_eq!(lacking(&g, &app, &one_review), [lacks.clone(), lacks]);
+        assert_eq!(g.gh.went_on(), [format!("PR_{}", g.n)]);
+        f.review(g.n, "bob", "APPROVED", "aaa").unwrap();
+        let none: [Vec<String>; 2] = Default::default();
+        assert_eq!(lacking(&g, &app, &one_review), none);
+    })
+}
+
 /// On a head of 120 checks, the newest run of a name decides: one that
 /// passed first and failed after is not met, and one that failed first and
 /// passed after is, by the one query and by the reads of the request alone

@@ -105,11 +105,15 @@ pub struct Review {
     pub state: String,
     /// The revision it was given on.
     pub commit: String,
+    /// Whether its reviewer may push to the repository, as the forge says;
+    /// `false` too where it was not asked, as of one who approved nothing.
+    pub may_push: bool,
 }
 
 /// How many reviewers approve `head`: each reviewer's last review that
-/// decides anything, approving and given on `head` itself. A review on an
-/// earlier head does not count toward the policy's `reviews`.
+/// decides anything, approving and given on `head` itself, by one who may
+/// push to the repository. A review on an earlier head does not count
+/// toward the policy's `reviews`, nor does one by anybody else.
 pub fn approvals(reviews: &[Review], head: &str) -> u32 {
     let mut last: Vec<(&str, &Review)> = Vec::new();
     for r in reviews.iter().filter(|r| r.state != "COMMENTED") {
@@ -119,7 +123,7 @@ pub fn approvals(reviews: &[Review], head: &str) -> u32 {
         }
     }
     last.iter()
-        .filter(|(_, r)| r.state == "APPROVED" && r.commit == head)
+        .filter(|(_, r)| r.state == "APPROVED" && r.commit == head && r.may_push)
         .count() as u32
 }
 
@@ -291,7 +295,8 @@ pub trait Forge {
     /// Pull request `number`, open or closed; `None` when there is none.
     fn pull(&self, repo: &Repo, number: u64) -> Result<Option<Pull>>;
 
-    /// Every review of pull request `number`, oldest first.
+    /// Every review of pull request `number`, oldest first, each that
+    /// approves saying whether its reviewer may push to the repository.
     fn reviews(&self, repo: &Repo, number: u64) -> Result<Vec<Review>>;
 
     /// The check runs and commit statuses other systems posted on `rev`,
@@ -393,6 +398,7 @@ mod tests {
             user: user.into(),
             state: state.into(),
             commit: commit.into(),
+            may_push: true,
         }
     }
 
@@ -411,6 +417,18 @@ mod tests {
         assert_eq!(approvals(&rs, "head"), 2);
         assert_eq!(approvals(&rs, "old"), 1);
         assert_eq!(approvals(&[], "head"), 0);
+    }
+
+    /// An approval counts only from a reviewer who may push.
+    #[test]
+    fn approvals_count_only_from_who_may_push() {
+        let reader = Review {
+            may_push: false,
+            ..review("eve", "APPROVED", "head")
+        };
+        let rs = [reader, review("bob", "APPROVED", "head")];
+        assert_eq!(approvals(&rs[..1], "head"), 0);
+        assert_eq!(approvals(&rs, "head"), 1);
     }
 
     #[test]

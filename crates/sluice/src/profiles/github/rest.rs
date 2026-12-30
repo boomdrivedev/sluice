@@ -10,6 +10,8 @@
 //! before it is made again
 //! (`a-forge-write-that-makes-something-is-read-back-before-it-is-made-again`).
 
+use std::collections::BTreeSet;
+
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
@@ -23,8 +25,9 @@ use super::forge::{
 /// The most a page of a list holds.
 const PAGE: usize = 100;
 
-/// What each query asks of a pull request's reviews that decide anything:
-/// whether they go on, and each of them.
+/// What each query asks of a pull request's reviews that decide anything,
+/// of those who may push to the repository (`writersOnly`), as GitHub's own
+/// protection counts them: whether they go on, and each of them.
 macro_rules! reviews {
     () => {
         "pageInfo { hasNextPage endCursor }
@@ -56,7 +59,7 @@ const REQUESTS: &str = concat!(
       nodes {
         number id title body isDraft updatedAt headRefOid headRefName
         author { __typename login } headRepository { nameWithOwner } baseRefName
-        latestOpinionatedReviews(first: 30) { ",
+        latestOpinionatedReviews(first: 30, writersOnly: true) { ",
     reviews!(),
     " }
         timelineItems(itemTypes: [READY_FOR_REVIEW_EVENT], last: 10) {
@@ -79,7 +82,8 @@ const FURTHER: &str = concat!(
   node(id: $id) {
     ... on PullRequest {
       headRefOid
-      latestOpinionatedReviews(first: 100, after: $reviews) @include(if: $moreReviews) { ",
+      latestOpinionatedReviews(first: 100, after: $reviews, writersOnly: true)
+        @include(if: $moreReviews) { ",
     reviews!(),
     " }
       commits(last: 1) @include(if: $moreChecks) {
@@ -138,6 +142,18 @@ impl App {
             }
         }
         Ok((out, changed))
+    }
+
+    /// Whether `user` may push to `repo`, by the highest role GitHub gives
+    /// it there: `write`, which a maintainer reads as too, or `admin`.
+    /// Nobody may whom GitHub does not name, or knows nothing of there.
+    fn user_may_push(&self, repo: &Repo, user: &str) -> Result<bool> {
+        if user.is_empty() {
+            return Ok(false);
+        }
+        let path = format!("/collaborators/{}/permission", in_query(user));
+        let role = self.get_found(&Self::repo_path(repo, &path), Bearer::Repo(repo))?;
+        Ok(role.is_some_and(|r| matches!(r["permission"].as_str(), Some("admin" | "write"))))
     }
 
     /// The pull request `n` of the query's answer, the app's check runs
@@ -529,6 +545,8 @@ fn request(n: &Value, app: u64) -> Result<Request> {
             user: text(&r["author"]["login"]),
             state: text(&r["state"]),
             commit: text(&r["commit"]["oid"]),
+            // The query asks for the reviews of nobody else.
+            may_push: true,
         })
         .collect();
     let readied = nodes(&n["timelineItems"])
@@ -665,17 +683,33 @@ impl Forge for App {
         }
     }
 
+    /// REST does not say who may push, so each who approved is asked for by
+    /// name; anyone else's review counts toward nothing, and is not asked for.
     fn reviews(&self, repo: &Repo, number: u64) -> Result<Vec<Review>> {
         let path = Self::repo_path(repo, &format!("/pulls/{number}/reviews"));
-        Ok(self
+        let mut reviews: Vec<Review> = self
             .all(repo, &path, Value::as_array)?
             .iter()
             .map(|r| Review {
                 user: text(&r["user"]["login"]),
                 state: text(&r["state"]),
                 commit: text(&r["commit_id"]),
+                may_push: false,
             })
-            .collect())
+            .collect();
+        let approved: BTreeSet<String> = reviews
+            .iter()
+            .filter(|r| r.state == "APPROVED")
+            .map(|r| r.user.clone())
+            .collect();
+        for user in approved {
+            let may_push = self
+                .user_may_push(repo, &user)
+                .with_context(|| format!("reading whether {user} may push to {repo}"))?;
+            let theirs = reviews.iter_mut().filter(|r| r.user == user);
+            theirs.for_each(|r| r.may_push = may_push);
+        }
+        Ok(reviews)
     }
 
     fn checks(&self, repo: &Repo, rev: &str) -> Result<Vec<Check>> {
@@ -932,6 +966,36 @@ mod tests {
         }
     }
 
+    /// GitHub refuses to say whether a reviewer may push: the reviews that
+    /// they approved among are not read, naming them, and another pull
+    /// request's are. Where GitHub knows nothing of them, their approval
+    /// counts for nothing, and another's on the same request counts.
+    #[test]
+    fn who_may_push_is_refused_or_not_known() {
+        crate::in_kit(|kit, _| {
+            use crate::profiles::github::fake::api::Trouble;
+            use crate::profiles::github::forge::approvals;
+            let g = OnGitHub::new(&kit);
+            let (app, f, r, a) = (g.app(skipping()), &g.gh.forge, o_r(), g.n);
+            let b = f
+                .open_by("cat", "main", "unit/b", "bbb", false, None)
+                .unwrap();
+            f.review(a, "bob", "APPROVED", "aaa").unwrap();
+            f.review(a, "dan", "APPROVED", "aaa").unwrap();
+            f.review(b, "dan", "APPROVED", "bbb").unwrap();
+            let bob = "/repos/o/r/collaborators/bob/permission";
+
+            g.gh.trouble("GET", bob, 1, Trouble::Status(403));
+            let said = format!("{:#}", app.reviews(&r, a).unwrap_err());
+            assert!(said.contains("whether bob may push to o/r"), "{said}");
+            assert_eq!(approvals(&app.reviews(&r, b).unwrap(), "bbb"), 1);
+
+            g.gh.trouble("GET", bob, 1, Trouble::Status(404));
+            assert_eq!(approvals(&app.reviews(&r, a).unwrap(), "aaa"), 1);
+            assert_eq!(approvals(&app.reviews(&r, a).unwrap(), "aaa"), 2);
+        })
+    }
+
     /// What sluice posts reads back the same, so a round that would post
     /// it again posts nothing.
     #[test]
@@ -1121,16 +1185,19 @@ mod tests {
                 user: "ann".into(),
                 state: "APPROVED".into(),
                 commit: "old".into(),
+                may_push: true,
             },
             Review {
                 user: "bob".into(),
                 state: "COMMENTED".into(),
                 commit: "aaa".into(),
+                may_push: true,
             },
             Review {
                 user: "bob".into(),
                 state: "APPROVED".into(),
                 commit: "aaa".into(),
+                may_push: true,
             },
         ];
         assert_eq!(super::super::forge::approvals(&read.reviews, "aaa"), 1);

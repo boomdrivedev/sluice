@@ -1299,7 +1299,7 @@ log_lines = 40               # post the end of a failed test's output
 
 | key | meaning |
 |---|---|
-| `reviews` | How many approving reviews the pull request needs on its latest commit; a review given on an earlier commit doesn't count. The default is 0. |
+| `reviews` | How many approving reviews the pull request needs on its latest commit; a review given on an earlier commit doesn't count, nor does one by somebody who may not push to the repository. The default is 0. |
 | `checks` | Checks other systems post on the pull request's latest commit, by the name GitHub shows, each of which must have passed. The default is none. |
 | `log_lines` | How many of the last lines of a failed test's output the pull request's report posts, scrubbed of what looks like a secret. At least 1. Without it, the report says where the output is kept on the host instead. |
 

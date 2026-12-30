@@ -99,6 +99,9 @@ GitHub shows for the check on the pull request, whoever posts it: your
 CI, a deployment, a QA tool. sluice refuses one that names its own
 check, `sluice` or `sluice / <task>`, which it posts itself.
 
+An approval counts toward `reviews` only from somebody who may push to
+the repository, as GitHub's own branch protection counts it.
+
 Some systems skip a draft and end their check as skipped or neutral.
 That check counts for nothing on a commit that was in a draft, also once
 the pull request is ready. sluice's check then reads `waiting: needs

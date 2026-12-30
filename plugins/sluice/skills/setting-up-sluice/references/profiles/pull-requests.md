@@ -25,6 +25,7 @@ log_lines = 40               # optional: post the end of a failed test's output
 
 - `reviews` and `checks` decide when sluice takes a pull request, never what
   it tests: that is `require`.
+- `reviews` counts approvals only from those who may push to the repository.
 - They are read from the branch itself, so a pull request cannot loosen its
   own.
 - A check that ends skipped or neutral counts as passed, but not on a
