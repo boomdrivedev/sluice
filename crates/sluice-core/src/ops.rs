@@ -2100,6 +2100,21 @@ impl Sluice<'_> {
         Ok(out)
     }
 
+    /// The submission before `sub` from its worktree on its branch, live or
+    /// finished, from one read of the live records and one file at most.
+    pub fn before(&self, sub: &Submission) -> Result<Option<Submission>> {
+        let line = self.read_line(&sub.branch)?;
+        let ours = |id: u64, worktree: &str| id < sub.id && worktree == sub.from.worktree;
+        let live = line.subs.values().rfind(|s| ours(s.id, &s.from.worktree));
+        let finished = line.finished.values();
+        let finished = finished.filter(|f| ours(f.id, &f.worktree)).map(|f| f.id);
+        match (live, finished.max()) {
+            (Some(s), f) if f.is_none_or(|f| f < s.id) => Ok(Some(s.clone())),
+            (_, Some(f)) => self.finished_sub(&sub.branch, f),
+            (_, None) => Ok(None),
+        }
+    }
+
     /// Every submission the branch has had, live and finished, in order:
     /// its history, for a reader that asks for it. A file among the
     /// finished records that is no finished submission's, such as one an

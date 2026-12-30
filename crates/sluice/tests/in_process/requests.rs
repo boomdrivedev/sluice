@@ -2390,6 +2390,222 @@ fn a_request_drafted_or_closed_by_a_person_keeps_its_way_back() {
     }
 }
 
+/// The summary of sluice's check on pull request `n`'s head.
+fn says(g: &OnGitHub, n: u64) -> String {
+    let head = g.forge.pull(&repo(), n).unwrap().unwrap().head;
+    g.posted(&Rev::new(head)).unwrap().2
+}
+
+/// The state of each submission from `n`, oldest first.
+fn states(g: &OnGitHub, n: u64) -> Vec<String> {
+    let state = |s: &Value| s["state"].as_str().unwrap().to_string();
+    g.of(n).iter().map(state).collect()
+}
+
+/// The words of a request whose approval `reviewer` took back.
+const TAKEN_BACK: &str =
+    "reviewer took the approval back. It waits for a new approval or a submit.";
+
+/// The one approval that offered a queued request is dismissed, or followed
+/// by the same person's request for changes: it leaves the queue with no
+/// blame and no comment, stays open and out of draft, and says whose
+/// approval went. No draft, ready mark, close or reopening brings it back;
+/// a new approval does.
+#[test]
+fn an_approval_taken_back_takes_its_request_out() {
+    for asks_changes in [false, true] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, "");
+            g.f.world.hold_runs(true);
+            let (n, head) = g.by_hand_offered("ann/fix", &[("f.txt", Some("f\n"))]);
+            assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
+            g.a_second_passes();
+            match asks_changes {
+                true => {
+                    let changes = "CHANGES_REQUESTED";
+                    g.gh().review(n, "reviewer", changes, &head.0).unwrap();
+                }
+                false => g.gh().dismiss(n, "reviewer").unwrap(),
+            }
+            g.step();
+            assert_eq!(states(&g, n), ["withdrawn"], "{:?}", g.subs());
+            assert!(!g.is_draft(n));
+            assert_eq!(g.shows(n), NEEDS_A_WORD);
+            assert!(says(&g, n).contains(TAKEN_BACK), "{}", says(&g, n));
+            assert!(g.comments(n).is_empty(), "{:?}", g.comments(n));
+            g.a_second_passes();
+            g.gh().set_draft(n, true).unwrap();
+            g.step();
+            g.gh().set_draft(n, false).unwrap();
+            g.step();
+            g.gh().close(n).unwrap();
+            g.gh().reopen(n).unwrap();
+            assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
+            g.a_second_passes();
+            g.approve(n);
+            assert_eq!(g.of_after(n, 1).len(), 2, "{:?}", g.subs());
+            assert_ne!(states(&g, n)[1], "withdrawn");
+        });
+    }
+}
+
+/// The approval goes after intake read the requests and before the merge is
+/// written, so their list says nothing of it: the count is read once more
+/// there, and nothing lands. While GitHub does not answer that read the
+/// merge waits, whatever was read before, and is asked again.
+#[test]
+fn an_approval_taken_back_right_before_the_merge_stops_it() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (n, _) = g.by_hand_offered("ann/fix", &[("f.txt", Some("f\n"))]);
+        g.step();
+        g.step();
+        let tip = g.f.world.tip("main");
+        g.forge.fail_reviews(n, true);
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        for _ in 0..3 {
+            g.round();
+            assert_eq!(g.f.world.tip("main"), tip, "GitHub did not answer");
+            assert_ne!(states(&g, n), ["withdrawn"], "{:?}", g.subs());
+        }
+        g.gh().dismiss_unlisted(n, "reviewer").unwrap();
+        g.forge.fail_reviews(n, false);
+        g.round();
+        assert_eq!(g.f.world.tip("main"), tip, "{:?}", g.subs());
+        g.step();
+        assert_eq!(states(&g, n), ["withdrawn"], "{:?}", g.subs());
+        assert_eq!(g.f.world.tip("main"), tip);
+        assert!(says(&g, n).contains(TAKEN_BACK), "{}", says(&g, n));
+        g.a_second_passes();
+        g.approve(n);
+        g.step_until("landed", |g| {
+            states(g, n).last().is_some_and(|s| s == "landed")
+        });
+    });
+}
+
+/// GitHub does not answer the read right before the merge, and nobody took
+/// anything back: the request lands once GitHub answers.
+#[test]
+fn a_merge_waits_for_githubs_answer() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let (n, _) = g.by_hand_offered("ann/fix", &[("f.txt", Some("f\n"))]);
+        g.step();
+        g.step();
+        g.forge.fail_reviews(n, true);
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        g.round();
+        g.round();
+        assert_ne!(states(&g, n), ["landed"]);
+        g.forge.fail_reviews(n, false);
+        g.step_until("landed", |g| states(g, n) == ["landed"]);
+    });
+}
+
+/// One of two approvals is taken back: with `reviews = 1` the other holds
+/// the request in the queue, in its place; with `reviews = 2` it leaves, and
+/// one new approval beside the one that stands brings it back.
+#[test]
+fn one_of_two_approvals_taken_back() {
+    for needed in [1, 2] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, &format!("reviews = {needed}"));
+            g.f.world.hold_runs(true);
+            let (n, head) = g.by_hand("ann/fix", &[("f.txt", Some("f\n"))], false);
+            g.gh().review(n, "bob", "APPROVED", &head.0).unwrap();
+            g.a_second_passes();
+            g.approve(n);
+            let queued = g.of_after(n, 2);
+            assert_eq!(queued.len(), 1, "{:?}", g.subs());
+            g.a_second_passes();
+            g.gh().dismiss(n, "reviewer").unwrap();
+            g.step();
+            if needed == 1 {
+                let still = g.of_after(n, 1);
+                assert_eq!(still.len(), 1, "{still:?}");
+                assert_eq!(still[0]["id"], queued[0]["id"]);
+                assert_eq!(still[0]["submitted"], queued[0]["submitted"]);
+                assert_ne!(still[0]["state"], "withdrawn");
+                return;
+            }
+            assert_eq!(states(&g, n), ["withdrawn"], "{:?}", g.subs());
+            assert_eq!(g.shows(n), "waiting: needs 1 review");
+            assert!(says(&g, n).contains(TAKEN_BACK), "{}", says(&g, n));
+            g.a_second_passes();
+            g.gh().review(n, "cid", "APPROVED", &head.0).unwrap();
+            assert_eq!(g.of_after(n, 1).len(), 2, "{:?}", g.subs());
+        });
+    }
+}
+
+/// A submit is the word. With no review asked for, an approval that goes
+/// changes nothing, and no review is read before the merge. With one asked
+/// for, the count holds all the same: the request leaves the queue.
+#[test]
+fn a_submitted_request_whose_approval_goes() {
+    for needed in [0, 1] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, &format!("reviews = {needed}"));
+            g.f.world.hold_runs(true);
+            let w = g.session("counted", &[("c.txt", "c\n")]);
+            g.submitted(&w, &["--no-wait"]);
+            let n = g.pull_from(&w).number;
+            g.approve(n);
+            assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
+            g.a_second_passes();
+            g.gh().dismiss(n, "reviewer").unwrap();
+            g.step();
+            assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+            if needed == 1 {
+                assert_eq!(states(&g, n), ["withdrawn"], "{:?}", g.subs());
+                assert!(!g.is_draft(n));
+                assert!(says(&g, n).contains(TAKEN_BACK), "{}", says(&g, n));
+                return;
+            }
+            let read = g.calls(&format!("reviews/{n}"));
+            g.f.world.hold_runs(false);
+            g.f.world.complete_all();
+            g.step_until("landed", |g| states(g, n) == ["landed"]);
+            assert_eq!(g.calls(&format!("reviews/{n}")), read);
+        });
+    }
+}
+
+/// An older sluice queued a request that nobody offered. A host that starts
+/// with this one reads its word once and takes it out, with nothing landed;
+/// one that a submit offered stays, across a restart too.
+#[test]
+fn a_request_queued_with_no_word_leaves_the_queue() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("offered", &[("o.txt", "o\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let offered = g.pull_from(&w).number;
+        let (n, _) = g.by_hand_offered("ann/fix", &[("f.txt", Some("f\n"))]);
+        assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
+        g.forge.forget_reviews(n).unwrap();
+        g.restart();
+        g.step();
+        assert_eq!(states(&g, n), ["withdrawn"], "{:?}", g.subs());
+        assert_eq!(g.shows(n), NEEDS_A_WORD);
+        let words = says(&g, n);
+        assert!(
+            words.contains("No submit offers this commit now"),
+            "{words}"
+        );
+        assert_ne!(states(&g, offered), ["withdrawn"], "{:?}", g.subs());
+        g.a_second_passes();
+        g.approve(n);
+        assert_eq!(g.of_after(n, 1).len(), 2, "{:?}", g.subs());
+    });
+}
+
 /// A request that somebody closed and opened again, or drafted and marked
 /// ready, between two askings never left the queue by it. Its own agent's
 /// withdrawal later is a withdrawal: nothing brings it back but a new word.

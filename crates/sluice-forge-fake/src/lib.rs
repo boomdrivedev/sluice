@@ -600,11 +600,28 @@ impl FileForge {
         })
     }
 
+    /// Pull request `number` as one that nobody ever reviewed.
+    pub fn forget_reviews(&self, number: u64) -> Result<()> {
+        self.change(|h| {
+            h.reviews.remove(&number);
+            Ok(())
+        })
+    }
+
     /// Every review of `user` on it is dismissed, as GitHub marks a review
     /// that somebody took back: in place, at the time it was given.
     pub fn dismiss(&self, number: u64, user: &str) -> Result<()> {
+        self.dismiss_unlisted(number, user)?;
         self.change(|h| {
             self.touch(h, number);
+            Ok(())
+        })
+    }
+
+    /// [`FileForge::dismiss`], right after sluice listed the pull requests:
+    /// their list does not say it.
+    pub fn dismiss_unlisted(&self, number: u64, user: &str) -> Result<()> {
+        self.change(|h| {
             let given = h.reviews.entry(number).or_default();
             for r in given.iter_mut().filter(|r| r.user == user) {
                 r.state = "DISMISSED".into();

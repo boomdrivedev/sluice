@@ -3,8 +3,8 @@
 ## ADDED Requirements
 
 ### Requirement: A submit that lacks the pull request's head is refused
-Where the head a submit would send does not hold the current head of the pull
-request open from its branch, the submit SHALL be refused, exit 2, before it
+Where the head a submit would send does not hold the current head of each pull
+request open from its branch, into whichever branch it is, the submit SHALL be refused, exit 2, before it
 edits, pushes, withdraws or marks anything, but for the submitter's own work.
 It SHALL give the count of the commits missing, the first ten by id and
 subject, and say to take them in and submit again. A commit that reaches the
@@ -22,16 +22,20 @@ branch after that read SHALL refuse the push.
 - **WHEN** a commit reaches the pull request's branch after the submit read its head and before it pushes
 - **THEN** the push is refused, the commit stays on the branch, and no head is offered
 
+#### Scenario: A pull request into another branch
+- **WHEN** `unit/x` has a pull request into `bolt/x` with another person's commit on it, and an agent whose worktree lacks that commit submits `unit/x` into `main`
+- **THEN** the submit is refused naming that commit, and nothing is pushed
+
 #### Scenario: One of a group
 - **WHEN** a group submit names two worktrees, and the second lacks its pull request's head
 - **THEN** nothing is pushed for either, and the refusal names the second worktree
 
 ### Requirement: A submitter may rebase its own submitted work
 A submit whose head lacks the pull request's current head SHALL go on where
-sluice's record on that head offers it into the branch in the same
-submitter's name, and the worktree's own branch held that head. The push SHALL
-replace that head alone. Where the record names nobody, or any of these cannot
-be read, the submit SHALL be refused.
+sluice's record of a submit on that head, a refused group act's too, names the
+submitter as sluice would now, or names nobody where it may post no name, and
+the worktree's own branch held that head. The push SHALL replace that head
+alone. Where any of these cannot be read, the submit SHALL be refused.
 
 #### Scenario: A rebased branch
 - **WHEN** an agent submits a branch, rebases or amends it in the same worktree, and submits again
@@ -41,9 +45,26 @@ be read, the submit SHALL be refused.
 - **WHEN** an agent submits a branch, a person pushes a commit to it, and the agent rebases its own copy, which lacks that commit, and submits again
 - **THEN** the submit is refused, naming the person's commit, and the branch on the remote is as it was
 
+#### Scenario: Amended after a refused group submit
+- **WHEN** a group submit is refused for want of a review, and the agent amends one of its branches and submits it alone
+- **THEN** the pull request is at the amended head, and that head is offered
+
+#### Scenario: A submitter named by an address
+- **WHEN** a submitter named `ann@laptop` submits a branch, rebases it in the same worktree and submits again
+- **THEN** the pull request is at the rebased head, and GitHub shows that name nowhere
+
 #### Scenario: Two submitters of one name
 - **WHEN** two people work on `unit/review` in two repositories with no agent named, the first submits a commit, and the second, whose branch never held it, submits another
 - **THEN** the second submit is refused, naming the first one's commit
+
+### Requirement: A submitter with no public name keeps its submission
+A submitter whose name sluice may not post SHALL withdraw and amend, from the
+worktree whose branch held the head, the submission it made there, though the
+submission names its pull request's author. Nobody else SHALL by that.
+
+#### Scenario: Withdrawn by its submitter
+- **WHEN** `ann@laptop` submits a branch and runs `sluice withdraw <id> --as ann@laptop` in its worktree
+- **THEN** the submission is withdrawn, and the same command as `bob@laptop` is refused
 
 ### Requirement: A submit that could not offer its head says so
 Where GitHub refuses sluice's record of a submit after the head was pushed,

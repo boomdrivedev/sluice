@@ -479,6 +479,8 @@ struct Word {
     /// `None` for a submit whose submitter the public may not read.
     by: Option<String>,
     priority: i64,
+    /// Whether a submit gave it, which stands whoever takes an approval back.
+    submit: bool,
 }
 
 /// Why a pull request's latest submission left the queue at its head,
@@ -531,6 +533,7 @@ fn submitted_word(record: Option<&SubmitRecord>, left: Option<&Left>) -> Option<
         .map(|r| Word {
             by: r.by.clone(),
             priority: r.priority,
+            submit: true,
         })
 }
 
@@ -580,6 +583,41 @@ fn approved_word(
         priority: record
             .filter(|r| r.group.is_some() && !r.offers)
             .map_or(0, |r| r.priority),
+        submit: false,
+    })
+}
+
+/// What a request says that left the queue as nothing offered it, where no
+/// review says whose approval went: nobody ever offered it, or its approver
+/// may not push now, whose reviews GitHub's one query does not give.
+const NOTHING_OFFERS: &str = "No submit offers this commit now, and its approvals do not either.";
+
+/// Whose review of `head` took a request out of the queue, in the words of
+/// the request: the last of those whose approval was dismissed, who asked
+/// for changes, or who approved it and may not push now. `offered` is who
+/// the submission names: GitHub's one query gives each reviewer's last
+/// review alone, so a request for changes says of nobody else that they had
+/// approved.
+fn taken_back(reviews: &[Review], head: &str, offered: &str) -> Option<String> {
+    let mut last: BTreeMap<&str, &Review> = BTreeMap::new();
+    for r in reviews.iter().filter(|r| r.state != "COMMENTED") {
+        last.insert(&r.user, r);
+    }
+    let ended = |r: &&Review| match r.state.as_str() {
+        "APPROVED" => !r.may_push,
+        state => matches!(state, "DISMISSED" | "CHANGES_REQUESTED"),
+    };
+    let on_head = last.into_values().filter(|r| r.commit == head);
+    let r = on_head.filter(ended).max_by_key(|r| r.submitted_at)?;
+    let who = &r.user;
+    let approved = || {
+        let mut theirs = reviews.iter().filter(|r| r.user == *who);
+        offered == who || theirs.any(|r| r.state == "APPROVED" && r.commit == head)
+    };
+    Some(match r.state.as_str() {
+        "APPROVED" => format!("The approval by {who} counts no more."),
+        "CHANGES_REQUESTED" if !approved() => format!("{who} asked for changes."),
+        _ => format!("{who} took the approval back."),
     })
 }
 
@@ -637,6 +675,8 @@ pub(super) struct Judged {
     held: bool,
     /// Why its latest submission left at its head, where one did.
     left: Option<Why>,
+    /// Whose approval it left the queue for, where it did, in its words.
+    taken_back: Option<String>,
     /// Whether an act after that leaving brought it back.
     back: bool,
 }
@@ -653,6 +693,8 @@ struct Way<'a> {
     landed_on: bool,
     /// Why its latest submission left at its head, where one did.
     left: Option<Why>,
+    /// Whose approval it left for, where it did for one, in its words.
+    taken_back: Option<&'a str>,
 }
 
 impl Way<'_> {
@@ -773,6 +815,9 @@ pub struct Pulls {
     shown: Mutex<BTreeMap<u64, Shown>>,
     /// Each branch's `pull_requests.log_lines`, as intake last read it.
     log_lines: Mutex<BTreeMap<String, Option<usize>>>,
+    /// Each queued submission of a pull request whose word this process
+    /// read, by branch and number, and whether a submit gave it.
+    worded: Mutex<BTreeMap<(String, u64), bool>>,
     /// What the host keeps of its calls to GitHub, each branch's readings
     /// among them.
     kept: Kept,
@@ -987,6 +1032,7 @@ impl Pulls {
             entries: Mutex::default(),
             shown: Mutex::default(),
             log_lines: Mutex::default(),
+            worded: Mutex::default(),
             kept,
             discovery: chrono::TimeDelta::from_std(discovery).unwrap_or(chrono::TimeDelta::MAX),
             seen: Mutex::default(),
@@ -1362,7 +1408,7 @@ impl Pulls {
         if withdrew {
             status = s.status(branch)?;
         }
-        let log = Line::read_log(&s.seams().state.read(branch)?)?;
+        let mut log = Line::read_log(&s.seams().state.read(branch)?)?;
         // Each open pull request's latest submission, finished or not: a
         // head that landed is never submitted again.
         let open: Vec<String> = pulls
@@ -1406,7 +1452,8 @@ impl Pulls {
             !p.draft
                 && (changed
                     || !kept.requests.contains_key(&p.number)
-                    || waits(p, latest.get(&place(p.number)), &work.borrow()[&p.number]))
+                    || waits(p, latest.get(&place(p.number)), &work.borrow()[&p.number])
+                    || self.unread_word(&t, p, &latest, &work.borrow()[&p.number]))
         });
         if asks {
             match forge.requests(&t.repo, branch) {
@@ -1442,6 +1489,42 @@ impl Pulls {
                     ),
                 ),
             }
+        }
+        // A queued request whose word is gone leaves the queue: once for each
+        // submission this process did not queue, as one that an older sluice
+        // queued with no word, and whenever its reviews were read.
+        let mut gone = false;
+        for p in ours.iter().filter(|p| !p.draft) {
+            let live = latest.get(&place(p.number)).filter(|e| queued_at(e, p));
+            let Some(sub) = live else { continue };
+            let mut work = work.borrow_mut();
+            let r = work
+                .get_mut(&p.number)
+                .expect("a reading of each open request");
+            let known = self.worded.locked().contains_key(&(branch.into(), sub.id));
+            if r.moved || known && r.lists.is_none() {
+                continue;
+            }
+            match self.word_stands(s, forge, &t, &*pushed, sub, p, r) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let own = Requester::Session(sub.from.agent.clone());
+                    // Landing already: it lands, and the next round finds it so.
+                    let left = s.withdraw_on(branch, sub.id, &own)?;
+                    gone |= left.is_ok();
+                    r.missing = None;
+                    r.judged = None;
+                }
+                Err(e) => self.met(
+                    &place(p.number),
+                    format!("whether its word stands is not known: {e:#}"),
+                ),
+            }
+        }
+        if gone {
+            status = s.status(branch)?;
+            log = Line::read_log(&s.seams().state.read(branch)?)?;
+            latest = self.latest_of(s, branch, &open)?;
         }
         // A group is taken whole, before any of it is considered alone.
         let groups = self.take_groups(s, forge, &t, &*pushed, branch, &ours, &latest, &log, &work);
@@ -1637,6 +1720,7 @@ impl Pulls {
                 ours: true,
                 landed_on: self.landed_on(p),
                 left: Some(Why::SentBack),
+                taken_back: None,
             };
             let shown = waiting(&way, &[NEXT_SUBMIT.to_string()], None, queue);
             let report = s.verdict_of(branch, e.id)?;
@@ -1922,6 +2006,7 @@ impl Pulls {
             ours: judged.held,
             landed_on: self.landed_on(p),
             left: judged.left,
+            taken_back: judged.taken_back.as_deref(),
         };
         // Its draft shows the hold, and is not the hold: one GitHub
         // refuses holds it all the same, and the next pass tries again.
@@ -1972,6 +2057,7 @@ impl Pulls {
                 .word
                 .ok_or_else(|| anyhow!("{here} lacks nothing and has no word"))?;
             self.offered_by(p, &word);
+            let submit = word.submit;
             let accepted = s.submit(&SubmitRequest {
                 head: SubmitHead::Worktree(place(p.number)),
                 branch: branch.into(),
@@ -1985,6 +2071,7 @@ impl Pulls {
             })?;
             return Ok(Considered::from(match accepted {
                 Ok(a) => {
+                    self.queued_by(branch, a.id, submit);
                     self.entries.locked().insert(
                         a.id,
                         Entry {
@@ -2123,6 +2210,97 @@ impl Pulls {
         let known = self.known.locked();
         let k = known.get(&place(p.number));
         k.is_some_and(|k| k.landed_on == Some(true))
+    }
+
+    /// Whether this process is yet to read the word of `p`, which the queue
+    /// holds at its head, and what it kept, `r`, does not say it.
+    fn unread_word(
+        &self,
+        t: &Target,
+        p: &Pull,
+        latest: &BTreeMap<String, Submission>,
+        r: &Reading,
+    ) -> bool {
+        let live = latest.get(&place(p.number)).filter(|e| queued_at(e, p));
+        live.is_some_and(|e| {
+            let read = self.worded.locked().contains_key(&(e.branch.clone(), e.id));
+            let offered = || self.record(&e.branch, p, r).is_some_and(|w| w.offers);
+            !read && !(t.conditions.reviews == 0 && offered())
+        })
+    }
+
+    /// Whether `p`, which the queue holds as `sub` at its head, has its word
+    /// still: a submit's, or enough approvals of the head by people who may
+    /// push, and, whichever its word is, as many approvals as the policy
+    /// asks. Read as [`Pulls::judge_ready`] read it when it was queued: an
+    /// act after its submission before this one, and nothing earlier, brought
+    /// it back. An error where GitHub does not say.
+    #[allow(clippy::too_many_arguments)]
+    fn word_stands(
+        &self,
+        s: &Sluice<'_>,
+        forge: &dyn Forge,
+        t: &Target,
+        pushed: &dyn ForgeRefs,
+        sub: &Submission,
+        p: &Pull,
+        r: &mut Reading,
+    ) -> Result<bool> {
+        let here = place(p.number);
+        let branch = &sub.branch;
+        let needed = t.conditions.reviews;
+        let offers = |r: &Reading| self.record(branch, p, r).is_some_and(|w| w.offers);
+        if !offers(r) {
+            self.own_checks(forge, &t.repo, p, r)?;
+        }
+        let landed_on = self.lands_on(s, pushed, p)?;
+        let before = s
+            .before(sub)?
+            .filter(|e| left_unlanded(e) && e.head.0 == p.head);
+        let since = match &before {
+            Some(e) => {
+                let log = Line::read_log(&s.seams().state.read(branch)?)?;
+                let since = self.since_left(forge, &t.repo, p, e, &log, landed_on, r)?;
+                if r.timeline.is_none() {
+                    bail!("{here}'s timeline could not be read");
+                }
+                Some(since)
+            }
+            None => None,
+        };
+        let record = self.record(branch, p, r);
+        let mut word = submitted_word(record.as_ref(), since.as_ref());
+        if word.is_none() || needed > 0 {
+            let reviews = match &r.lists {
+                Some(whole) => whole.reviews.clone(),
+                None => forge
+                    .reviews(&t.repo, p.number)
+                    .with_context(|| format!("reading {here}'s reviews"))?,
+            };
+            if approving(&reviews, &p.head).len() < needed as usize {
+                return Ok(false);
+            }
+            if word.is_none() && !landed_on {
+                let given = approvals_as_word(p, &reviews, needed, since.as_ref());
+                if !given.is_empty() {
+                    let timeline = self.timeline_of(forge, &t.repo, p, r);
+                    let Some(timeline) = timeline else {
+                        bail!("{here}'s timeline could not be read");
+                    };
+                    word = approved_word(&given, needed, timeline.based, record.as_ref());
+                }
+            }
+        }
+        if let Some(word) = &word {
+            self.queued_by(branch, sub.id, word.submit);
+        }
+        Ok(word.is_some())
+    }
+
+    /// Submission `id` of `branch` is queued on a word that a submit gave, or
+    /// approvals did.
+    fn queued_by(&self, branch: &str, id: u64, submit: bool) {
+        self.worded.locked().insert((branch.into(), id), submit);
     }
 
     /// The driver's session of `p` answers in the name of who gave `word`.
@@ -2404,8 +2582,25 @@ impl Pulls {
             word,
             held: false,
             left: since.map(|l| l.why),
+            taken_back: None,
         };
         if judged.back && (judged.word.is_some() || at.is_some()) {
+            return Ok(judged);
+        }
+        // One that left as an approval was taken back is nobody's withdrawal:
+        // it stays out of draft and says what it waits for. Where a submit
+        // is the word and the policy asks for no review, no approval that
+        // goes took it out.
+        let by_approval = needed > 0 || record.as_ref().is_none_or(|r| !r.offers);
+        let short = approving(&reviews, &p.head).len() < needed.max(1) as usize;
+        judged.taken_back = at
+            .filter(|e| by_approval && short && withdrawn_by_another(e).is_none())
+            .filter(|_| judged.left == Some(Why::Withdrawn))
+            .map(|e| {
+                let whose = taken_back(&reviews, &p.head, &e.from.agent);
+                whose.unwrap_or_else(|| NOTHING_OFFERS.to_string())
+            });
+        if judged.taken_back.is_some() {
             return Ok(judged);
         }
         let ours = self.opened_by_sluice(forge, &t.repo, p)?;
@@ -2589,6 +2784,7 @@ impl Pulls {
             // What each lacks: a word while it is held, else a word and its
             // conditions; and who offers it.
             let mut missing = BTreeMap::new();
+            let mut submits = BTreeMap::new();
             for p in by_k.values() {
                 let mut work = work.borrow_mut();
                 let r = work
@@ -2598,6 +2794,7 @@ impl Pulls {
                 let judged = self.judge(s, forge, t, pushed, branch, p, latest, log, r);
                 if let Some(word) = judged.as_ref().ok().and_then(|j| j.word.as_ref()) {
                     self.offered_by(p, word);
+                    submits.insert(p.number, word.submit);
                 }
                 let lacks = judged.map(|j| j.missing);
                 match lacks {
@@ -2646,6 +2843,9 @@ impl Pulls {
                 match s.submit_group(&req)? {
                     Ok(accepted) => {
                         for (a, p) in accepted.iter().zip(by_k.values()) {
+                            if let Some(submit) = submits.get(&p.number) {
+                                self.queued_by(branch, a.id, *submit);
+                            }
                             self.entries.locked().insert(
                                 a.id,
                                 Entry {
@@ -2847,7 +3047,12 @@ impl Pulls {
             launch: None,
         };
         let accepted = match s.submit_group(&req)? {
-            Ok(accepted) => accepted,
+            Ok(accepted) => {
+                for a in &accepted {
+                    self.queued_by(branch, a.id, true);
+                }
+                accepted
+            }
             Err(refused) => {
                 // Refused by the branch since it was read: left drafts, as
                 // any refused act leaves them, each refusal its worktree's.
@@ -3421,6 +3626,11 @@ fn withdrawer(by: &str) -> String {
     }
 }
 
+/// Whether the queue holds `e` at `p`'s head.
+fn queued_at(e: &Submission, p: &Pull) -> bool {
+    !e.state.is_out() && e.head.0 == p.head
+}
+
 /// Out of the queue without landing: withdrawn, blamed or conflicting;
 /// never withdrawn for a hand-over of intake, which is none of these and
 /// holds no request: whichever host holds the mark takes it in again as its
@@ -3678,7 +3888,12 @@ fn waiting_words(way: &Way<'_>, missing: &[String]) -> (String, Vec<String>, Vec
             })
             .collect();
         let submit = way.submit();
-        let offer = if says(A_SUBMIT) {
+        let offer = if let Some(taken) = way.taken_back {
+            Some(match way.landed_on {
+                true => format!("{taken} It waits for a submit."),
+                false => format!("{taken} It waits for a new approval or a submit."),
+            })
+        } else if says(A_SUBMIT) {
             Some(format!(
                 "Nobody submitted this commit into {branch}. It is from a branch that sluice \
                  lands on, so an approval does not offer it: sluice takes it once {submit} runs."
@@ -4699,6 +4914,64 @@ impl crate::PullRequests for Pulls {
         };
         let word = approved_word(&given, t.conditions.reviews, based, None);
         Ok(word.is_none().then_some(A_WORD))
+    }
+
+    /// Each pull request's word is read afresh, but where a submit gave it
+    /// and the policy asks for no review: nobody takes that word back at
+    /// GitHub.
+    fn may_land(
+        &self,
+        seams: Seams<'_>,
+        clock: &dyn Clock,
+        branch: &str,
+        subs: &[&Submission],
+    ) -> Result<()> {
+        let s = Sluice::new(seams, clock).as_peer(self.peer.clone());
+        let requests: Vec<(u64, &Submission)> = subs
+            .iter()
+            .filter_map(|e| Some((number(&e.from.worktree)?, *e)))
+            .collect();
+        if requests.is_empty() {
+            return Ok(());
+        }
+        let Some(t) = self.target(&s, branch)? else {
+            return Ok(());
+        };
+        let submitted = |e: &Submission| {
+            let worded = self.worded.locked();
+            t.conditions.reviews == 0 && worded.get(&(branch.to_string(), e.id)) == Some(&true)
+        };
+        for (n, sub) in requests.into_iter().filter(|(_, e)| !submitted(e)) {
+            let forge = self.forge(branch)?;
+            let known = self.known.locked().get(&place(n)).map(|k| k.pull.clone());
+            let p = match known.filter(|p| p.head == sub.head.0) {
+                Some(p) => p,
+                None => forge
+                    .pull(&t.repo, n)?
+                    .filter(|p| p.head == sub.head.0)
+                    .ok_or_else(|| anyhow!("#{n} is not at the head that was tested"))?,
+            };
+            let kept = self.kept.readings(&t.repo, branch).requests.remove(&n);
+            let mut r = kept
+                .map(|r| Reading {
+                    posted_on: r.posted_on,
+                    posted: r.posted,
+                    ..Reading::default()
+                })
+                .unwrap_or_default();
+            let pushed = self.pushed(&t.remote)?;
+            let stands = self
+                .word_stands(&s, forge, &t, &*pushed, sub, &p, &mut r)
+                .with_context(|| format!("whether #{n}'s word stands is not known"))?;
+            if !stands {
+                // The next intake asks at once, reads its word again, and
+                // takes it out.
+                self.worded.locked().remove(&(branch.into(), sub.id));
+                self.kept.moved(&t.repo, branch, clock.now())?;
+                bail!("#{n} has no word any more: its approvals no longer count to enough");
+            }
+        }
+        Ok(())
     }
 
     /// By the reflog of the session's own branch, which held the head, and
@@ -5895,6 +6168,7 @@ impl Pulls {
             ours: self.opened_by_sluice(forge, &e.repo, &p)?,
             landed_on: self.landed_on(&p),
             left: Some(Why::SentBack),
+            taken_back: None,
         };
         if let Some(body) = comment(&way, &outcome, &names) {
             reading(&mut |r| self.comment_once(forge, &e.repo, e.number, &n.id, &body, r))?;
@@ -7148,6 +7422,7 @@ mod tests {
             ours: false,
             landed_on: false,
             left: None,
+            taken_back: None,
         }
     }
 
@@ -8058,6 +8333,43 @@ mod tests {
         assert_eq!(submitted_word(Some(&refused), None), None);
         let alone = approved_word(&given, 1, None, Some(&a_record(None))).unwrap();
         assert_eq!(alone.priority, 0);
+    }
+
+    /// Who took a request out of the queue: the last whose approval of its
+    /// head ended, whichever way, and nobody while each stands. A request
+    /// for changes says that its author approved before only where that is
+    /// known.
+    #[test]
+    fn the_last_approval_to_end_says_whose_it_was() {
+        let of = |user: &str, state: &str, m: u32| Review {
+            user: user.into(),
+            state: state.into(),
+            commit: "h".into(),
+            submitted_at: Some(format!("2026-11-06T21:{m:02}:00Z").parse().unwrap()),
+            may_push: user != "reader",
+        };
+        let said = |reviews: &[Review]| taken_back(reviews, "h", "ann");
+        assert_eq!(
+            said(&[of("ann", "APPROVED", 1), of("bob", "COMMENTED", 2)]),
+            None
+        );
+        let back = Some("ann took the approval back.".to_string());
+        let ann = of("ann", "DISMISSED", 1);
+        assert_eq!(said(&[ann.clone(), of("bob", "APPROVED", 2)]), back);
+        assert_eq!(said(&[of("ann", "CHANGES_REQUESTED", 1)]), back);
+        let bob = of("bob", "CHANGES_REQUESTED", 2);
+        let asked = Some("bob asked for changes.".to_string());
+        assert_eq!(said(&[ann, bob.clone()]), asked);
+        let before = of("bob", "APPROVED", 1);
+        let bobs = Some("bob took the approval back.".to_string());
+        assert_eq!(said(&[before, bob.clone()]), bobs);
+        let reader = Some("The approval by reader counts no more.".to_string());
+        assert_eq!(said(&[of("reader", "APPROVED", 1)]), reader);
+        let older = Review {
+            commit: "g".into(),
+            ..bob
+        };
+        assert_eq!(said(&[older]), None);
     }
 
     /// Pull request 4 into main from `unit/a`, out of draft at `head`.

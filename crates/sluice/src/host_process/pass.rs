@@ -18,6 +18,7 @@ use std::sync::atomic::Ordering;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sluice_core::preview::Dropped;
+use sluice_core::records::Submission;
 use sluice_core::session::Abandoned;
 use sluice_core::{Clock, Sluice, Step};
 use sluice_seams::Rev;
@@ -199,13 +200,14 @@ pub fn pass(
                 .get(branch)
                 .is_none_or(|at| clock.now() - *at >= every);
         let held_due = |_: &str| held_due;
+        let may_land = |subs: &[&Submission]| pulls.may_land(seams, clock, branch, subs);
         let ran = s.in_play(branch).and_then(|in_play| match in_play {
             false if held_due(branch) => {
                 kept.held.insert(branch.clone(), clock.now());
-                s.round(branch).map(Some)
+                s.round_landing(branch, false, &may_land).map(Some)
             }
             false => Ok(None),
-            true => s.round(branch).map(Some),
+            true => s.round_landing(branch, false, &may_land).map(Some),
         });
         let round = match ran {
             Ok(round) => {
@@ -495,7 +497,8 @@ pub fn step(
             .iter()
             .map(|c| c.line(branch)),
     );
-    let round = s.asked_round(branch)?;
+    let may_land = |subs: &[&Submission]| pulls.may_land(s.seams(), clock, branch, subs);
+    let round = s.round_landing(branch, true, &may_land)?;
     if round.step == Step::Stepped {
         for c in &crate::settle(pulls, s, clock, branch).causes {
             let line = c.line(branch);

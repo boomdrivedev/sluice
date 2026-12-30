@@ -32,7 +32,8 @@ Rules: `a-ready-pull-request-is-its-persons-standing-offer@5b5666c28e93`,
 - One place that says whether a head was offered, which no author of a
   request can write, and which each host reads alike.
 - No read of GitHub that intake does not make today, but for a request that
-  waits with no word.
+  waits with no word, for a queued one whose word a host has not read yet, and
+  for one read of the approvals before a merge that rests on them.
 
 **Non-Goals:**
 
@@ -48,12 +49,13 @@ A submit posts a check run on the head, named `sluice / submit into
 <branch>`, ended neutral, titled `submitted by <who>`. Its summary ends
 with one hidden block:
 
-`<!-- sluice:submit {"head":"…","into":"main","by":"crw-1","priority":0,"group":null,"offers":true} -->`
+`<!-- sluice:submit {"request":12,"head":"…","into":"main","by":"crw-1","priority":0,"group":null,"offers":true} -->`
 
 `group` is `{"id":"…","place":1,"of":3}` for one of a group. The host that
 takes the requests in reads it with the reads it makes already, and only
-from a run that sluice's app posted. A word counts where its `head` and
-`into` are the request's.
+from a run that sluice's app posted. A word counts where its `request`,
+`head` and `into` are the request's own: a check stands on a commit, and a
+second request from the same branch can have the same commit.
 
 Everybody who can read the repository reads this check. `by` is the name
 that the submitter has on requests today, and never an e-mail address, a path
@@ -108,7 +110,10 @@ A group act writes each word with `"offers":false` first. Once every
 condition holds, it writes them again with `"offers":true` before it marks
 any ready. An act that is refused, or that ends on an error, leaves
 `"offers":false`. The record still binds the group, so that no round takes
-one of them alone, and each needs an approval as its word.
+one of them alone, and each needs an approval as its word. A submission that
+one of them had at that head before the act does not unbind it. One made
+before the act is known by its record, which names no group act, or by its
+time, which is before the one in the group's id.
 
 ### 3. What a word is, for one request
 
@@ -159,6 +164,42 @@ timeline cannot be read, names no actor, or goes back less far than the
 submission. sluice's own draft mark is the app's, so it never reads as a
 person's.
 
+The last act between those two times decides, and a ready mark or a
+`reopened` event is one too. A request closed and opened again between two
+askings never left the queue by it, so what took it out later is a
+withdrawal.
+
+**An approval that is taken back.** The count of approvals decides: those of
+this head, by people who may push, that stand now. A dismissed approval,
+whoever dismissed it, one that a later request for changes by the same person
+follows, and one whose giver may no longer push do not count.
+
+- Where a submit is the word and the policy asks for no review, an approval
+  that goes changes nothing. Where the policy asks for reviews, a count below
+  them takes the request out, also where a submit is the word.
+- Where enough approvals still count, the request stays in, in its place.
+- The count is read at each asking that reads the request, and once more right
+  before the landing is written. The round asks the driver of the pull
+  requests there, after its last ask of the branch's remote; a landing that
+  the forge refused is asked for again before each push of it. Where GitHub
+  does not answer, nothing is written, and the next round asks again. Once the
+  landing is written nothing takes it back but a revert.
+- It leaves as a withdrawal does, and so does the treatment of the combination
+  it stands in. There is no blame, no comment and no draft mark. Its check
+  reads as one with no word does, and its summary says `Ann took the approval
+  back. It waits for a new approval or a submit.` Only these two bring it back.
+
+Nothing is stored of why it left. A request whose submission was withdrawn as
+its own agent, whose word can only have been approvals or whose policy asks
+for them, and whose approvals count to too few now, reads as one whose
+approval was taken back. The one query gives each person's last review alone,
+and only of those who may push, so the words name who took it back where the
+reviews say so, and else say that nothing offers the commit.
+
+**A request queued before this version.** A process reads the word of each
+queued submission once, where it did not queue it itself, and takes out one
+with none. What a process read is kept in its memory alone.
+
 Time is GitHub's for each act, as it is today. A submit's act is the ready
 mark that sluice's app made after the submission left: only a submit makes
 one, and `mark_ready` makes it again until GitHub's time is late enough. So
@@ -182,8 +223,9 @@ and waits by its check, also where a submit updated it.
 
 ### 6. A submit that lacks the request's head
 
-`opening` fetches each open request's head, as intake does, and asks whether
-the submitted head holds it. Where one does not, the act is refused before
+`opening` fetches the head of each request open from the branch, into
+whichever branch it is, since the push moves them all, and asks whether the
+submitted head holds it. Where one does not, the act is refused before
 the first description or push, with the count and the first ten commits by
 id and subject, and the way on: take them in, then submit again. The push
 carries the request's head as its lease (`push`'s `lease`), so a commit that
@@ -194,9 +236,10 @@ The refusal protects commits that somebody else pushed. So a submitter may
 rebase or amend its own work: where the head submitted does not hold the
 request's, the submit still goes on if all of these hold.
 
-1. The request's present head carries a submit's record that offers it into
-   this branch.
-2. That record's `by` is the submitter's name now; null is nobody's.
+1. The request's present head carries a submit's record, of whichever request
+   and branch, and of a group act that was refused too.
+2. That record's `by` is the submitter's name now, or null where the public may
+   not read that name.
 3. The worktree's own branch held that head, as its reflog says.
 
 The push then has that head as its lease. The third is there because a
@@ -205,6 +248,11 @@ branch would have one name, and the first two alone would let one overwrite
 what the other submitted. A commit pushed past sluice has no record, so it is
 never overwritten. Where any of the three cannot be read, the submit is
 refused.
+
+A submission whose record names nobody is in its request's author's name. Its
+submitter withdraws or amends it all the same, from the worktree: where the
+session's name is one the public may not read, its branch is the request's and
+held the head, and the record there names nobody, the act is its own.
 
 ### 7. A description that a person wrote
 
@@ -233,6 +281,18 @@ is then not enough, since another host may have posted since.
 - [A host with an older sluice submits and writes no word] → The request
   waits, its check says for what, and a submit from a newer host offers it.
   The notes say to update each host that submits.
+- [The host that leads a branch has an older sluice] → It still lands a request
+  with no word. The notes say to update the host that leads first.
+- [A request that an older sluice queued with no word] → It leaves the queue at
+  the first pass of the new one, and a submit or an approval offers it.
+- [An agent rebases or amends work that an older sluice submitted] → Its head
+  has no record, so the submit is refused, naming the agent's own commits. The
+  notes give the way on: take that head in, as with `git merge`, and submit.
+- [GitHub does not answer the read before a merge] → The branch's round writes
+  nothing until it does. The host's log says why.
+- [A landing written and not yet pushed, or refused by the forge] → The first is
+  pushed, whoever takes an approval back in that moment. The second is read
+  again before each push.
 - [Who holds the app's credential can post a word] → That holder can push the
   branch today. The credential is given only to the team's hosts.
 - [One more check shows on each submitted head] → It is neutral, says who

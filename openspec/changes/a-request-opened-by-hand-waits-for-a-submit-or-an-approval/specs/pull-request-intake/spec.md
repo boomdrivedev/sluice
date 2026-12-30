@@ -5,8 +5,8 @@
 ### Requirement: A pull request waits for a word for its head
 A word SHALL be a submit that offered the head into that branch, or an
 approval of that head by somebody who may push, as many as `reviews` where it
-asks for more than one. A word SHALL stand for that head into that branch
-alone, whoever opened the pull request, and SHALL stand while the pull
+asks for more than one. A word SHALL stand for that pull request at that head
+into that branch alone, whoever opened the pull request, and SHALL stand while the pull
 request waits for a review or another system's check. While there is none,
 sluice's check SHALL say so (`a-ready-pull-request-is-its-persons-standing-offer@5b5666c28e93`).
 
@@ -30,17 +30,21 @@ sluice's check SHALL say so (`a-ready-pull-request-is-its-persons-standing-offer
 - **WHEN** a submit offered a pull request's head into `main`, and a person sets its base to `bolt/x`, which takes pull requests
 - **THEN** no round of `bolt/x` submits it until a submit offers it into `bolt/x`, or somebody who may push approves it after the change of base
 
+#### Scenario: A second pull request at the same head
+- **WHEN** a submitted pull request is withdrawn and closed, and somebody opens another from the same branch at the same head
+- **THEN** no round submits the second until a submit offers it, or somebody who may push approves it
+
 #### Scenario: Ready marked on a new head
 - **WHEN** a pull request's offered head is followed by a commit that no submit pushed, and a person marks it ready for review
 - **THEN** no round submits it until that commit has a word
 
 ### Requirement: A submit's word is read from sluice's own check
 A submit SHALL write its word on the head as a check run of sluice's app,
-`sluice / submit into <branch>`, which ends neutral and holds the head, the
-branch, who submitted, the priority and the group. The host that takes the
-branch's pull requests in SHALL read a submit's word from such a run alone,
-posted by sluice's app, whichever host submitted. Nothing in a description
-SHALL decide who submitted, the priority or the group (`a-ready-pull-request-is-its-persons-standing-offer@5b5666c28e93`).
+`sluice / submit into <branch>`, neutral, which holds the pull request, the
+head, the branch, who submitted, the priority and the group. The host that
+takes the branch's pull requests in SHALL read a submit's word from such a run
+alone, whichever host submitted. Nothing in a description SHALL decide who
+submitted, the priority or the group (`a-ready-pull-request-is-its-persons-standing-offer@5b5666c28e93`).
 
 #### Scenario: Submitted on another host
 - **WHEN** host `b` leads `main`, and `sluice submit main --no-wait` on host `a` opens `#12`, its conditions holding
@@ -72,7 +76,8 @@ it. Only a submit SHALL offer it, and its approvals SHALL still count toward
 Where a pull request's submission left the queue with no verdict, sluice SHALL
 read from GitHub's timeline whether anybody but its app turned the pull
 request into a draft, or closed it, after it was submitted and before the
-submission left. One turned into a draft SHALL come back on a ready mark by
+submission left, where it was not marked ready or opened again before then.
+One turned into a draft SHALL come back on a ready mark by
 somebody who may push. One closed SHALL keep its word. Any other, and one
 whose timeline does not say, SHALL be taken as withdrawn.
 
@@ -84,9 +89,64 @@ whose timeline does not say, SHALL be taken as withdrawn.
 - **WHEN** a person closes a queued pull request that a submit offered, its submission is withdrawn, and the person opens it again at the same head, ready for review
 - **THEN** the next round submits it once its conditions hold
 
+#### Scenario: Closed and opened again before sluice asked
+- **WHEN** a person closes a queued pull request and opens it again between two askings, and its own agent withdraws it later
+- **THEN** no round submits it until a submit offers it, or somebody who may push approves it
+
 #### Scenario: The timeline cannot be read
 - **WHEN** a person turns a queued pull request into a draft and marks it ready again, and GitHub refuses its timeline
 - **THEN** no round submits it until a submit offers it, or somebody who may push approves it
+
+### Requirement: An approval taken back takes its pull request out
+A queued pull request SHALL leave the queue, as a withdrawal does, once fewer
+approvals of its head count than `reviews`, or once no submit and no approval
+offers it. An approval SHALL count while it is not dismissed, no later request
+for changes by the same person follows it, and that person may push. The pull
+request SHALL stay out of draft, SHALL be blamed for nothing, and SHALL come
+back only by a new approval or a submit.
+
+#### Scenario: The only approval dismissed
+- **WHEN** `reviews = 0`, an approval alone offered a queued pull request, and it is dismissed
+- **THEN** the pull request leaves the queue, stays open and out of draft, its `sluice` check reads `waiting: needs a submit or an approval` and says who took the approval back, and neither a ready mark nor a reopening brings it back
+
+#### Scenario: Changes requested after the approval
+- **WHEN** the person who approved a queued pull request then requests changes on it
+- **THEN** it leaves the queue as one whose approval was dismissed
+
+#### Scenario: One of two, with one asked for
+- **WHEN** `reviews = 1`, two people approved a queued pull request, and one approval is dismissed
+- **THEN** the pull request stays in the queue, in its place
+
+#### Scenario: One of two, with two asked for
+- **WHEN** `reviews = 2`, and one of the two approvals is dismissed
+- **THEN** the pull request leaves the queue, and one new approval brings it back
+
+#### Scenario: A submit with no review asked for
+- **WHEN** `reviews = 0`, a submit offered a queued pull request, and an approval of it is dismissed
+- **THEN** it stays in the queue and lands, and no review is read before it does
+
+### Requirement: The approvals are counted right before the merge
+sluice SHALL read the approvals that a queued pull request's landing rests on
+again right before it writes that landing. Where too few count, or GitHub does
+not answer, it SHALL land nothing; where GitHub does not answer, it SHALL ask
+again, and SHALL NOT go by what it read before.
+
+#### Scenario: Dismissed right before the merge
+- **WHEN** the approval is dismissed after sluice last read the pull requests, and its combination has passed
+- **THEN** nothing lands, and the pull request leaves the queue
+
+#### Scenario: GitHub does not answer right before the merge
+- **WHEN** GitHub refuses the read of the approvals before the landing is written
+- **THEN** nothing lands until GitHub answers, and it then lands where the approvals still count
+
+### Requirement: A pull request queued with no word leaves the queue
+A host SHALL read the word of each queued pull request that it did not queue
+itself once, and SHALL take out of the queue, as a withdrawal does, one whose
+head has none.
+
+#### Scenario: Queued by an older sluice
+- **WHEN** an older sluice queued a ready pull request that no submit offered and nobody approved, and the host that leads its branch starts with this one
+- **THEN** it leaves the queue at the first pass, nothing of it lands, and its `sluice` check reads `waiting: needs a submit or an approval`
 
 ### Requirement: What a submit posts names no computer
 Sluice's record of a submit SHALL name the submitter as its requests do, and

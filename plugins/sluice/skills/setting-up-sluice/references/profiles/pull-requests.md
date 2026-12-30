@@ -75,6 +75,12 @@ log_lines = 40               # optional: post the end of a failed test's output
   of draft. Withdrawn, whoever withdrew it, only a new submit or a new
   approval brings it back, and its check names who withdrew it:
   `waiting: withdrawn by the operator`.
+- An approval that is dismissed, that a request for changes by the same person
+  follows, or whose author may no longer push stops counting. With fewer left
+  than `reviews`, or with no approval and no submit, the pull request leaves
+  the queue, stays out of draft, and waits for a new approval or a submit.
+  sluice counts once more right before it merges, and waits where GitHub
+  doesn't answer.
 - Where several hosts reach the branch, the host that leads it takes its
   pull requests in. Every other host asks GitHub nothing
   of them and withdraws nothing, and `sluice status` there shows the
@@ -97,8 +103,11 @@ log_lines = 40               # optional: post the end of a failed test's output
   check` says so.
 - Pull requests from forks are never taken.
 - Pull requests already open when the host moves to this sluice wait once for
-  a submit or an approval. Update sluice on each host that submits: an older
-  one offers nothing.
+  a submit or an approval, those in the queue too. Update the host that leads
+  the branch first, since an older sluice there merges what nobody offered,
+  then each host that submits: an older one offers nothing. An agent that
+  rebases or amends what it submitted before the update is refused: it merges
+  the pull request's branch into its worktree and submits again.
 
 ## Who notices them
 

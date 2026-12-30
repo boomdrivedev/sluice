@@ -400,8 +400,9 @@ enum Decided {
     /// The branch's landing the forge refused is held: nothing was formed,
     /// started or landed.
     Refused,
-    /// The approvals of a manual branch's queued heads could not be read:
-    /// nothing was started, dropped, landed or written (design.md D4).
+    /// The approvals of a manual branch's queued heads could not be read, or
+    /// what a landing would land may not land now: nothing was started,
+    /// dropped, landed or written (design.md D4).
     Unapproved,
     /// Its ask before writing a combination or a landing brought a
     /// revision or records other than those it decided on: nothing was
@@ -426,6 +427,11 @@ pub enum Wait {
     /// bound or more ago: asked once, before the claim lapses.
     Claim,
 }
+
+/// Asked of the submissions of a landing right before a round writes it, and
+/// again before it pushes one that the forge refused: an error says why they
+/// do not land now, and the round lands nothing.
+pub type MayLand<'o> = &'o dyn Fn(&[&Submission]) -> Result<()>;
 
 /// What a round's asks of the branch's remote came to.
 #[derive(Clone, Copy, Debug, Default)]
@@ -560,7 +566,13 @@ impl Sluice<'_> {
     /// finds to do, and decides on what the ask brought
     /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
     pub fn asked_round(&self, branch: &str) -> Result<Round> {
-        self.round_of(branch, true)
+        self.round_of(branch, true, &|_| Ok(()))
+    }
+
+    /// [`Sluice::round`], or [`Sluice::asked_round`] where `asked`, landing
+    /// only what `may_land` lets land.
+    pub fn round_landing(&self, branch: &str, asked: bool, may_land: MayLand<'_>) -> Result<Round> {
+        self.round_of(branch, asked, may_land)
     }
 
     /// One round of `branch`'s work, first releasing every session place
@@ -572,11 +584,11 @@ impl Sluice<'_> {
     /// or a landing, pushes a landing, or waits on another host or system
     /// ([`Sluice::waits_on`]).
     pub fn round(&self, branch: &str) -> Result<Round> {
-        self.round_of(branch, false)
+        self.round_of(branch, false, &|_| Ok(()))
     }
 
     /// [`Sluice::round`], asking the branch's remote first where `asked`.
-    fn round_of(&self, branch: &str, asked: bool) -> Result<Round> {
+    fn round_of(&self, branch: &str, asked: bool, may_land: MayLand<'_>) -> Result<Round> {
         // A round reads afresh, never as the host holds the branch since
         // another process's ask.
         if self.held {
@@ -600,7 +612,7 @@ impl Sluice<'_> {
             ),
         };
         let mut releases = Releases::of(ReleasedBy::Round);
-        let step = self.step_locked(branch, asked, &round, &mut releases)?;
+        let step = self.step_locked(branch, asked, may_land, &round, &mut releases)?;
         let held = match step {
             Step::Held => self.read_line(branch)?.doc.held,
             _ => None,
@@ -627,6 +639,7 @@ impl Sluice<'_> {
         &self,
         branch: &str,
         asked: bool,
+        may_land: MayLand<'_>,
         round: &tracing::Span,
         releases: &mut Releases,
     ) -> Result<Step> {
@@ -635,7 +648,7 @@ impl Sluice<'_> {
             return Ok(Step::Busy);
         };
         let mut met = None;
-        let stepped = match self.step_held(branch, asked, round, releases, &mut met) {
+        let stepped = match self.step_held(branch, asked, may_land, round, releases, &mut met) {
             Err(e) if e.is::<Unsettled>() => {
                 round.record("sluice.step", "contended");
                 Ok(Step::Contended)
@@ -678,6 +691,7 @@ impl Sluice<'_> {
         &self,
         branch: &str,
         asked: bool,
+        may_land: MayLand<'_>,
         round: &tracing::Span,
         releases: &mut Releases,
         met: &mut Option<anyhow::Error>,
@@ -713,7 +727,7 @@ impl Sluice<'_> {
         // decides nothing: it claims no run while one stands
         // (`a-host-claims-no-run-while-a-place-it-left-stands`), and the
         // next round goes on releasing.
-        if info_span!("sluice.recover").in_scope(|| self.recover(branch, releases))? {
+        if info_span!("sluice.recover").in_scope(|| self.recover(branch, releases, may_land))? {
             round.record("sluice.step", "releasing");
             return Ok(Step::Stepped);
         }
@@ -738,7 +752,7 @@ impl Sluice<'_> {
         info_span!("sluice.takes").in_scope(|| self.take_base(branch))?;
         let decided = loop {
             match info_span!("sluice.decide")
-                .in_scope(|| self.decide(branch, &mut asks, releases))?
+                .in_scope(|| self.decide(branch, &mut asks, releases, may_land))?
             {
                 // Asked now, it decides once more on what the ask brought,
                 // and asks no more.
@@ -787,7 +801,7 @@ impl Sluice<'_> {
             Decided::Again => unreachable!("a round decides again until it decides"),
         };
         info_span!("sluice.perform")
-            .in_scope(|| self.perform(branch, Some(&unmet), parts, releases))?;
+            .in_scope(|| self.perform(branch, Some(&unmet), parts, releases, may_land))?;
         if !self.begins(branch)? {
             round.record("sluice.step", "elsewhere");
             return Ok(Step::Led);
@@ -1323,11 +1337,16 @@ impl Sluice<'_> {
     /// stands that no round has tried: one whose release failed before is
     /// tried again after the round's decision. Whether the step ran and
     /// left one so, when nothing is started or decided.
-    fn recover(&self, branch: &str, releases: &mut Releases) -> Result<bool> {
+    fn recover(
+        &self,
+        branch: &str,
+        releases: &mut Releases,
+        may_land: MayLand<'_>,
+    ) -> Result<bool> {
         if self.untried(&self.read_line(branch)?, releases)? {
             self.release_round(branch, releases)?;
         }
-        self.perform_rest(branch, None, Parts::new(), releases)?;
+        self.perform_rest(branch, None, Parts::new(), releases, may_land)?;
         Ok(releases.ran && releases.left)
     }
 
@@ -1343,9 +1362,10 @@ impl Sluice<'_> {
         unmet: Option<&Unmet>,
         parts: Parts,
         releases: &mut Releases,
+        may_land: MayLand<'_>,
     ) -> Result<()> {
         self.release_round(branch, releases)?;
-        self.perform_rest(branch, unmet, parts, releases)
+        self.perform_rest(branch, unmet, parts, releases, may_land)
     }
 
     /// A round's landing, outcomes, starts and dispatches, after its
@@ -1363,12 +1383,13 @@ impl Sluice<'_> {
         unmet: Option<&Unmet>,
         parts: Parts,
         releases: &mut Releases,
+        may_land: MayLand<'_>,
     ) -> Result<()> {
         // An ended run's checkout is released, and the run closed, before
         // its combination's landing takes its record out of the branch's.
         if !self.closes_before_landing(&self.read_line(branch)?, releases)? {
             // A landing whose end waits stays open, and the rest goes on.
-            if self.perform_landing(branch).or_waits()? == Some(false) {
+            if self.perform_landing(branch, may_land).or_waits()? == Some(false) {
                 return Ok(());
             }
         }
@@ -1632,6 +1653,29 @@ impl Sluice<'_> {
         self.seams.checkout.gone(place).unwrap_or(false)
     }
 
+    /// Whether the landing that `line` holds, if one, may land, as `may_land`
+    /// says of its submissions; one that may not is said in the host's log.
+    fn may_land(&self, branch: &str, line: &Line, may_land: MayLand<'_>) -> bool {
+        let Some(landing) = &line.doc.landing else {
+            return true;
+        };
+        let subs: Vec<&Submission> = landing
+            .ids
+            .iter()
+            .filter_map(|id| line.subs.get(id))
+            .collect();
+        match may_land(&subs) {
+            Ok(()) => true,
+            Err(why) => {
+                warn!(
+                    sluice.branch = branch,
+                    "nothing is landed on {branch} now: {why:#}"
+                );
+                false
+            }
+        }
+    }
+
     /// Move the branch from exactly the revision the landing was formed on;
     /// a branch found elsewhere refuses the landing, which is reported and
     /// never retried
@@ -1653,7 +1697,7 @@ impl Sluice<'_> {
     /// its round ends there.
     ///
     /// [`State::held_pushed`]: sluice_seams::State::held_pushed
-    fn perform_landing(&self, branch: &str) -> Result<bool> {
+    fn perform_landing(&self, branch: &str, may_land: MayLand<'_>) -> Result<bool> {
         let mut line = self.read_line(branch)?;
         let Some(intent) = line.doc.landing.clone() else {
             return Ok(true);
@@ -1712,6 +1756,11 @@ impl Sluice<'_> {
             if line.left_landing().is_some() {
                 return self.drop_landing(branch).map(|()| true);
             }
+        }
+        // One that the forge refused is no landing yet: what it would land
+        // is asked for again before each push of it.
+        if intent.refused.is_some() && !self.may_land(branch, &line, may_land) {
+            return Ok(true);
         }
         let found = self.seams.branch.held(branch)?;
         // The push that this round makes, where it makes one.
@@ -3359,7 +3408,13 @@ impl Sluice<'_> {
     /// Where the round's release step has run, in `releases`, and this
     /// decision leaves a checkout for the next, it claims no run for this
     /// host (`a-host-claims-no-run-while-a-place-it-left-stands@f8be9df479a4`).
-    fn decide(&self, branch: &str, asks: &mut Asks, releases: &Releases) -> Result<Decided> {
+    fn decide(
+        &self,
+        branch: &str,
+        asks: &mut Asks,
+        releases: &Releases,
+        may_land: MayLand<'_>,
+    ) -> Result<Decided> {
         let mut line = self.read_line(branch)?;
         let now = self.now();
         // The branch's revision as the host holds it, read once a round.
@@ -3629,6 +3684,11 @@ impl Sluice<'_> {
                 );
                 return Ok(Decided::Again);
             }
+        }
+        // Asked last, right before the landing is written: nothing takes one
+        // back once it is.
+        if !self.may_land(branch, &line, may_land) {
+            return Ok(Decided::Unapproved);
         }
         let queued = line.subs.values().filter(|s| !s.state.is_out()).count() as u64;
         let written = matches!(self.write(&line)?, Written::Written(_));
@@ -10774,6 +10834,7 @@ mod tests {
                 "main",
                 &mut Asks::default(),
                 &Releases::of(ReleasedBy::Round),
+                &|_| Ok(()),
             )
             .unwrap()
         else {
@@ -10787,6 +10848,7 @@ mod tests {
             Some(&unmet),
             parts,
             &mut Releases::of(ReleasedBy::Round),
+            &|_| Ok(()),
         )
         .unwrap();
         drop(lock);
@@ -11071,6 +11133,7 @@ mod tests {
                 "main",
                 &mut Asks::default(),
                 &Releases::of(ReleasedBy::Round),
+                &|_| Ok(()),
             )
             .unwrap()
         else {
@@ -11092,7 +11155,7 @@ mod tests {
         assert_eq!(f.world.live_runs(), 2, "#2's and #3's");
 
         let mut releases = Releases::of(ReleasedBy::Round);
-        s.perform("main", Some(&unmet), parts, &mut releases)
+        s.perform("main", Some(&unmet), parts, &mut releases, &|_| Ok(()))
             .unwrap();
         drop(lock);
         assert!(releases.outcomes.is_empty(), "{:?}", releases.outcomes);
@@ -11213,6 +11276,7 @@ mod tests {
                 "main",
                 &mut Asks::default(),
                 &Releases::of(ReleasedBy::Round),
+                &|_| Ok(()),
             )
             .unwrap()
         else {

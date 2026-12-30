@@ -1383,6 +1383,20 @@ pub trait PullRequests {
         Ok(Intake::default())
     }
 
+    /// Whether `subs`, a landing of `branch`, may land now, asked right before
+    /// it is written: an error where a pull request of them has no word any
+    /// more, and where that cannot be read. One with no word leaves the
+    /// queue at the next intake.
+    fn may_land(
+        &self,
+        _seams: Seams<'_>,
+        _clock: &dyn Clock,
+        _branch: &str,
+        _subs: &[&Submission],
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Whether another host keeps `branch` on its remote and takes its pull
     /// requests in, as this process last found it, by its intake or by
     /// following a request into it.

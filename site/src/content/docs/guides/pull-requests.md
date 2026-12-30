@@ -107,12 +107,33 @@ takes. These end it:
   needs a submit into that branch, or an approval given after the change.
 - **A withdrawal.** After `sluice withdraw`, it needs a new submit or a new
   approval, whoever withdrew it.
+- **An approval taken back.** See the next section.
 - **A failure, a conflict or a move to draft.** A new submit or a new
   approval brings it back at the same commit. So does somebody who may push
   marking it ready for review.
 
 Closing a pull request doesn't end its offer: opened again at the same
 commit, it goes on.
+
+### An approval that is taken back
+
+sluice counts the approvals of the latest commit that stand now. One no
+longer counts once somebody dismisses it, once its author requests changes, or
+once its author may no longer push to the repository. When too few are left,
+the pull request leaves the queue. It stays open and ready, nothing is blamed,
+and its check says who took the approval back. A new approval or a submit
+brings it in again; a ready mark or a reopening doesn't.
+
+- Where `reviews` asks for approvals, fewer than that many take the pull
+  request out, also when somebody submitted it.
+- Where `reviews = 0` and somebody submitted it, an approval that goes changes
+  nothing.
+- While enough approvals still count, it keeps its place.
+
+sluice counts once more right before it merges. If GitHub doesn't answer, the
+merge waits until it does. After the merge, only a revert takes it back.
+
+### Where sluice keeps an offer
 
 sluice keeps a submit's offer as a check on the commit, named `sluice /
 submit into main` and titled `submitted by` and who submitted. It ends
@@ -127,8 +148,16 @@ Before this version, a pull request that a person opened was taken once it
 was ready. After it, each one already open waits once, with its check
 saying for what: submit it from its branch, or have somebody who may push
 approve its latest commit. One from a branch that sluice lands on needs the
-submit. Update sluice on each host that submits, since an older sluice
-offers nothing and its pull requests wait.
+submit. One that an older sluice queued with neither leaves the queue and
+waits the same way.
+
+Update the host that runs the branch's queue first, since an older sluice there
+still merges a pull request that nobody offered. Then update each host that
+submits, since an older sluice offers nothing and its pull requests wait.
+
+An agent that rebases or amends a branch it submitted before the update is
+refused, naming its own commits. Merge the pull request's branch into the
+worktree, then submit again.
 :::
 
 ## The policy

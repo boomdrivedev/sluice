@@ -1,14 +1,30 @@
 # Spec Delta
 
+## ADDED Requirements
+
+### Requirement: A queued pull request's word is read where it can have gone
+A process SHALL read once the word of each queued pull request that it did
+not queue, where what the host keeps does not say it. Right before a landing
+that rests on approvals is written, sluice SHALL read them again, and SHALL
+read nothing for one that a submit offered where `reviews = 0`.
+
+#### Scenario: A landing that rests on an approval
+- **WHEN** a queued pull request with `reviews = 1` passed its tests, and nothing of it moved since it was read
+- **THEN** its approvals are read once more before the landing is written
+
+#### Scenario: A landing that rests on a submit
+- **WHEN** a pull request that a submit offered passed its tests, with `reviews = 0`
+- **THEN** it lands with no review read
+
 ## MODIFIED Requirements
 
 ### Requirement: A pull request is read again only once it moved
 A pull request's reviews, other systems' checks, ready marks and comments
-SHALL be read again only once its head, its last change on GitHub
-(`updated_at`), its draft mark or its submission's state moved since they
-were last read, or, for one out of draft still waiting on its conditions or
-for a word, at each asking of the open pull requests. A draft SHALL be read by
-the list alone. What was read SHALL be kept in the host's state (128, 136).
+SHALL be read again only once its head, its `updated_at`, its draft mark or its
+submission's state moved since they were last read, or, for one out of draft
+waiting on its conditions or for a word, at each asking. A draft SHALL
+be read by the list alone. What was read SHALL be kept in the host's state
+(128, 136).
 
 #### Scenario: A waiting pull request that stands
 - **WHEN** a pull request out of draft meets every condition, its submission is queued, and main's list is asked for three times with nothing moved

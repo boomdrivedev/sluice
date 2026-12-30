@@ -5713,7 +5713,8 @@ mod tests {
 
             // This host keeps main; three sessions submit, two to `main`
             // and one to `broken`, and a third to `main` after a round put
-            // two under test; a person opens a pull request into `main`.
+            // two under test; a person opens a pull request into `main`,
+            // and another approves it.
             load.with(false, |s| s.step("main")).unwrap();
             let submit = |branch: &str, n: usize| -> u64 {
                 let head = world.work(&tip, &[(&format!("p{n}/lib"), Some("2"))]);
@@ -5763,6 +5764,7 @@ mod tests {
             let n = forge
                 .open_by("person", "main", "unit/pr", &pr.0, false, None)
                 .unwrap();
+            forge.review(n, "reviewer", "APPROVED", &pr.0).unwrap();
             world.fail_state_reads("broken", Some("broken's records cannot be read"));
 
             let bind: Bind = {

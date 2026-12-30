@@ -33,6 +33,11 @@ error document naming each such worktree.
 - **WHEN** `reviews = 0` and `checks = ["qa/approved"]`, an act over two worktrees is refused since `qa/approved` has not passed, it then passes on both, and a person marks both ready for review
 - **THEN** no round submits either, and each one's `sluice` check says it needs a submit or an approval, until the act runs again or somebody who may push approves both
 
+#### Scenario: One that was submitted before
+
+- **WHEN** one of a refused act had a submission at its head that was withdrawn before the act, and somebody who may push then approves that one alone
+- **THEN** no round submits it, its `sluice` check says it waits for its group, and once each of the group has a word one round submits them all
+
 ### Requirement: Under pull requests a new head on one of the act holds that one alone
 Once the act's submissions are queued, a new head on one of its pull requests
 SHALL withdraw that pull request's submission alone, and sluice SHALL mark it
