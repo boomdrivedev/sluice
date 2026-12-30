@@ -70,7 +70,7 @@ mod tests {
 
     /// Nothing of the command that started it: its repository, worktree,
     /// index and object store, its multiplexer's session, its development
-    /// shell and its agent.
+    /// shell, its agent and the mark of its preview.
     #[test]
     fn the_host_process_keeps_none_of_its_starters_place() {
         let mut started_from: Vec<(String, &str)> = [
@@ -84,6 +84,7 @@ mod tests {
             ("TMUX", "/tmp/tmux-501/default,1,0"),
             ("TMUX_PANE", "%1"),
             ("SLUICE_AGENT", "agent-1"),
+            ("SLUICE_PREVIEW", "one"),
             ("PWD", "/work/repo"),
             ("OLDPWD", "/work"),
             ("GIT_ASKPASS", "/bin/askpass"),
