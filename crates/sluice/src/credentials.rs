@@ -57,8 +57,8 @@ const COMMANDS: &str = "$sluice";
 /// The variable that tells a run where the state folder of its host's sluice
 /// is, where the person moved it: the home it was moved from and
 /// `XDG_STATE_HOME`, joined as a `PATH` is. A run gets no `XDG_STATE_HOME`,
-/// whose folder is for the person's own programs, and without this one the
-/// hook of a run's git would look for another host process and start it.
+/// whose folder is for the person's own programs, and without this one a
+/// sluice command of the run would look for another host process and start it.
 pub const STATE_VAR: &str = "SLUICE_RUN_STATE";
 
 /// The `XDG_STATE_HOME` of the host's sluice that `told`, a run's

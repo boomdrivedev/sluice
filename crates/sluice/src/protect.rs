@@ -21,7 +21,8 @@
 //! (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`): so a
 //! check's git is judged as a person's is. The hook of an older sluice asks on
 //! the other socket, which answers it outside a run; inside one it reaches
-//! nothing, says so and refuses the write. A git command of `sluice host`'s own carries
+//! nothing, says so and refuses the write. The hook has no `sluice host` hand
+//! over: it asks the one that answers, older or newer, as it is. A git command of `sluice host`'s own carries
 //! its name, and the hook lets its transaction go with no ask, so a fetch
 //! of `sluice host` whose packing runs the hook waits on nothing
 //! (`the-git-hook-asks-sluice-host`).
@@ -47,10 +48,13 @@
 //! It reads of the host's settings and the policy only what guarding needs,
 //! and passes over every other field, known to it or not
 //! (`the-protection-passes-what-it-cannot-read-said-once`). The hook runs
-//! the sluice that installed it, by its path, and `sluice host` puts it
+//! the sluice that installed it, by its path, and gives it the folders of the
+//! service that installed it ([`Service`]), so it asks that service whoever
+//! runs git, in whatever environment. `sluice host` puts it
 //! back for itself, by its own path, in each repository it binds for a
-//! request, where it stands for another
-//! (`the-hook-runs-the-sluice-that-installed-it`).
+//! request, where it stands for another program
+//! (`the-hook-runs-the-sluice-that-installed-it`), and as it starts
+//! ([`renew_at`]). A hook of another service on this computer stays.
 //!
 //! sluice moves branches through gix, which runs no hooks, so its own
 //! moves never reach the hook. Everything that runs git does. This guards
@@ -93,20 +97,23 @@ fn writing() -> std::sync::MutexGuard<'static, ()> {
 fn hookdir(dir: &Path) -> Result<PathBuf> {
     match located(dir)? {
         (hooks, None) => Ok(hooks),
-        (hooks, Some(worktree)) => Err(tracked(&hooks, &worktree, &std::env::current_exe()?)),
+        (hooks, Some(worktree)) => {
+            let service = Service::here(&std::env::current_exe()?)?;
+            Err(tracked(&hooks, &worktree, &service))
+        }
     }
 }
 
 /// Why sluice writes no hook in `hooks`, a hooks folder inside the
 /// worktree `worktree`, which git tracks: and what to add to that hook by
-/// hand, for the sluice at `program`.
-fn tracked(hooks: &Path, worktree: &Path, program: &Path) -> anyhow::Error {
+/// hand, for `service`.
+fn tracked(hooks: &Path, worktree: &Path, service: &Service) -> anyhow::Error {
     anyhow::anyhow!(
         "core.hooksPath is {}, inside the worktree {}: sluice will not write a tracked hook; \
-         add `{} hook {HOOK} \"$1\"` to that hook yourself",
+         add `{}` to that hook yourself",
         hooks.display(),
         worktree.display(),
-        program.display()
+        service.asks()
     )
 }
 
@@ -146,18 +153,129 @@ fn located(dir: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
     Ok((hooks, worktree))
 }
 
-/// The hook sluice installs for the sluice at `program`: it reads its input
+/// The variables that say where a service and all that it starts keep what is
+/// theirs. The hook gives each to the program that it runs as the service that
+/// installed the hook has it, so that program finds that service in whatever
+/// environment git runs.
+pub(crate) const FOLDERS: [&str; 7] = [
+    "HOME",
+    "XDG_STATE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
+    crate::profiles::places::USER_SCRATCH_VAR,
+];
+
+/// The start of the line of a hook that names the service it asks, by its
+/// state folder, written as JSON so that it stays one line.
+const ASKS: &str = "# Asks the service of the state folder ";
+
+/// The service that a hook asks: its program and its folders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Service {
+    program: PathBuf,
+    /// Its state folder, resolved, which no other service has.
+    state: PathBuf,
+    /// Each variable that the hook gives the program, empty where the service
+    /// has none, which every sluice reads as one that is not set.
+    given: Vec<(&'static str, String)>,
+}
+
+impl Service {
+    /// The service of the sluice at `program` in the environment that `var`
+    /// reads.
+    pub fn of(program: &Path, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Service> {
+        let state = crate::host_process::Paths::state_from_env(&var)?;
+        let mut given = Vec::new();
+        for name in FOLDERS {
+            let value = var(name).unwrap_or_default().to_string_lossy().into_owned();
+            // Programs take an empty home for a folder, not for none.
+            if name != "HOME" || !value.is_empty() {
+                given.push((name, value));
+            }
+        }
+        // What a run is told of its own service names another than this.
+        given.push((crate::credentials::STATE_VAR, String::new()));
+        Ok(Service {
+            program: program.to_path_buf(),
+            state: crate::profiles::checks::resolved(&state),
+            given,
+        })
+    }
+
+    /// The service of the sluice at `program` in this process's environment.
+    pub fn here(program: &Path) -> Result<Service> {
+        Service::of(program, |name| std::env::var_os(name))
+    }
+
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    /// The command that asks this service about a transaction, for a shell.
+    fn asks(&self) -> String {
+        let mut said = String::new();
+        for (name, value) in &self.given {
+            said.push_str(&format!("{name}={} ", quoted(value)));
+        }
+        let program = quoted(&self.program.display().to_string());
+        format!("{said}{program} hook {HOOK} \"$1\"")
+    }
+
+    /// The line of its hook that names it.
+    fn named(&self) -> String {
+        format!("{ASKS}{}", serde_json::json!(self.state.to_string_lossy()))
+    }
+}
+
+/// `text` as one word of a shell.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// The line of sluice's hook that looks whether `program` is there.
+fn looks_for(program: &Path) -> String {
+    format!(
+        "  if [ -x {} ]; then",
+        quoted(&program.display().to_string())
+    )
+}
+
+/// The state folder of the service that the hook `have` asks; `None` for one
+/// that names none, as an older sluice wrote it.
+fn asked_by(have: &str) -> Option<PathBuf> {
+    let named = have.lines().nth(2)?.strip_prefix(ASKS)?;
+    serde_json::from_str::<String>(named)
+        .ok()
+        .map(PathBuf::from)
+}
+
+/// The state folder of the service that the hook `have` asks, where it is
+/// another than `service` and is still on this computer: its hook is not
+/// `service`'s to write.
+fn anothers(have: &str, service: &Service) -> Option<PathBuf> {
+    asked_by(have).filter(|state| *state != service.state && state.join("host").is_dir())
+}
+
+/// The hook sluice installs for `service`: it reads its input
 /// and finds its folder with the shell's own `read` and parameter
-/// expansion, starts `program` only in the `prepared` state, where git asks
+/// expansion, starts the service's program, given the service's folders, only
+/// in the `prepared` state, where git asks
 /// for a decision, and only where the transaction names a branch, the one
 /// kind of ref the protection judges, its folders in whatever letters a file
 /// system joins with theirs, `ſ` with `s` among them; and it gives the hook
-/// it chains the whole transaction in every state. git runs a hook by its path, so
-/// `${0%/*}` is the hooks folder.
-fn shim(program: &Path) -> String {
-    let p = program.display().to_string().replace('\'', "'\\''");
+/// it chains the whole transaction in every state, in git's own environment.
+/// git runs a hook by its path, so `${0%/*}` is the hooks folder.
+fn shim(service: &Service) -> String {
+    let (named, asks) = (service.named(), service.asks());
+    let looks = looks_for(&service.program);
+    let missing = quoted(&format!(
+        "warning: sluice's branch protection is installed but {} is missing",
+        service.program.display()
+    ));
     format!(
-        "#!/bin/sh\n{MARKER}\ninput=\n\
+        "#!/bin/sh\n{MARKER}\n{named}\ninput=\n\
          while IFS= read -r line || [ -n \"$line\" ]; do\n\
          \x20 input=\"$input$line\n\"\n\
          done\n\
@@ -167,10 +285,10 @@ fn shim(program: &Path) -> String {
          prepared*\" \"[Rr][Ee][Ff]ſ/[Hh][Ee][Aa][Dd][Ss]/* | \
          prepared*\" \"[Rr][Ee][Ff][Ss]/[Hh][Ee][Aa][Dd]ſ/* | \
          prepared*\" \"[Rr][Ee][Ff]ſ/[Hh][Ee][Aa][Dd]ſ/*)\n\
-         \x20 if [ -x '{p}' ]; then\n\
-         \x20   printf '%s' \"$input\" | '{p}' hook {HOOK} \"$1\" || exit $?\n\
+         {looks}\n\
+         \x20   printf '%s' \"$input\" | {asks} || exit $?\n\
          \x20 else\n\
-         \x20   echo \"warning: sluice's branch protection is installed but {p} is missing\" >&2\n\
+         \x20   echo {missing} >&2\n\
          \x20 fi\n\
          \x20 ;;\n\
          esac\n\
@@ -186,23 +304,33 @@ pub fn hooks_of(dir: &Path) -> Result<PathBuf> {
     hookdir(dir)
 }
 
-/// Install sluice's hook in the repository holding `dir`, for `program`,
+/// Install sluice's hook in the repository holding `dir`, for `service`,
 /// keeping any hook already there by running it after sluice's. Writes
-/// nothing when sluice's hook for `program` is already in place, and says
-/// so with `false`.
-pub fn install(dir: &Path, program: &Path) -> Result<bool> {
-    install_at(&hookdir(dir)?, program)
+/// nothing when sluice's hook for `service` is already in place, and says
+/// so with `false`. An error where the hook in place is of another service
+/// that is still on this computer.
+pub fn install(dir: &Path, service: &Service) -> Result<bool> {
+    install_at(&hookdir(dir)?, service)
 }
 
 /// [`install`], in the hooks folder `hooks`.
-pub fn install_at(hooks: &Path, program: &Path) -> Result<bool> {
+pub fn install_at(hooks: &Path, service: &Service) -> Result<bool> {
     let _turn = writing();
     std::fs::create_dir_all(hooks)?;
     let hook = hooks.join(HOOK);
-    let want = shim(program);
+    let want = shim(service);
     match std::fs::read_to_string(&hook) {
         Ok(have) if have == want => return Ok(false),
-        Ok(have) if have.lines().nth(1) == Some(MARKER) => {}
+        Ok(have) if have.lines().nth(1) == Some(MARKER) => {
+            if let Some(state) = anothers(&have, service) {
+                bail!(
+                    "{} is of the sluice service whose state is in {}, and stays as it is; \
+                     `sluice protect --remove` takes it out",
+                    hook.display(),
+                    state.display()
+                );
+            }
+        }
         Ok(_) => {
             let chained = hooks.join(CHAINED);
             if chained.exists() {
@@ -221,20 +349,43 @@ pub fn install_at(hooks: &Path, program: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// Put sluice's hook for `program` in the hooks folder `hooks` where the
-/// hook in place is sluice's for another, keeping the hook it chains, so a
+/// Put sluice's hook for `service` in the hooks folder `hooks` where the
+/// hook in place is sluice's for another program or names no service, keeping
+/// the hook it chains, so a
 /// host whose sluice was upgraded is guarded by the newer one from its
 /// next request in the repository. Writes nothing where there is no hook,
-/// or where it is someone else's or already `program`'s: a hook is
+/// or where it is someone else's, another service's that is still on this
+/// computer, or already `service`'s: a hook is
 /// installed only by `sluice protect` and the requests that run sluice's
 /// work (`the-hook-runs-the-sluice-that-installed-it`). `true` when it
 /// wrote the hook.
-pub fn reinstall_at(hooks: &Path, program: &Path) -> Result<bool> {
+pub fn reinstall_at(hooks: &Path, service: &Service) -> Result<bool> {
+    put_back(hooks, service, |have| anothers(have, service).is_none())
+}
+
+/// Write the hook in `hooks` anew as `service` starts, where it is this
+/// service's: it names the service, or it names none and runs the service's
+/// program or `last`, the one that this service ran before. Any other hook
+/// that names no service can be another's, so it stays until a change is asked
+/// of a service in its repository. `true` when it wrote the hook.
+pub fn renew_at(hooks: &Path, service: &Service, last: Option<&Path>) -> Result<bool> {
+    put_back(hooks, service, |have| match asked_by(have) {
+        Some(state) => state == service.state,
+        None => [Some(service.program.as_path()), last]
+            .into_iter()
+            .flatten()
+            .any(|program| have.lines().any(|line| line == looks_for(program))),
+    })
+}
+
+/// Write `service`'s hook in `hooks` over one of sluice's that `may` allows,
+/// where it is not there already.
+fn put_back(hooks: &Path, service: &Service, may: impl FnOnce(&str) -> bool) -> Result<bool> {
     let _turn = writing();
     let hook = hooks.join(HOOK);
-    let want = shim(program);
+    let want = shim(service);
     match std::fs::read_to_string(&hook) {
-        Ok(have) if have != want && have.lines().nth(1) == Some(MARKER) => {
+        Ok(have) if have != want && have.lines().nth(1) == Some(MARKER) && may(&have) => {
             write(hooks, &want)?;
             Ok(true)
         }
@@ -537,8 +688,8 @@ impl There {
 /// whose packing runs the hook waits on nothing.
 pub const HOST_VAR: &str = "SLUICE_HOST_PROCESS";
 
-/// How long the hook waits for `sluice host`'s answer, its start or a
-/// hand-over's wait for the rounds to end among it, before it refuses the
+/// How long the hook waits for `sluice host`'s answer, its start among it,
+/// before it refuses the
 /// transaction (`the-git-hook-asks-sluice-host`).
 pub const ASK_FOR: Duration = Duration::from_secs(10);
 
@@ -968,6 +1119,124 @@ fn judge(
 mod tests {
     use super::*;
 
+    /// The service of the sluice at `program` whose folders are at `home`.
+    fn service_at(program: &str, home: &Path) -> Service {
+        Service::of(Path::new(program), |name| {
+            (name == "HOME").then(|| home.as_os_str().to_os_string())
+        })
+        .unwrap()
+    }
+
+    /// The service of the sluice at `program`, its folders a person's own.
+    fn service(program: &str) -> Service {
+        service_at(program, Path::new("/nowhere/u's"))
+    }
+
+    /// The hook that a sluice at `program` wrote before a hook named its
+    /// service.
+    fn earlier(program: &str) -> String {
+        format!(
+            "#!/bin/sh\n{MARKER}\ninput=\n  if [ -x '{program}' ]; then\n    \
+             printf '%s' \"$input\" | '{program}' hook {HOOK} \"$1\" || exit $?\n  fi\n"
+        )
+    }
+
+    /// The hook gives the program that it runs each folder of its service, and
+    /// an empty one where the service has none, so nothing of the environment
+    /// of the one that runs git says which service is asked. The hook that it
+    /// chains gets git's own environment.
+    #[test]
+    fn the_hook_gives_its_program_its_services_folders() {
+        let service = Service::of(Path::new("/opt/sluice"), |name| match name {
+            "HOME" => Some("/nowhere/u's".into()),
+            "XDG_STATE_HOME" => Some("/nowhere/drive/state".into()),
+            _ => None,
+        })
+        .unwrap();
+        let hook = shim(&service);
+        assert!(
+            hook.contains(
+                "| HOME='/nowhere/u'\\''s' XDG_STATE_HOME='/nowhere/drive/state' \
+                 XDG_CONFIG_HOME='' XDG_DATA_HOME='' XDG_CACHE_HOME='' XDG_RUNTIME_DIR='' \
+                 SLUICE_USER_SCRATCH='' SLUICE_RUN_STATE='' '/opt/sluice' hook \
+                 reference-transaction \"$1\" || exit $?"
+            ),
+            "{hook}"
+        );
+        assert_eq!(
+            asked_by(&hook).unwrap(),
+            Path::new("/nowhere/drive/state/sluice")
+        );
+        assert!(
+            hook.ends_with(&format!("| \"$d/{CHAINED}\" \"$@\"\n")),
+            "{hook}"
+        );
+        assert_eq!(hook.matches("XDG_STATE_HOME").count(), 1, "{hook}");
+    }
+
+    /// A hook of another service that is still on this computer is not
+    /// written over, by a change, by `sluice protect` or as a service starts;
+    /// one whose service is gone is written by the next change.
+    #[test]
+    fn a_hook_of_another_service_on_this_computer_stays() {
+        crate::in_kit(|kit, _| {
+            let dir = hooks(kit.state(), "another");
+            let home = kit.state().join("another-home");
+            let theirs = service_at("/opt/theirs/sluice", &home);
+            let host = theirs.state.join("host");
+            std::fs::create_dir_all(&host).unwrap();
+            // Its state folder is there now, so it resolves.
+            let theirs = service_at("/opt/theirs/sluice", &home);
+            let ours = service("/opt/ours/sluice");
+            install_at(&dir, &theirs).unwrap();
+            let e = format!("{:#}", install_at(&dir, &ours).unwrap_err());
+            assert!(e.contains(&theirs.state.display().to_string()), "{e}");
+            assert!(!reinstall_at(&dir, &ours).unwrap());
+            assert!(!renew_at(&dir, &ours, Some(theirs.program())).unwrap());
+            let have = || std::fs::read_to_string(dir.join(HOOK)).unwrap();
+            assert_eq!(have(), shim(&theirs));
+            assert!(!dir.join(CHAINED).exists());
+
+            std::fs::remove_dir_all(&host).unwrap();
+            assert!(!renew_at(&dir, &ours, None).unwrap(), "not at a start");
+            assert!(reinstall_at(&dir, &ours).unwrap());
+            assert_eq!(have(), shim(&ours));
+        })
+    }
+
+    /// As a service starts it writes its own hook anew: one that names it, for
+    /// an earlier program, and one written before a hook named its service
+    /// that runs its program or the one it ran before. Any other such hook
+    /// stays until a change, and where no hook is none is written.
+    #[test]
+    fn a_service_writes_its_own_hooks_anew_as_it_starts() {
+        crate::in_kit(|kit, _| {
+            let dir = hooks(kit.state(), "renew");
+            let ours = service("/opt/new/sluice");
+            let last = Some(Path::new("/opt/old/sluice"));
+            let have = || std::fs::read_to_string(dir.join(HOOK)).unwrap();
+            assert!(!renew_at(&dir, &ours, last).unwrap());
+            assert!(!dir.join(HOOK).exists());
+
+            install_at(&dir, &service("/opt/older/sluice")).unwrap();
+            assert!(renew_at(&dir, &ours, None).unwrap());
+            assert_eq!(have(), shim(&ours));
+            assert!(!renew_at(&dir, &ours, None).unwrap(), "already its own");
+
+            for program in ["/opt/new/sluice", "/opt/old/sluice"] {
+                std::fs::write(dir.join(HOOK), earlier(program)).unwrap();
+                assert!(renew_at(&dir, &ours, last).unwrap(), "{program}");
+                assert_eq!(have(), shim(&ours));
+            }
+            let theirs = earlier("/opt/theirs/sluice");
+            std::fs::write(dir.join(HOOK), &theirs).unwrap();
+            assert!(!renew_at(&dir, &ours, last).unwrap());
+            assert_eq!(have(), theirs);
+            assert!(reinstall_at(&dir, &ours).unwrap(), "at a change");
+            assert_eq!(have(), shim(&ours));
+        })
+    }
+
     /// Installs of one hooks folder at once, as `sluice host` makes for a
     /// subscription and a `sluice protect` beside it, each end well, and
     /// the hook that was there before is kept, chained.
@@ -975,7 +1244,7 @@ mod tests {
     fn installs_at_once_each_end_and_keep_the_hook_there() {
         crate::in_kit(|kit, _| {
             let base = kit.state().join("hooks");
-            let program = Path::new("/bin/sluice");
+            let sluice = service("/bin/sluice");
             for round in 0..20 {
                 let hooks = base.join(round.to_string());
                 std::fs::create_dir_all(&hooks).unwrap();
@@ -984,9 +1253,10 @@ mod tests {
                 let installs: Vec<_> = (0..8)
                     .map(|_| {
                         let (hooks, start) = (hooks.clone(), start.clone());
+                        let sluice = sluice.clone();
                         std::thread::spawn(move || {
                             start.wait();
-                            install_at(&hooks, program).map_err(|e| format!("{e:#}"))
+                            install_at(&hooks, &sluice).map_err(|e| format!("{e:#}"))
                         })
                     })
                     .collect();
@@ -995,7 +1265,7 @@ mod tests {
                 }
                 assert_eq!(
                     std::fs::read_to_string(hooks.join(HOOK)).unwrap(),
-                    shim(program)
+                    shim(&sluice)
                 );
                 assert_eq!(
                     std::fs::read_to_string(hooks.join(CHAINED)).unwrap(),
@@ -1019,11 +1289,11 @@ mod tests {
     fn installing_is_idempotent_and_follows_the_binary() {
         crate::in_kit(|kit, _| {
             let dir = hooks(kit.state(), "idempotent");
-            let (one, two) = (Path::new("/opt/one/sluice"), Path::new("/opt/two/sluice"));
-            assert!(install_at(&dir, one).unwrap());
-            assert!(!install_at(&dir, one).unwrap(), "nothing to write");
-            assert!(install_at(&dir, two).unwrap());
-            assert_eq!(std::fs::read_to_string(dir.join(HOOK)).unwrap(), shim(two));
+            let (one, two) = (service("/opt/one/sluice"), service("/opt/two/sluice"));
+            assert!(install_at(&dir, &one).unwrap());
+            assert!(!install_at(&dir, &one).unwrap(), "nothing to write");
+            assert!(install_at(&dir, &two).unwrap());
+            assert_eq!(std::fs::read_to_string(dir.join(HOOK)).unwrap(), shim(&two));
             assert!(
                 !dir.join(CHAINED).exists(),
                 "sluice's own hook is no other's"
@@ -1039,29 +1309,26 @@ mod tests {
     fn a_newer_sluice_puts_back_its_hook_and_no_other() {
         crate::in_kit(|kit, _| {
             let dir = hooks(kit.state(), "reinstall");
-            let (older, newer) = (
-                Path::new("/opt/older/sluice"),
-                Path::new("/opt/newer/sluice"),
-            );
+            let (older, newer) = (service("/opt/older/sluice"), service("/opt/newer/sluice"));
             assert!(
-                !reinstall_at(&dir, newer).unwrap(),
+                !reinstall_at(&dir, &newer).unwrap(),
                 "no hook, none put back"
             );
             assert!(!dir.join(HOOK).exists());
             std::fs::write(dir.join(HOOK), "#!/bin/sh\n# the person's\n").unwrap();
-            assert!(!reinstall_at(&dir, newer).unwrap(), "someone else's");
-            install_at(&dir, older).unwrap();
-            assert!(reinstall_at(&dir, newer).unwrap());
+            assert!(!reinstall_at(&dir, &newer).unwrap(), "someone else's");
+            install_at(&dir, &older).unwrap();
+            assert!(reinstall_at(&dir, &newer).unwrap());
             assert_eq!(
                 std::fs::read_to_string(dir.join(HOOK)).unwrap(),
-                shim(newer)
+                shim(&newer)
             );
             assert_eq!(
                 std::fs::read_to_string(dir.join(CHAINED)).unwrap(),
                 "#!/bin/sh\n# the person's\n"
             );
             assert!(
-                !reinstall_at(&dir, newer).unwrap(),
+                !reinstall_at(&dir, &newer).unwrap(),
                 "already the newer one's"
             );
         })
@@ -1072,18 +1339,18 @@ mod tests {
     /// `sluice` on whatever path git's caller has.
     #[test]
     fn the_hook_runs_the_sluice_that_installed_it() {
-        let hook = shim(Path::new("/opt/sluice/bin/sluice"));
+        let hook = shim(&service("/opt/sluice/bin/sluice"));
         assert!(
-            hook.contains("| '/opt/sluice/bin/sluice' hook reference-transaction \"$1\""),
+            hook.contains(" '/opt/sluice/bin/sluice' hook reference-transaction \"$1\""),
             "{hook}"
         );
-        assert!(!hook.contains("| sluice "), "{hook}");
+        assert!(!hook.contains(" sluice hook "), "{hook}");
     }
 
     /// The hook's script asks of a branch in each spelling of its folders.
     #[test]
     fn the_hooks_script_asks_of_a_branch_in_any_letters() {
-        let hook = shim(Path::new("/opt/sluice/bin/sluice"));
+        let hook = shim(&service("/opt/sluice/bin/sluice"));
         let asked = hook.lines().find(|l| l.starts_with("prepared*")).unwrap();
         for folder in [
             "[Rr][Ee][Ff][Ss]/[Hh][Ee][Aa][Dd][Ss]/",
@@ -2020,7 +2287,7 @@ mod tests {
             std::fs::write(dir.join(HOOK), theirs).unwrap();
             let e = format!("{:#}", remove_at(&dir).unwrap_err());
             assert!(e.ends_with("is not sluice's hook"), "{e}");
-            install_at(&dir, Path::new("/opt/sluice")).unwrap();
+            install_at(&dir, &service("/opt/sluice")).unwrap();
             assert!(remove_at(&dir).unwrap());
             assert_eq!(std::fs::read_to_string(dir.join(HOOK)).unwrap(), theirs);
             assert!(!dir.join(CHAINED).exists());
@@ -2032,16 +2299,16 @@ mod tests {
     /// to that hook by hand.
     #[test]
     fn a_tracked_hooks_folder_says_what_to_add_by_hand() {
+        let service = service("/opt/sluice");
+        let said =
+            tracked(Path::new("/w/app/.githooks"), Path::new("/w/app"), &service).to_string();
         assert_eq!(
-            tracked(
-                Path::new("/w/app/.githooks"),
-                Path::new("/w/app"),
-                Path::new("/opt/sluice")
+            said,
+            format!(
+                "core.hooksPath is /w/app/.githooks, inside the worktree /w/app: sluice will not \
+                 write a tracked hook; add `{}` to that hook yourself",
+                service.asks()
             )
-            .to_string(),
-            "core.hooksPath is /w/app/.githooks, inside the worktree /w/app: sluice will not \
-             write a tracked hook; add `/opt/sluice hook reference-transaction \"$1\"` to that \
-             hook yourself"
         );
     }
 
