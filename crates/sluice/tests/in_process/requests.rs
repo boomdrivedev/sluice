@@ -1114,8 +1114,8 @@ impl OnGitHub {
     /// there holds them; `null` where none does.
     fn word(&self, head: &Rev) -> Value {
         let held = self.forge.held().unwrap();
-        let on = held.posted.get(&head.0).into_iter().flatten();
-        let word = on.filter(|p| p.name == WORD).last();
+        let mut on = held.posted.get(&head.0).into_iter().flatten();
+        let word = on.rfind(|p| p.name == WORD);
         word.map_or(Value::Null, |p| {
             let (_, block) = p.posting.summary.split_once("<!-- sluice:submit ").unwrap();
             serde_json::from_str(block.strip_suffix(" -->").unwrap()).unwrap()
