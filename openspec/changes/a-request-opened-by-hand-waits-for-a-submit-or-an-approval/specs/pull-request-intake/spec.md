@@ -1,0 +1,295 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: A pull request waits for a word for its head
+A word SHALL be a submit that offered the head into that branch, or an
+approval of that head by somebody who may push, as many as `reviews` where it
+asks for more than one. A word SHALL stand for that head into that branch
+alone, whoever opened the pull request, and SHALL stand while the pull
+request waits for a review or another system's check. While there is none,
+sluice's check SHALL say so (`a-ready-pull-request-is-its-persons-standing-offer@5b5666c28e93`).
+
+#### Scenario: A mark written by hand
+- **WHEN** a person opens a ready pull request whose description holds `<!-- sluice: agent=crw-1 -->`, every condition holding, and no submit offered its head
+- **THEN** no round submits it, and its `sluice` check reads `waiting: needs a submit or an approval`
+
+#### Scenario: The marks taken out
+- **WHEN** a submit offered a pull request's head, and a person then removes every mark of sluice's from its description
+- **THEN** the next round submits it once its conditions hold, its submission naming who submitted
+
+#### Scenario: A submit that waits for a review
+- **WHEN** `reviews = 1`, a submit offered a pull request's head, and somebody who may push approves it a day later
+- **THEN** the next asking submits it in the submitter's name, with no other submit
+
+#### Scenario: A bot's pull request
+- **WHEN** a bot opens a ready pull request, `sluice submit main` runs from its branch, and the bot then pushes another commit
+- **THEN** the first head is submitted once its conditions hold and withdrawn at the push, and no round submits the second head until it has a word of its own
+
+#### Scenario: Another base
+- **WHEN** a submit offered a pull request's head into `main`, and a person sets its base to `bolt/x`, which takes pull requests
+- **THEN** no round of `bolt/x` submits it until a submit offers it into `bolt/x`, or somebody who may push approves it after the change of base
+
+#### Scenario: Ready marked on a new head
+- **WHEN** a pull request's offered head is followed by a commit that no submit pushed, and a person marks it ready for review
+- **THEN** no round submits it until that commit has a word
+
+### Requirement: A submit's word is read from sluice's own check
+A submit SHALL write its word on the head as a check run of sluice's app,
+`sluice / submit into <branch>`, which ends neutral and holds the head, the
+branch, who submitted, the priority and the group. The host that takes the
+branch's pull requests in SHALL read a submit's word from such a run alone,
+posted by sluice's app, whichever host submitted. Nothing in a description
+SHALL decide who submitted, the priority or the group (`a-ready-pull-request-is-its-persons-standing-offer@5b5666c28e93`).
+
+#### Scenario: Submitted on another host
+- **WHEN** host `b` leads `main`, and `sluice submit main --no-wait` on host `a` opens `#12`, its conditions holding
+- **THEN** `b`'s next asking submits `#12`, its submission naming the agent that submitted on `a`
+
+#### Scenario: A check of the same name by another app
+- **WHEN** another app posts a check run named `sluice / submit into main` on a hand-opened pull request's head, with the words sluice's own would hold
+- **THEN** no round submits the pull request
+
+#### Scenario: What GitHub shows
+- **WHEN** `crw-1` submits a head into `main`
+- **THEN** the head has a check `sluice / submit into main`, neutral, titled `submitted by crw-1`, and it counts as a pass of nothing
+
+### Requirement: Only a submit offers a request from a branch sluice lands on
+For a pull request whose head is on a branch that sluice lands on, such as a
+bolt's, neither an approval nor a ready mark SHALL be a word, whoever opened
+it. Only a submit SHALL offer it, and its approvals SHALL still count toward
+`reviews` (`a-ready-pull-request-is-its-persons-standing-offer@5b5666c28e93`).
+
+#### Scenario: A bolt's pull request approved
+- **WHEN** a person opens a ready pull request from `bolt/x`, which sluice lands on, into `main`, and somebody who may push approves it
+- **THEN** no round submits it, and its `sluice` check reads `waiting: needs a submit`
+
+#### Scenario: A bolt's pull request submitted
+- **WHEN** `sluice submit main --head bolt/x` then runs
+- **THEN** the next round submits it
+
+## MODIFIED Requirements
+
+### Requirement: A pull request is submitted when it is ready
+On the host that takes a branch's pull requests in, each asking of the
+branch's open pull requests SHALL submit every one from a branch of the same
+repository that is out of draft and whose head has a word, at least
+`reviews` approving reviews and a passing result for every name in `checks`.
+To open a pull request, or to mark it ready, SHALL be no word. Every other
+one SHALL wait, and no check of sluice's SHALL run for it (136, 137).
+
+#### Scenario: Waiting for QA
+- **WHEN** a pull request is out of draft with one approving review and `checks = ["qa/approved"]`, and `qa/approved` has not passed
+- **THEN** it is not submitted; when `qa/approved` passes on its head, the next asking submits it
+
+#### Scenario: A draft waits
+- **WHEN** a pull request is a draft and every condition holds
+- **THEN** it is not submitted until it is marked ready for review
+
+#### Scenario: A pull request opened by hand
+- **WHEN** a person opens a pull request into the branch from a branch of the repository, out of draft, where the policy asks for no review and no check
+- **THEN** no round submits it or runs a check of sluice's for it, and its `sluice` check reads `waiting: needs a submit or an approval`
+
+#### Scenario: A pull request opened by hand, then approved
+- **WHEN** somebody who may push to the repository then approves its head
+- **THEN** the next asking submits it in the name of who approved, within the host's `discovery` interval, with no `sluice submit` run for it
+
+#### Scenario: Reviews on an older head do not count
+- **WHEN** a pull request's only approving review was given on a commit before its current head
+- **THEN** it does not meet `reviews = 1`
+
+### Requirement: An approval counts only from somebody who may push
+An approving review SHALL count, toward `reviews` and as a word, only where
+its reviewer may push to the repository, as GitHub's own protection counts
+it, however sluice reads the review. An approval by anybody else SHALL count
+for nothing. Where `reviews` is 0 and a submit offered the head, sluice SHALL
+ask nothing of who approved. Where GitHub does not answer whether a reviewer
+may push, the pull request SHALL wait, and hold up none outside its group.
+
+#### Scenario: An approval by somebody who may only read
+- **WHEN** `reviews = 1` and a pull request's only approving review on its head is by somebody who may not push to the repository
+- **THEN** it is not submitted, and its `sluice` check says it needs 1 review
+
+#### Scenario: An approval by somebody who may push
+- **WHEN** somebody who may push to the repository then approves the same head
+- **THEN** the next asking submits it
+
+#### Scenario: Reviews in two parts
+- **WHEN** a pull request has more reviews than one query gives, and an approval in a further part is by somebody who may not push
+- **THEN** it counts for nothing, as in the first part
+
+#### Scenario: The query is refused
+- **WHEN** GitHub refuses the query that reads the pull requests whole, and each is read alone
+- **THEN** an approval by somebody who may not push counts for nothing
+
+#### Scenario: Whether a reviewer may push is refused
+- **WHEN** GitHub refuses to say whether one pull request's reviewer may push, and another pull request meets its conditions
+- **THEN** the round names the first, which is not submitted, and submits the other
+
+#### Scenario: A policy that asks for no review
+- **WHEN** `reviews = 0`, a submit offered a pull request's head, and GitHub refuses the query that reads the pull requests whole
+- **THEN** the pull request is submitted with none of its reviews read
+
+#### Scenario: A reader approves where no review is asked for
+- **WHEN** `reviews = 0`, no submit offered a pull request's head, and somebody who may not push approves it
+- **THEN** no round submits it, and its `sluice` check still says it needs a submit or an approval
+
+### Requirement: A pull request is queued at the priority its submit named
+Intake SHALL submit a pull request at the priority that sluice's record of
+the submit on its head names, whichever host the submit ran on, and at 0
+where there is none. A priority in the description SHALL decide nothing. A
+group's pull requests SHALL be submitted at the one priority their submit
+named.
+
+#### Scenario: An urgent fix after a bolt
+- **WHEN** a bolt is submitted to `main` by a pull request with no priority, then a fix by another with `--priority 5`, before either is under test
+- **THEN** the fix is tested first
+
+#### Scenario: Opened by hand
+- **WHEN** a person opens a pull request whose description holds the line `<!-- sluice: priority=5 -->`, and somebody who may push approves it
+- **THEN** its submission has priority 0
+
+#### Scenario: A group taken in later
+- **WHEN** a group submit with `--priority 5` was refused for want of reviews, and its pull requests are then approved and marked ready for review
+- **THEN** the next round submits them all at priority 5
+
+### Requirement: A changed pull request leaves the queue
+A submitted pull request SHALL be withdrawn when its head changes, when it is
+moved back to draft, or when it is closed, merged by hand without its head
+reaching the branch included. After a new head it SHALL wait for a word for
+that head, as well as for its conditions. sluice SHALL also mark a draft one
+that its app opened.
+
+#### Scenario: A new commit while queued
+- **WHEN** a commit is pushed to a submitted pull request a person opened by hand
+- **THEN** its submission is withdrawn, the submissions behind it are tested without it, and it is submitted again only once a submit offers the new head, or somebody who may push approves it, and its conditions hold there
+
+#### Scenario: A new commit on a pull request a submit opened
+- **WHEN** a commit that no submit pushed reaches a submitted pull request that `wt submit` opened, such as a fix another submission landed on its branch
+- **THEN** its submission is withdrawn, sluice marks the pull request a draft, and no later round submits it until its new head has a word, whatever its conditions
+
+#### Scenario: Closed while queued
+- **WHEN** a submitted pull request is closed
+- **THEN** its submission is withdrawn
+
+### Requirement: A pull request sent back is not resubmitted unchanged
+A pull request that sluice's app did not open, once blamed or removed for a
+conflict, SHALL be submitted again at that head only on a submit or an
+approval after it left, or once somebody who may push marked it ready after
+it left. Once the operator, a planner or another agent withdrew it, only the
+submit or the approval SHALL bring it back
+(`sluice-submits-in-a-submitters-name-only-on-that-submitters-act@b495bd37f45c`).
+
+#### Scenario: Blamed, then retried
+- **WHEN** a hand-opened pull request's submission is blamed, and somebody who may push marks it draft and then ready again without new commits
+- **THEN** the next round submits the same head again
+
+#### Scenario: Blamed, then marked ready by somebody who may only read
+- **WHEN** a hand-opened pull request's submission is blamed, and its author, who may not push to the repository, marks it draft and then ready again
+- **THEN** no round submits it, and its `sluice` check still says it failed
+
+#### Scenario: Blamed and left alone
+- **WHEN** a hand-opened pull request's submission is blamed and nothing changes on it
+- **THEN** no later round submits it again
+
+#### Scenario: Withdrawn by the operator, opened by hand
+- **WHEN** the operator runs `sluice withdraw` on the submission of a pull request a person opened by hand, and nothing changes on it
+- **THEN** no later round submits it again, however long its conditions hold
+
+#### Scenario: Withdrawn by the operator, then retried by its author
+- **WHEN** the operator withdrew a hand-opened pull request's submission, and its author marks it draft and then ready again without new commits
+- **THEN** no round submits it, and its `sluice` check still says who withdrew it
+
+#### Scenario: Withdrawn by the operator, then approved again
+- **WHEN** the operator withdrew a hand-opened pull request's submission, and somebody who may push then approves the same head
+- **THEN** the next round submits the same head again once its conditions hold
+
+#### Scenario: Withdrawn by the operator, then a new commit
+- **WHEN** the operator withdrew a hand-opened pull request's submission, and its author pushes a new commit
+- **THEN** no round submits the new head until a submit offers it or somebody who may push approves it
+
+### Requirement: A pull request a submit opened comes back only on its submitter's act
+A pull request a submit opened is one whose author is sluice's app. When its
+submission is withdrawn, blamed, timed out or removed for a conflict, sluice
+SHALL mark it a draft. No round SHALL submit it again until it is ready for
+review and a submit offered its head, or somebody who may push approved it,
+after the submission left. Unless another than its agent withdrew it, a ready
+mark at that head by somebody who may push SHALL do as well.
+
+#### Scenario: Refused, then its branch moves
+- **WHEN** a pull request `wt submit` opened is removed for a conflict, and another submission lands a fix on its branch so its head moves
+- **THEN** it is a draft, no round submits it, and nothing lands in its agent's name
+
+#### Scenario: Blamed, then submitted again on the same head
+- **WHEN** a pull request `wt submit` opened is blamed, and its agent runs `wt submit` again with no new commits
+- **THEN** the next round submits the same head and its checks run again
+
+#### Scenario: Timed out, then submitted again on the same head
+- **WHEN** a pull request `wt submit` opened is blamed because the branch's time limit ended its run, and its agent runs `wt submit` again with no new commits
+- **THEN** the next round submits the same head and its checks run again
+
+#### Scenario: Marked ready by a person
+- **WHEN** a pull request `wt submit` opened was blamed and marked a draft, and somebody who may push marks it ready for review on GitHub at the same head
+- **THEN** the next round submits it once its conditions hold
+
+#### Scenario: Marked ready by a person on a new head
+- **WHEN** a commit that no submit pushed reached that pull request, and a person marks it ready for review
+- **THEN** no round submits it, and its `sluice` check says it needs a submit or an approval
+
+#### Scenario: Withdrawn by the operator
+- **WHEN** the operator runs `sluice withdraw` on the submission of a pull request `wt submit` opened
+- **THEN** sluice marks the pull request a draft and no later round submits it on a person's ready mark alone, until a submit offers its head or somebody who may push approves it
+
+#### Scenario: Held when it cannot be marked a draft
+- **WHEN** a pull request `wt submit` opened is sent back and GitHub refuses to mark it a draft
+- **THEN** no round submits it, its `sluice` check says it waits for the next submit, and each later round tries the draft again
+
+### Requirement: A group's pull requests are taken together
+Intake SHALL take the pull requests that sluice's record of a group act binds
+only all together, in one pass and one write, in the group's order, once each
+is open, out of draft, has a word and meets its conditions at the head of the
+record. Until then each SHALL wait, its state naming those of its group it
+waits for. A description's marks SHALL bind none. The group SHALL bind a pull
+request only until it is first submitted at that head.
+
+#### Scenario: Two of three are ready
+
+- **WHEN** a group submit of three was refused for want of reviews, leaving three drafts marked as one group, a reviewer approves the first two, and a person marks all three ready for review
+- **THEN** none is submitted, and each of the first two says it waits for the third; once the third is approved, the next round submits all three in the group's order and the first combination formed holds all three
+
+#### Scenario: A round between the opens
+
+- **WHEN** a group submit of three was refused for want of reviews, each is then approved, and `sluice run` is running for `main` while a person marks the three ready for review one after another
+- **THEN** no round submits the first before the third is ready, and the first combination formed holds all three
+
+#### Scenario: A group written by hand
+
+- **WHEN** a person writes a group's mark into the descriptions of two pull requests, and somebody who may push approves the first
+- **THEN** the first is submitted alone once its conditions hold
+
+#### Scenario: One of the group cannot be read
+
+- **WHEN** GitHub refuses to say whether the approver of one of a group may push, and the others meet their conditions
+- **THEN** the round names that one and submits none of the group, and each of the others says it waits for it
+
+#### Scenario: One of the group is closed
+
+- **WHEN** one pull request of a group is closed before the group is submitted, and the others are approved and marked ready for review
+- **THEN** the others are not submitted and say they wait for it, until a new submit names them again
+
+### Requirement: A new head on one of a submitted group withdraws that one alone
+Once a group's pull requests are submitted, by intake or by the act itself, a
+new head on one SHALL withdraw that submission alone. One that sluice's app
+opened SHALL be marked a draft, and it SHALL wait for a word for its new
+head, as any pull request does. The others SHALL stay queued (120, 125).
+
+#### Scenario: Each its own after it is taken
+
+- **WHEN** a group's three pull requests were submitted together and a commit no submit made is pushed to the second
+- **THEN** only the second's submission is withdrawn and the second is marked a draft; the first and third are tested without it and land, and no round submits the second until its submitter submits it again, or somebody who may push approves its new head and it is marked ready for review
+
+## REMOVED Requirements
+
+### Requirement: A pull request no person opened waits for a submit
+**Reason**: Every pull request now waits for a word for its head, whoever opened it.
+**Migration**: The requirement "A pull request waits for a word for its head" covers a bot's pull request and one whose author GitHub no longer names. Submit it from its branch, or approve it.
