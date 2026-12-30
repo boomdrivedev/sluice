@@ -538,6 +538,53 @@ fn a_previews_release_ends_a_later_server_by_its_mark_alone() {
     });
 }
 
+/// On macOS a candidate's check that ends well and leaves a server behind in
+/// a session of its own: the server runs until the candidate's place is
+/// released, which ends it before the release command, and the server of
+/// another candidate goes on until its own release
+/// (`nothing-started-in-a-candidates-place-outlives-it@588ea40f6978`).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_candidates_release_ends_the_server_its_check_left_and_no_others() {
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-candidate-server");
+        let r = runs(&kit, &dir);
+        let names = ["sluice/try/main/1", "sluice/try/main/2"];
+        let started = names.map(|name| {
+            let place = dir.join(name.replace('/', "-"));
+            std::fs::create_dir_all(&place).unwrap();
+            let named = place.join("server");
+            let left = Server(named.clone());
+            let kept = r.dir(name).join("left").display().to_string();
+            let mut req = request(
+                &place,
+                &leaves_a_server("sleep 300", "server", &kept),
+                Some(60),
+            );
+            // It passes only where the server has ended by then.
+            let gone = "! kill -0 \"$(cat server)\" 2>/dev/null && echo > released";
+            req.release = Some(vec!["/bin/sh".into(), "-c".into(), gone.into()]);
+            r.start(name, &req, unroomed()).unwrap();
+            let e = finished(&r, name);
+            assert!(e.passed(), "{e:?}");
+            let server = number(&named);
+            assert!(!group_gone(server), "the server ended with its check");
+            (place, named, left, server)
+        });
+        for (at, name) in names.iter().enumerate() {
+            let (place, named, _, server) = &started[at];
+            r.remove(name).unwrap();
+            until_group_gone(*server);
+            assert!(place.join("released").exists(), "the release command ran");
+            // Its number is let go: nothing of the test's is ended by it.
+            std::fs::remove_file(named).unwrap();
+            if let Some((_, _, _, other)) = started.get(at + 1) {
+                assert!(!group_gone(*other), "another candidate's server ended");
+            }
+        }
+    });
+}
+
 /// The `command` runner's `[tests]` running `command`, with the toolchain
 /// `toolchain` where it is given.
 fn command_tests(command: &str, toolchain: Option<&Path>) -> sluice_seams::Settings {
