@@ -1624,7 +1624,7 @@ fn another_base_has_no_word() {
                 &head.0,
                 "sluice / submit into bolt/x",
                 None,
-                &word_posting(&head, "bolt/x"),
+                &word_posting(submitted, &head, "bolt/x"),
             )
             .unwrap();
         let (approved, _) = open("unit/approved", "a.txt");
@@ -1648,10 +1648,43 @@ fn another_base_has_no_word() {
     });
 }
 
-/// A submit's word as its check holds it, for `head` into `branch`.
-fn word_posting(head: &Rev, branch: &str) -> Posting {
+/// A word is for one pull request: a submit offered `#1`'s head, the
+/// operator withdrew it and `#1` was closed. A second request that somebody
+/// opens from the same branch at the same head has no word until it is
+/// offered itself.
+#[test]
+fn a_second_request_at_a_submitted_head_has_no_word() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("twice", &[("t.txt", "t\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let first = g.pull_from(&w);
+        let id = g.of_after(first.number, 1)[0]["id"]
+            .as_u64()
+            .unwrap()
+            .to_string();
+        let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
+        assert_eq!(code, 0, "{said}");
+        g.step();
+        g.gh().close(first.number).unwrap();
+        g.step();
+        let again = g
+            .gh()
+            .open_by("reader", "main", &w, &first.head, false, None)
+            .unwrap();
+        assert!(g.of_after(again, 2).is_empty(), "{:?}", g.subs());
+        assert_eq!(g.shows(again), NEEDS_A_WORD);
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.of_after(again, 1).len(), 1, "{:?}", g.subs());
+    });
+}
+
+/// A submit's word as its check holds it, for pull request `n` at `head`
+/// into `branch`.
+fn word_posting(n: u64, head: &Rev, branch: &str) -> Posting {
     let word = serde_json::json!({
-        "head": head.0, "into": branch, "by": "crw-1", "priority": 0, "group": null,
+        "request": n, "head": head.0, "into": branch, "by": "crw-1", "priority": 0, "group": null,
         "offers": true,
     });
     Posting {
@@ -1718,7 +1751,7 @@ fn another_apps_check_of_the_same_name_is_no_word() {
         let g = OnGitHub::new(&kit, "");
         let (n, head) = g.by_hand("unit/forged", &[("f.txt", Some("f\n"))], false);
         g.gh()
-            .post_by_another_app(&head.0, WORD, &word_posting(&head, "main"))
+            .post_by_another_app(&head.0, WORD, &word_posting(n, &head, "main"))
             .unwrap();
         for alone in [false, true] {
             g.forge.refuse_query(alone);
@@ -1849,7 +1882,13 @@ fn requests_that_wait_for_a_word_cost_one_query() {
         // as posted, so a word that arrived since is found.
         let (n, head) = &waiting[1];
         g.forge
-            .post_named(&repo(), &head.0, WORD, None, &word_posting(head, "main"))
+            .post_named(
+                &repo(),
+                &head.0,
+                WORD,
+                None,
+                &word_posting(*n, head, "main"),
+            )
             .unwrap();
         g.forge.refuse_query(true);
         g.round();

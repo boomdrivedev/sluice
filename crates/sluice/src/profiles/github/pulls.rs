@@ -98,6 +98,9 @@ const BY_NOBODY: &str = "submitted on one of the team's computers";
 /// Everybody who can read the repository reads it, so it names no host.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct SubmitRecord {
+    /// The pull request it was submitted in, since another request from the
+    /// same branch can have the same head.
+    request: u64,
     head: String,
     into: String,
     /// Who submitted, by [`public_name`].
@@ -155,11 +158,16 @@ impl SubmitRecord {
         }
     }
 
-    /// The record of a submit of `head` into `branch` among `posted`, the
-    /// check runs of sluice's app on that head by name. One of another head
-    /// or branch, one that does not parse, and one whose priority or place
-    /// no submit can name, is none.
-    fn of(posted: &BTreeMap<String, Posted>, head: &str, branch: &str) -> Option<SubmitRecord> {
+    /// The record of a submit of pull request `request` at `head` into
+    /// `branch` among `posted`, the check runs of sluice's app on that head
+    /// by name. One of another request, head or branch, one that does not
+    /// parse, and one whose priority or place no submit can name, is none.
+    fn of(
+        posted: &BTreeMap<String, Posted>,
+        request: u64,
+        head: &str,
+        branch: &str,
+    ) -> Option<SubmitRecord> {
         let posting = &posted.get(&SubmitRecord::check(branch))?.posting;
         let summary = &posting.summary;
         let rest = &summary[summary.rfind(SUBMIT_BLOCK)? + SUBMIT_BLOCK.len()..];
@@ -169,6 +177,7 @@ impl SubmitRecord {
             .as_ref()
             .is_none_or(|g| (1..=g.of).contains(&g.place));
         (posting.status == Status::Neutral
+            && record.request == request
             && record.head == head
             && record.into == branch
             && record.priority.unsigned_abs() <= sluice_core::told::MOST.unsigned_abs()
@@ -2131,7 +2140,7 @@ impl Pulls {
     /// The submit's record that `r` holds on `p`'s head into `branch`.
     fn record(&self, branch: &str, p: &Pull, r: &Reading) -> Option<SubmitRecord> {
         let on = r.posted_on.as_deref() == Some(p.head.as_str());
-        on.then(|| SubmitRecord::of(&r.posted, &p.head, branch))
+        on.then(|| SubmitRecord::of(&r.posted, p.number, &p.head, branch))
             .flatten()
     }
 
@@ -5513,6 +5522,7 @@ impl Pulls {
             // sees the head ready that nobody offered; one of a group is
             // offered once the whole act is.
             let record = SubmitRecord {
+                request: number,
                 head: head.0.clone(),
                 into: branch.to_string(),
                 by: agent.map(str::to_string),
@@ -5654,7 +5664,7 @@ impl Pulls {
             let Some(by) = by else { return Ok(false) };
             let posted = forge.posted_all(&t.repo, &p.head)?;
             let posted = posted.into_iter().map(|c| (c.name.clone(), c)).collect();
-            let offered = SubmitRecord::of(&posted, &p.head, branch)
+            let offered = SubmitRecord::of(&posted, p.number, &p.head, branch)
                 .is_some_and(|r| r.offers && r.by.as_deref() == Some(by));
             Ok(offered && self.refs.held_by_branch(&p.head_ref, &at)?)
         };
@@ -6678,6 +6688,7 @@ mod tests {
 
     fn a_record(by: Option<&str>) -> SubmitRecord {
         SubmitRecord {
+            request: 7,
             head: "aaa".into(),
             into: "main".into(),
             by: by.map(str::to_string),
@@ -6708,18 +6719,19 @@ mod tests {
                 1 + usize::from(by == Some("--> x"))
             );
             let posted = held_as(name, posting.clone());
-            assert_eq!(SubmitRecord::of(&posted, "aaa", "main"), Some(record));
-            assert_eq!(SubmitRecord::of(&posted, "bbb", "main"), None);
-            assert_eq!(SubmitRecord::of(&posted, "aaa", "bolt/x"), None);
+            assert_eq!(SubmitRecord::of(&posted, 7, "aaa", "main"), Some(record));
+            assert_eq!(SubmitRecord::of(&posted, 8, "aaa", "main"), None);
+            assert_eq!(SubmitRecord::of(&posted, 7, "bbb", "main"), None);
+            assert_eq!(SubmitRecord::of(&posted, 7, "aaa", "bolt/x"), None);
             let elsewhere = held_as("sluice / submit into bolt/x", posting.clone());
-            assert_eq!(SubmitRecord::of(&elsewhere, "aaa", "bolt/x"), None);
-            assert_eq!(SubmitRecord::of(&elsewhere, "aaa", "main"), None);
+            assert_eq!(SubmitRecord::of(&elsewhere, 7, "aaa", "bolt/x"), None);
+            assert_eq!(SubmitRecord::of(&elsewhere, 7, "aaa", "main"), None);
             let passed = Posting {
                 status: Status::Success,
                 ..posting
             };
             assert_eq!(
-                SubmitRecord::of(&held_as(name, passed), "aaa", "main"),
+                SubmitRecord::of(&held_as(name, passed), 7, "aaa", "main"),
                 None
             );
         }
@@ -6737,7 +6749,11 @@ mod tests {
         };
         for none in [past, placed(0, 3), placed(4, 3)] {
             let posted = held_as(name, none.posting());
-            assert_eq!(SubmitRecord::of(&posted, "aaa", "main"), None, "{none:?}");
+            assert_eq!(
+                SubmitRecord::of(&posted, 7, "aaa", "main"),
+                None,
+                "{none:?}"
+            );
         }
         for summary in [
             String::new(),
@@ -6749,7 +6765,7 @@ mod tests {
                 ..a_record(None).posting()
             };
             assert_eq!(
-                SubmitRecord::of(&held_as(name, posting), "aaa", "main"),
+                SubmitRecord::of(&held_as(name, posting), 7, "aaa", "main"),
                 None
             );
         }
