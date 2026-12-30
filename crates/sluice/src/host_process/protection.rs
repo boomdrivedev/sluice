@@ -5,7 +5,9 @@
 //! hook where the hook in place stands for another sluice, by its own
 //! executable's path; where a submit, a wait, a step or `sluice run` names
 //! the repository, it installs the hook where none stands
-//! (`the-hook-runs-the-sluice-that-installed-it`). A read has it do
+//! (`the-hook-runs-the-sluice-that-installed-it`). As it starts it writes
+//! anew each hook of its own in the repositories it serves ([`renew`]), and a
+//! hook of another service on this computer stays. A read has it do
 //! neither (`a-read-of-sluice-changes-nothing`). No command puts back the
 //! hook in its own process. The hooks folder of a
 //! request's folder is found once, by git, and kept for the host
@@ -18,6 +20,7 @@ use std::sync::{Arc, Mutex};
 
 use super::protocol::{FollowKind, Request};
 use super::Hosting;
+use crate::protect::Service;
 
 /// The hooks folder of each folder a request named, as git found it. A
 /// request that names a folder while its finding goes waits for that
@@ -98,14 +101,57 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
     }
 }
 
-/// The executable the hook names: `sluice host`'s own, resolved through
-/// every link.
-fn program(hosting: &Hosting) -> Option<PathBuf> {
-    hosting
-        .named
-        .program
-        .clone()
-        .or_else(|| std::env::current_exe().and_then(std::fs::canonicalize).ok())
+/// The service the hook asks: this one, its executable resolved through every
+/// link.
+fn service(hosting: &Hosting) -> anyhow::Result<Service> {
+    let program = match hosting.named.program.clone() {
+        Some(program) => program,
+        None => std::env::current_exe().and_then(std::fs::canonicalize)?,
+    };
+    Service::here(&program)
+}
+
+/// Write anew, as the host process starts, the hook of each repository that
+/// it serves, where the hook is this service's: `last` is the executable of
+/// the host process before it. It installs none, and leaves another
+/// service's as it is ([`crate::protect::renew_at`]). What fails is said in
+/// the host process's log, and holds no start.
+pub(crate) async fn renew(hosting: &Hosting, last: Option<PathBuf>) {
+    let repositories = hosting.index().list().unwrap_or_default();
+    let service = match service(hosting) {
+        Ok(service) => service,
+        Err(e) => {
+            super::log(&format!("sluice host: branch protection: {e:#}"));
+            return;
+        }
+    };
+    let renewed = hosting
+        .connected
+        .core_caught(move |_| {
+            for repository in repositories {
+                // A tracked hooks folder holds no hook that sluice wrote.
+                let Ok(hooks) = crate::protect::hooks_of(&repository) else {
+                    continue;
+                };
+                match crate::protect::renew_at(&hooks, &service, last.as_deref()) {
+                    Ok(true) => super::log(&format!(
+                        "sluice host: {}: branch protection's hook written anew",
+                        hooks.display()
+                    )),
+                    Ok(false) => {}
+                    Err(e) => super::log(&format!(
+                        "sluice host: {}: branch protection's hook not written: {e:#}",
+                        hooks.display()
+                    )),
+                }
+            }
+        })
+        .await;
+    if let Err(panicked) = renewed {
+        super::log(&format!(
+            "sluice host: branch protection: writing the hooks: {panicked}"
+        ));
+    }
 }
 
 /// Put back, or install, the hook of each folder `request` names, before
@@ -117,9 +163,12 @@ pub(crate) async fn put(hosting: &Hosting, request: &Request) {
     if asked.is_empty() {
         return;
     }
-    let Some(program) = program(hosting) else {
-        super::log("sluice host: branch protection: its own executable could not be read");
-        return;
+    let service = match service(hosting) {
+        Ok(service) => service,
+        Err(e) => {
+            super::log(&format!("sluice host: branch protection: {e:#}"));
+            return;
+        }
     };
     for (folder, put) in asked {
         let hooks = hosting
@@ -143,7 +192,7 @@ pub(crate) async fn put(hosting: &Hosting, request: &Request) {
                 continue;
             }
         };
-        let (writing, naming) = (hooks.clone(), program.clone());
+        let (writing, naming) = (hooks.clone(), service.clone());
         let written = hosting
             .connected
             .core_caught(move |_| match put {
@@ -156,7 +205,7 @@ pub(crate) async fn put(hosting: &Hosting, request: &Request) {
             Ok(true) => super::log(&format!(
                 "sluice host: {}: branch protection's hook names {}",
                 hooks.display(),
-                program.display()
+                service.program().display()
             )),
             Ok(false) => {}
             Err(e) => super::log(&format!(

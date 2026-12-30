@@ -3338,8 +3338,8 @@ fn dispatch(
                     writeln!(out, "branch protection removed")?;
                 }
             } else {
-                let installed =
-                    protect::install(&dir, &std::fs::canonicalize(std::env::current_exe()?)?)?;
+                let program = std::fs::canonicalize(std::env::current_exe()?)?;
+                let installed = protect::install(&dir, &protect::Service::here(&program)?)?;
                 // The hook guards the branch; a worktree holding it is
                 // only said, never moved
                 // (`a-worktree-on-a-branch-sluice-lands-on-is-reported-and-never-moved`).

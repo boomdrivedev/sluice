@@ -2435,10 +2435,13 @@ mod reads {
     }
 
     /// The repository's hooks folder, holding sluice's hook for a sluice
-    /// at another path, as an older sluice's install leaves it.
+    /// at another path with the same folders, as an older sluice's install
+    /// leaves it.
     fn hooked(d: &OnDisk) -> PathBuf {
         let hooks = d.repo.dir().join(".git/hooks");
-        assert!(sluice::protect::install_at(&hooks, Path::new("/elsewhere/bin/sluice")).unwrap());
+        let env = support::env_of(&d.command(d.repo.dir()));
+        let service = support::service_of(Path::new("/elsewhere/bin/sluice"), &env);
+        assert!(sluice::protect::install_at(&hooks, &service).unwrap());
         hooks
     }
 

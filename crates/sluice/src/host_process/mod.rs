@@ -1349,6 +1349,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         daemon,
         program: successor.program.as_ref().ok().cloned(),
     };
+    let last = paths.named().and_then(|last| last.program);
     folder.write(VERSION, &serde_json::to_vec(&named)?)?;
     // The newest sluice that has run as the host process is kept, so no
     // older sluice starts a host process after it.
@@ -1736,6 +1737,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         if let Err(e) = index::know_clones(&index, &hosting.stores) {
             log(&format!("sluice host: reading the index: {e:#}"));
         }
+        protection::renew(&hosting, last).await;
         // Each `sluice exec` its last image passed on is followed on from
         // where it had got.
         for (connection, doc) in passed {

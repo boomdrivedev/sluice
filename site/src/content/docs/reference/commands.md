@@ -3847,8 +3847,11 @@ The host process puts the branch protection's hook back in place, for
 its own `sluice`, in each repository a command names, and installs it
 for a submit, a wait, a step and `sluice run`; no command does it in
 its own process. The hook sends each update git makes to the host
-process, which judges it, and refuses the update where the host process
-does not answer within ten seconds. `sluice exec`, `sluice preview`, `sluice equip` and `sluice release` in
+process that installed it, whichever environment git runs in, and never
+has it hand over. That host process judges the update, and the hook refuses
+it where no answer comes within ten seconds. A hook that a second sluice on
+the computer installed, with folders of its own, stays as it is: `sluice
+protect` fails there and names the other's state folder. `sluice exec`, `sluice preview`, `sluice equip` and `sluice release` in
 a worktree run in the command itself, as do `sluice forge check`,
 `sluice pool check`, `sluice init` and `sluice credential`, which may
 call GitHub.
