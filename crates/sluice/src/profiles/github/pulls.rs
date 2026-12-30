@@ -2240,7 +2240,7 @@ fn read_whole(
     if r.head != q.pull.head || r.draft != q.pull.draft {
         return;
     }
-    r.readied = Some(q.readied.clone());
+    r.readied = Some(q.timeline.readied());
     let whole = match &q.lists {
         Lists::Whole(whole) => whole,
         Lists::Unread | Lists::Refused(_) => return,
@@ -5399,8 +5399,14 @@ mod tests {
         fn checks(&self, repo: &Repo, rev: &str) -> Result<Vec<Check>> {
             Forge::checks(self.forge, repo, rev)
         }
-        fn readied(&self, repo: &Repo, number: u64) -> Result<Vec<DateTime<Utc>>> {
-            Forge::readied(self.forge, repo, number)
+        fn timeline(&self, repo: &Repo, number: u64) -> Result<super::super::forge::Timeline> {
+            Forge::timeline(self.forge, repo, number)
+        }
+        fn login_may_push(&self, repo: &Repo, login: &str) -> Result<bool> {
+            Forge::login_may_push(self.forge, repo, login)
+        }
+        fn described_by_another(&self, repo: &Repo, number: u64) -> Result<bool> {
+            Forge::described_by_another(self.forge, repo, number)
         }
         fn at_head(&self, repo: &Repo, head_ref: &str, rev: &str) -> Result<Vec<Pull>> {
             Forge::at_head(self.forge, repo, head_ref, rev)

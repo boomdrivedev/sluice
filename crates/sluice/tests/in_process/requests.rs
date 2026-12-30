@@ -20,6 +20,7 @@ use clap::Parser;
 use serde_json::Value;
 use sluice::profiles::github::forge::{
     Check, Comment, Forge, Listed, Posted, Posting, Pull, Request, Review, Standing, Status,
+    Timeline,
 };
 use sluice::profiles::github::kept::Kept;
 use sluice::profiles::github::pulls::{self, Pulls};
@@ -257,8 +258,14 @@ impl Forge for Stamped {
     fn checks(&self, repo: &GitHubRepo, rev: &str) -> Result<Vec<Check>> {
         self.now()?.checks(repo, rev)
     }
-    fn readied(&self, repo: &GitHubRepo, number: u64) -> Result<Vec<DateTime<Utc>>> {
-        self.now()?.readied(repo, number)
+    fn timeline(&self, repo: &GitHubRepo, number: u64) -> Result<Timeline> {
+        self.now()?.timeline(repo, number)
+    }
+    fn login_may_push(&self, repo: &GitHubRepo, login: &str) -> Result<bool> {
+        self.now()?.login_may_push(repo, login)
+    }
+    fn described_by_another(&self, repo: &GitHubRepo, number: u64) -> Result<bool> {
+        self.now()?.described_by_another(repo, number)
     }
     fn at_head(&self, repo: &GitHubRepo, head_ref: &str, rev: &str) -> Result<Vec<Pull>> {
         self.now()?.at_head(repo, head_ref, rev)
@@ -5978,7 +5985,7 @@ impl OnGitHub {
         [
             format!("reviews/{n}"),
             format!("checks/{head}"),
-            format!("readied/{n}"),
+            format!("timeline/{n}"),
             format!("comments/{n}"),
         ]
         .iter()

@@ -18,8 +18,8 @@ use serde_json::{json, Value};
 
 use super::app::{App, Bearer, Call, Repo};
 use super::forge::{
-    Check, Comment, Forge, Listed, Lists, Posted, Posting, Pull, Request, Review, Standing, Status,
-    Whole, SLUICE_CHECK,
+    By, Check, Comment, Did, Forge, Listed, Lists, Posted, Posting, Pull, Request, Review,
+    Standing, Status, Timeline, TimelineAct, Whole, SLUICE_CHECK,
 };
 
 /// The most a page of a list holds.
@@ -31,7 +31,7 @@ const PAGE: usize = 100;
 macro_rules! reviews {
     () => {
         "pageInfo { hasNextPage endCursor }
-         nodes { author { login } state commit { oid } }"
+         nodes { author { login } state submittedAt commit { oid } }"
     };
 }
 
@@ -62,8 +62,25 @@ const REQUESTS: &str = concat!(
         latestOpinionatedReviews(first: 30, writersOnly: true) { ",
     reviews!(),
     " }
-        timelineItems(itemTypes: [READY_FOR_REVIEW_EVENT], last: 10) {
-          nodes { ... on ReadyForReviewEvent { createdAt } }
+        acts: timelineItems(
+          itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, CLOSED_EVENT], last: 30
+        ) {
+          pageInfo { hasPreviousPage }
+          nodes {
+            __typename
+            ... on ReadyForReviewEvent { createdAt actor { __typename login } }
+            ... on ConvertToDraftEvent { createdAt actor { __typename login } }
+            ... on ClosedEvent { createdAt actor { __typename login } }
+          }
+        }
+        based: timelineItems(
+          itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT], last: 1
+        ) {
+          nodes {
+            __typename
+            ... on BaseRefChangedEvent { createdAt }
+            ... on AutomaticBaseChangeSucceededEvent { createdAt }
+          }
         }
         commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { ",
     contexts!(),
@@ -95,6 +112,21 @@ const FURTHER: &str = concat!(
   }
 }"
 );
+
+/// The query that reads who wrote a pull request's description and who
+/// edited it, asked only where a submit would change the text of a request
+/// sluice's app opened.
+const EDITS: &str = "query($id: ID!, $after: String) {
+  node(id: $id) {
+    ... on PullRequest {
+      author { __typename login }
+      userContentEdits(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { editor { __typename login } }
+      }
+    }
+  }
+}";
 
 /// Where a pull request of either query holds its reviews, and the checks
 /// and statuses on its head.
@@ -161,8 +193,8 @@ impl App {
     /// A list that goes on is asked for no more on a draft or a fork's pull
     /// request, which no list decides anything of. A spent allowance is an
     /// error; a further part refused otherwise is that pull request's alone.
-    fn to_its_end(&self, repo: &Repo, mut n: Value, app: u64) -> Result<Request> {
-        let mut q = request(&n, app)?;
+    fn to_its_end(&self, repo: &Repo, mut n: Value, app: u64, bot: &str) -> Result<Request> {
+        let mut q = request(&n, app, bot)?;
         if next_part(n.pointer(CONTEXTS)).is_ok_and(|c| c.is_none())
             && next_part(n.pointer(REVIEWS)).is_ok_and(|c| c.is_none())
         {
@@ -173,7 +205,7 @@ impl App {
             return Ok(q);
         }
         match self.read_on(repo, &mut n) {
-            Ok(true) => return request(&n, app),
+            Ok(true) => return request(&n, app, bot),
             Ok(false) => q.lists = Lists::Moved,
             Err(e) if crate::retry::limited(&e).is_some() => return Err(e),
             Err(e) => q.lists = Lists::Refused(format!("{e:#}")),
@@ -508,26 +540,118 @@ fn time(v: &Value) -> Option<DateTime<Utc>> {
         .map(|t| t.with_timezone(&Utc))
 }
 
+/// The login of `actor`, as REST gives it: GraphQL names a bot by its login
+/// alone, REST with `[bot]`. Empty for one GitHub does not name.
+fn actor_login(actor: &Value) -> String {
+    match (actor["__typename"].as_str(), text(&actor["login"])) {
+        (Some("Bot"), login) if !login.is_empty() => format!("{login}[bot]"),
+        (_, login) => login,
+    }
+}
+
+/// Who made an act: sluice's app, whose login is `bot`, or another by the
+/// `login` REST gives it; nobody GitHub names where that is empty.
+fn made_by(login: String, bot: &str) -> By {
+    match login.as_str() {
+        "" => By::Unnamed,
+        l if l == bot => By::App,
+        _ => By::Login(login),
+    }
+}
+
+/// The timeline of the pull request `n` of the query's answer, sluice's
+/// app's acts told apart by its login `bot`. An act with no time is none
+/// GitHub gives, and makes the timeline one that leaves acts out.
+fn queried_timeline(n: &Value, bot: &str) -> Timeline {
+    let nodes = |v: &Value| v["nodes"].as_array().cloned().unwrap_or_default();
+    let mut whole = n["acts"]["pageInfo"]["hasPreviousPage"] == false;
+    let mut acts = Vec::new();
+    for e in nodes(&n["acts"]) {
+        let did = match e["__typename"].as_str() {
+            Some("ReadyForReviewEvent") => Did::Ready,
+            Some("ConvertToDraftEvent") => Did::Draft,
+            Some("ClosedEvent") => Did::Closed,
+            _ => continue,
+        };
+        match time(&e["createdAt"]) {
+            Some(at) => acts.push(TimelineAct {
+                did,
+                at,
+                by: made_by(actor_login(&e["actor"]), bot),
+            }),
+            None => whole = false,
+        }
+    }
+    acts.sort_by_key(|a| a.at);
+    let based = nodes(&n["based"]);
+    Timeline {
+        acts,
+        whole,
+        based: based.iter().filter_map(|e| time(&e["createdAt"])).max(),
+    }
+}
+
+/// The timeline `events` are, every event of it as REST gives them,
+/// sluice's app's told apart by its login `bot`. GitHub's documents spell
+/// a draft mark `convert_to_draft` and its API's description
+/// `converted_to_draft`.
+fn listed_timeline(events: &[Value], bot: &str) -> Timeline {
+    let mut out = Timeline::default();
+    for e in events {
+        let did = match e["event"].as_str() {
+            Some("ready_for_review") => Did::Ready,
+            Some("convert_to_draft" | "converted_to_draft") => Did::Draft,
+            Some("closed") => Did::Closed,
+            Some("base_ref_changed" | "automatic_base_change_succeeded") => {
+                out.based = out.based.max(time(&e["created_at"]));
+                continue;
+            }
+            _ => continue,
+        };
+        match time(&e["created_at"]) {
+            Some(at) => out.acts.push(TimelineAct {
+                did,
+                at,
+                by: made_by(text(&e["actor"]["login"]), bot),
+            }),
+            None => out.whole = false,
+        }
+    }
+    out.acts.sort_by_key(|a| a.at);
+    out
+}
+
+/// A page of who wrote and edited a pull request's description: whether
+/// any of them but sluice's app, whose login is `bot`, is among them, one
+/// GitHub no longer names too, and the cursor of the next page.
+fn edits_page(v: &Value, bot: &str) -> Result<(bool, Option<String>)> {
+    graphql_reply(v)?;
+    let node = &v["data"]["node"];
+    let edits = &node["userContentEdits"];
+    if !edits.is_object() {
+        bail!("POST /graphql: GitHub answered no history of a pull request's description");
+    }
+    let editors = edits["nodes"].as_array().into_iter().flatten();
+    let another = editors
+        .map(|e| &e["editor"])
+        .chain([&node["author"]])
+        .any(|who| actor_login(who) != bot);
+    Ok((another, next_part(Some(edits))?))
+}
+
 /// One pull request of the query's answer, its lists taken as whole, the
-/// check runs of the app `app` told apart as sluice's own.
-fn request(n: &Value, app: u64) -> Result<Request> {
+/// check runs of the app `app` told apart as sluice's own, and its acts by
+/// its login `bot`.
+fn request(n: &Value, app: u64, bot: &str) -> Result<Request> {
     let number = n["number"]
         .as_u64()
         .ok_or_else(|| anyhow!("a pull request with no number"))?;
-    // GraphQL names a bot by its login alone, REST with `[bot]`.
-    let author = match (
-        n["author"]["__typename"].as_str(),
-        text(&n["author"]["login"]),
-    ) {
-        (Some("Bot"), login) => format!("{login}[bot]"),
-        (_, login) => login,
-    };
     let pull = Pull {
         number,
         node_id: text(&n["id"]),
         title: text(&n["title"]),
         body: text(&n["body"]),
-        author,
+        author: actor_login(&n["author"]),
         by_person: is_person(&n["author"]["__typename"], &n["author"]["login"]),
         draft: n["isDraft"].as_bool().unwrap_or(false),
         open: true,
@@ -547,11 +671,8 @@ fn request(n: &Value, app: u64) -> Result<Request> {
             commit: text(&r["commit"]["oid"]),
             // The query asks for the reviews of nobody else.
             may_push: true,
+            submitted_at: time(&r["submittedAt"]),
         })
-        .collect();
-    let readied = nodes(&n["timelineItems"])
-        .iter()
-        .filter_map(|e| time(&e["createdAt"]))
         .collect();
     let contexts = nodes(&n["commits"])
         .first()
@@ -586,7 +707,7 @@ fn request(n: &Value, app: u64) -> Result<Request> {
             checks,
             posted,
         }),
-        readied,
+        timeline: queried_timeline(n, bot),
     })
 }
 
@@ -663,8 +784,9 @@ impl Forge for App {
             )?;
             let (got, next) = requests_page(&v)?;
             let app = self.github_id(repo)?;
+            let bot = self.bot(repo)?;
             for n in got {
-                out.push(self.to_its_end(repo, n, app)?);
+                out.push(self.to_its_end(repo, n, app, &bot)?);
             }
             match next {
                 Some(cursor) => after = Some(cursor),
@@ -695,6 +817,7 @@ impl Forge for App {
                 state: text(&r["state"]),
                 commit: text(&r["commit_id"]),
                 may_push: false,
+                submitted_at: time(&r["submitted_at"]),
             })
             .collect();
         let approved: BTreeSet<String> = reviews
@@ -703,9 +826,7 @@ impl Forge for App {
             .map(|r| r.user.clone())
             .collect();
         for user in approved {
-            let may_push = self
-                .user_may_push(repo, &user)
-                .with_context(|| format!("reading whether {user} may push to {repo}"))?;
+            let may_push = self.login_may_push(repo, &user)?;
             let theirs = reviews.iter_mut().filter(|r| r.user == user);
             theirs.for_each(|r| r.may_push = may_push);
         }
@@ -731,15 +852,44 @@ impl Forge for App {
         Ok(out)
     }
 
-    fn readied(&self, repo: &Repo, number: u64) -> Result<Vec<DateTime<Utc>>> {
+    fn timeline(&self, repo: &Repo, number: u64) -> Result<Timeline> {
         let path = Self::repo_path(repo, &format!("/issues/{number}/timeline"));
-        Ok(self
-            .all(repo, &path, Value::as_array)?
-            .iter()
-            .filter(|e| e["event"] == "ready_for_review")
-            .filter_map(|e| DateTime::parse_from_rfc3339(e["created_at"].as_str()?).ok())
-            .map(|t| t.with_timezone(&Utc))
-            .collect())
+        let events = self.all(repo, &path, Value::as_array)?;
+        Ok(listed_timeline(&events, &self.bot(repo)?))
+    }
+
+    fn login_may_push(&self, repo: &Repo, login: &str) -> Result<bool> {
+        self.user_may_push(repo, login)
+            .with_context(|| format!("reading whether {login} may push to {repo}"))
+    }
+
+    /// GraphQL alone gives the history of a description, so it is asked for
+    /// only here.
+    fn described_by_another(&self, repo: &Repo, number: u64) -> Result<bool> {
+        let pull = self
+            .pull(repo, number)?
+            .ok_or_else(|| anyhow!("{repo} has no pull request {number}"))?;
+        let bot = self.bot(repo)?;
+        if pull.author != bot {
+            return Ok(true);
+        }
+        let mut after: Option<String> = None;
+        loop {
+            let asked = json!({
+                "query": EDITS,
+                "variables": { "id": pull.node_id, "after": after },
+            });
+            let body = asked.to_string();
+            let v = self.post_api(Call::Read, "/graphql", Bearer::Repo(repo), &body)?;
+            match edits_page(&v, &bot)? {
+                (true, _) => return Ok(true),
+                (false, None) => return Ok(false),
+                (false, next) if next == after => {
+                    bail!("POST /graphql: GitHub gave a history's next page the cursor of the last")
+                }
+                (false, next) => after = next,
+            }
+        }
     }
 
     /// The requests from `head_ref`, closed ones among them, which GitHub
@@ -961,7 +1111,12 @@ mod tests {
                 let login = login.trim_end_matches("[bot]");
                 json!({ "login": login, "__typename": kind })
             });
-            let q = request(&json!({ "number": 7, "author": queried }), 4242).unwrap();
+            let q = request(
+                &json!({ "number": 7, "author": queried }),
+                4242,
+                "sluice[bot]",
+            )
+            .unwrap();
             assert_eq!(q.pull.by_person, person, "queried: {author:?}");
         }
     }
@@ -1104,9 +1259,22 @@ mod tests {
                     "headRepository": { "nameWithOwner": "o/r" }, "baseRefName": "main",
                     "latestOpinionatedReviews": { "nodes": [
                         { "author": { "login": "ann" }, "state": "APPROVED", "commit": { "oid": "old" } },
-                        { "author": { "login": "bob" }, "state": "APPROVED", "commit": { "oid": "aaa" } }
+                        { "author": { "login": "bob" }, "state": "APPROVED", "commit": { "oid": "aaa" },
+                          "submittedAt": "2026-10-29T09:50:00Z" }
                     ] },
-                    "timelineItems": { "nodes": [ { "createdAt": "2026-10-29T09:00:00Z" }, {} ] },
+                    "acts": { "pageInfo": { "hasPreviousPage": true }, "nodes": [
+                        { "__typename": "ReadyForReviewEvent", "createdAt": "2026-10-29T09:00:00Z",
+                          "actor": { "__typename": "Bot", "login": "sluice" } },
+                        { "__typename": "ConvertToDraftEvent", "createdAt": "2026-10-29T09:10:00Z",
+                          "actor": { "__typename": "User", "login": "ann" } },
+                        { "__typename": "ReadyForReviewEvent", "createdAt": "2026-10-29T09:20:00Z",
+                          "actor": null },
+                        { "__typename": "ClosedEvent", "createdAt": "2026-10-29T09:30:00Z",
+                          "actor": { "__typename": "User", "login": "sluice" } }
+                    ] },
+                    "based": { "nodes": [
+                        { "__typename": "BaseRefChangedEvent", "createdAt": "2026-10-29T09:40:00Z" }
+                    ] },
                     "commits": { "nodes": [ { "commit": { "statusCheckRollup": { "contexts": { "nodes": [
                         { "__typename": "CheckRun", "databaseId": 11, "name": "qa/approved",
                           "status": "COMPLETED", "conclusion": "FAILURE", "title": null,
@@ -1134,7 +1302,8 @@ mod tests {
                     "headRefName": "unit/b", "author": { "__typename": "User", "login": "cat" },
                     "headRepository": null, "baseRefName": "main",
                     "latestOpinionatedReviews": { "nodes": [] },
-                    "timelineItems": { "nodes": [] },
+                    "acts": { "pageInfo": { "hasPreviousPage": false }, "nodes": [] },
+                    "based": { "nodes": [] },
                     "commits": { "nodes": [ { "commit": { "statusCheckRollup": null } } ] }
                 }
             ]
@@ -1152,7 +1321,10 @@ mod tests {
     fn a_recorded_answer_reads_as_requests() {
         let (nodes, next) = requests_page(&recorded()).unwrap();
         assert_eq!(next.as_deref(), Some("Y3Vyc29yOjI="));
-        let rs: Vec<Request> = nodes.iter().map(|n| request(n, 4242).unwrap()).collect();
+        let rs: Vec<Request> = nodes
+            .iter()
+            .map(|n| request(n, 4242, "sluice[bot]").unwrap())
+            .collect();
         let whole = |r: &Request| match &r.lists {
             Lists::Whole(w) => w.clone(),
             other => panic!("{other:?}"),
@@ -1186,18 +1358,21 @@ mod tests {
                 state: "APPROVED".into(),
                 commit: "old".into(),
                 may_push: true,
+                submitted_at: None,
             },
             Review {
                 user: "bob".into(),
                 state: "COMMENTED".into(),
                 commit: "aaa".into(),
                 may_push: true,
+                submitted_at: None,
             },
             Review {
                 user: "bob".into(),
                 state: "APPROVED".into(),
                 commit: "aaa".into(),
                 may_push: true,
+                submitted_at: None,
             },
         ];
         assert_eq!(super::super::forge::approvals(&read.reviews, "aaa"), 1);
@@ -1238,7 +1413,10 @@ mod tests {
         );
         assert_eq!(read.posted[1].posting.status, Status::Failure);
         assert_eq!(read.posted[1].posting.text.as_deref(), Some("| a | b |"));
-        assert_eq!(a.readied, [time(&json!("2026-10-29T09:00:00Z")).unwrap()]);
+        assert_eq!(
+            a.timeline.readied(),
+            ["09:00:00", "09:20:00"].map(|t| time(&json!(format!("2026-10-29T{t}Z"))).unwrap())
+        );
         let b = &rs[1];
         assert_eq!(
             (b.pull.author.as_str(), b.pull.head_repo.as_str()),
@@ -1265,6 +1443,95 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("latestOpinionatedReviews"));
+    }
+
+    /// The query reads when each act of a word was made and who made it: a
+    /// review's time; each ready mark, draft mark and close, sluice's app's
+    /// told apart by its login and its being a bot, and one by nobody
+    /// GitHub names; whether earlier acts were left out; and when the base
+    /// last changed. The reads of the request alone read the same, through
+    /// REST's names for each.
+    #[test]
+    fn the_query_reads_each_acts_time_and_who_made_it() {
+        let at = |t: &str| time(&json!(format!("2026-10-29T{t}:00Z"))).unwrap();
+        let act = |did, t, by| TimelineAct { did, at: at(t), by };
+        let (nodes, _) = requests_page(&recorded()).unwrap();
+        let q = request(&nodes[0], 4242, "sluice[bot]").unwrap();
+        let acts = [
+            act(Did::Ready, "09:00", By::App),
+            act(Did::Draft, "09:10", By::Login("ann".into())),
+            act(Did::Ready, "09:20", By::Unnamed),
+            act(Did::Closed, "09:30", By::Login("sluice".into())),
+        ];
+        assert_eq!(q.timeline.acts, acts);
+        assert!(!q.timeline.whole, "earlier acts were left out");
+        assert_eq!(q.timeline.based, Some(at("09:40")));
+        let Lists::Whole(whole) = &q.lists else {
+            panic!("{:?}", q.lists);
+        };
+        assert_eq!(whole.reviews[0].submitted_at, None);
+        assert_eq!(whole.reviews[1].submitted_at, Some(at("09:50")));
+        let quiet = request(&nodes[1], 4242, "sluice[bot]").unwrap();
+        assert_eq!(quiet.timeline, Timeline::default());
+
+        let event = |name: &str, t: &str, by: Value| json!({ "event": name, "created_at": format!("2026-10-29T{t}:00Z"), "actor": by });
+        let by = |login: &str| json!({ "login": login });
+        for draft in ["convert_to_draft", "converted_to_draft"] {
+            let listed = listed_timeline(
+                &[
+                    event("ready_for_review", "09:00", by("sluice[bot]")),
+                    event("labeled", "09:05", by("ann")),
+                    event(draft, "09:10", by("ann")),
+                    event("ready_for_review", "09:20", Value::Null),
+                    event("closed", "09:30", by("sluice")),
+                    event("base_ref_changed", "09:40", by("ann")),
+                ],
+                "sluice[bot]",
+            );
+            assert_eq!(listed.acts, acts, "{draft}");
+            assert_eq!((listed.whole, listed.based), (true, Some(at("09:40"))));
+        }
+
+        crate::in_kit(move |kit, _| {
+            let g = OnGitHub::new(&kit);
+            let (app, f, r) = (g.app(skipping()), &g.gh.forge, o_r());
+            f.stamp_at(at("10:00"));
+            let n = app
+                .open(&r, "main", "unit/w", "W", "text", true)
+                .unwrap()
+                .number;
+            app.set_draft(&r, n, false).unwrap();
+            f.stamp_at(at("10:01"));
+            f.set_draft_by("ann", n, true).unwrap();
+            f.stamp_at(at("10:02"));
+            f.review(n, "bob", "APPROVED", "").unwrap();
+            f.set_base(n, "main").unwrap();
+            let read = app.requests(&r, "main").unwrap();
+            let q = read.iter().find(|q| q.pull.number == n).unwrap();
+            assert_eq!(q.timeline, app.timeline(&r, n).unwrap());
+            assert_eq!(q.timeline, f.timeline(&r, n).unwrap());
+            assert_eq!(q.timeline.acts[0].by, By::App);
+            let reviews = app.reviews(&r, n).unwrap();
+            assert_eq!(reviews[0].submitted_at, Some(at("10:02")));
+            f.may_only_read("eve").unwrap();
+            assert!(
+                app.login_may_push(&r, "bob").unwrap() && !app.login_may_push(&r, "eve").unwrap()
+            );
+
+            // Who wrote the description is asked only when called.
+            let asked = || {
+                let calls = g.gh.requests();
+                let edits = |q: &&fake::Request| q.body.contains("userContentEdits");
+                calls.iter().filter(edits).count()
+            };
+            assert_eq!(asked(), 0);
+            assert!(!app.described_by_another(&r, n).unwrap());
+            assert_eq!(asked(), 1);
+            f.describe(n, "a person's text").unwrap();
+            assert!(app.described_by_another(&r, n).unwrap());
+            assert!(app.described_by_another(&r, g.n).unwrap(), "ann opened it");
+            assert_eq!(asked(), 2, "its author said so");
+        })
     }
 
     /// A query GitHub refuses, other than for its allowance, is an error

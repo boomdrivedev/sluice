@@ -21,8 +21,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use sluice_forge::{
-    Check, Comment, Forge, Lists, Posted, Posting, Pull, Repo, Request, Review, Standing, Status,
-    Whole,
+    By, Check, Comment, Did, Forge, Lists, Posted, Posting, Pull, Repo, Request, Review, Standing,
+    Status, Timeline, TimelineAct, Whole,
 };
 
 /// Each reviewer's latest review that decides anything, in the order
@@ -50,8 +50,15 @@ fn latest_runs(runs: &[Check]) -> Vec<Check> {
     out
 }
 
+/// How many acts of a pull request's timeline the query gives, its last.
+const ACTS: usize = 30;
+
 /// The author this fake gives every pull request sluice opens.
 pub const LOGIN: &str = "sluice";
+
+/// Who a test's act on a pull request is by where it names nobody: a person
+/// who may push, unless the test says they may only read.
+pub const PERSON: &str = "person";
 
 /// How a bot's login ends, as GitHub's REST API gives it.
 const BOT_SUFFIX: &str = "[bot]";
@@ -81,7 +88,19 @@ pub struct Held {
     /// Every post of sluice's check runs, in order: the revision, the
     /// check's name and what.
     pub posts: Vec<(String, String, Posting)>,
-    pub readied: BTreeMap<u64, Vec<DateTime<Utc>>>,
+    /// Each pull request's ready marks, draft marks and closings, oldest
+    /// first.
+    #[serde(default)]
+    pub acts: BTreeMap<u64, Vec<Act>>,
+    /// When a pull request's base last changed.
+    #[serde(default)]
+    pub based: BTreeMap<u64, DateTime<Utc>>,
+    /// The pull requests whose description somebody but sluice edited.
+    #[serde(default)]
+    pub described: BTreeSet<u64>,
+    /// Check runs another app posted, by revision, with their words.
+    #[serde(default)]
+    pub others: BTreeMap<String, Vec<Posted>>,
     /// Each push to a branch of the repository, by the branch, oldest
     /// first: the head it left and when.
     #[serde(default)]
@@ -92,7 +111,38 @@ pub struct Held {
     pub edits: Vec<(u64, String)>,
 }
 
+/// An act of a pull request's timeline as the file keeps it: `by` is a
+/// login, [`LOGIN`] for sluice's app, or empty for somebody GitHub does not
+/// name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Act {
+    pub did: Did,
+    pub at: DateTime<Utc>,
+    pub by: String,
+}
+
 impl Held {
+    /// Pull request `number`'s timeline.
+    pub fn timeline(&self, number: u64) -> Timeline {
+        let acts = self.acts.get(&number).map_or(&[][..], Vec::as_slice);
+        Timeline {
+            acts: acts
+                .iter()
+                .map(|a| TimelineAct {
+                    did: a.did,
+                    at: a.at,
+                    by: match a.by.as_str() {
+                        LOGIN => By::App,
+                        "" => By::Unnamed,
+                        login => By::Login(login.into()),
+                    },
+                })
+                .collect(),
+            whole: true,
+            based: self.based.get(&number).copied(),
+        }
+    }
+
     /// `branch` pushed at `head` at the time `at`; nothing where it is
     /// there already.
     fn push(&mut self, branch: &str, head: &str, at: DateTime<Utc>) {
@@ -107,6 +157,16 @@ impl Held {
     fn said_of(&self, rev: &str) -> Vec<Check> {
         let mut out = latest_runs(self.checks.get(rev).map_or(&[], Vec::as_slice));
         out.extend(self.statuses.get(rev).cloned().unwrap_or_default());
+        let others = self.others.get(rev).into_iter().flatten();
+        out.extend(others.map(|p| Check {
+            name: p.name.clone(),
+            standing: match p.posting.status {
+                Status::Queued | Status::InProgress => Standing::Pending,
+                Status::Failure => Standing::Failed,
+                Status::Success => Standing::Passed,
+                Status::Neutral => Standing::Skipped,
+            },
+        }));
         out
     }
 }
@@ -136,8 +196,11 @@ struct Failing {
     /// The pull requests whose reviews it cannot read; the query of every
     /// pull request whole fails while one of them does.
     reviews: std::collections::BTreeSet<u64>,
-    /// The reviewers of whom it does not say whether they may push.
+    /// Those of whom it does not say whether they may push.
     rights: std::collections::BTreeSet<String>,
+    /// The pull requests whose timeline it cannot read; the query of every
+    /// pull request whole fails while one of them does.
+    timelines: std::collections::BTreeSet<u64>,
     /// The list of open pull requests.
     pulls: bool,
     /// Each mark of a pull request as a draft or ready for review.
@@ -197,8 +260,9 @@ impl FileForge {
 
     /// How many times the read `what` was asked: `list`, the open pull
     /// requests; `query/<base>`, a branch's pull requests whole;
-    /// `pull/<n>`, `reviews/<n>`, `readied/<n>` and `comments/<n>`, of a
-    /// pull request; `checks/<rev>` and `posted/<rev>`, other systems' and
+    /// `pull/<n>`, `reviews/<n>`, `timeline/<n>`, `described/<n>` and
+    /// `comments/<n>`, of a pull request; `right/<login>`, whether they may
+    /// push; `checks/<rev>` and `posted/<rev>`, other systems' and
     /// sluice's checks on a revision; `at/<rev>`, the pull requests at a
     /// revision; `arrived/<branch>`, a branch's pushes; `draft/<n>` and `ready/<n>`, a pull
     /// request marked a draft or ready for review through the forge.
@@ -234,6 +298,16 @@ impl FileForge {
         match refuse {
             true => f.rights.insert(user.into()),
             false => f.rights.remove(user),
+        };
+    }
+
+    /// Answer an error for pull request `n`'s timeline, or give it again:
+    /// the query of every pull request whole fails while one fails.
+    pub fn fail_timeline(&self, n: u64, fail: bool) {
+        let mut f = self.failing.lock().unwrap();
+        match fail {
+            true => f.timelines.insert(n),
+            false => f.timelines.remove(&n),
         };
     }
 
@@ -403,30 +477,92 @@ impl FileForge {
         })
     }
 
-    /// Mark it a draft, or ready for review, which GitHub's timeline
-    /// records.
+    /// [`PERSON`] marks it a draft, or ready for review, which GitHub's
+    /// timeline records.
     pub fn set_draft(&self, number: u64, draft: bool) -> Result<()> {
+        self.set_draft_by(PERSON, number, draft)
+    }
+
+    /// `user` marks it a draft, or ready for review: a login, [`LOGIN`]
+    /// for sluice's app, or empty for somebody GitHub does not name.
+    pub fn set_draft_by(&self, user: &str, number: u64, draft: bool) -> Result<()> {
         self.change(|h| {
             let p = h
                 .pulls
                 .iter_mut()
                 .find(|p| p.number == number)
                 .ok_or_else(|| anyhow!("no pull request {number}"))?;
-            let at = if p.draft && !draft {
-                let at = self.marked();
-                h.readied.entry(number).or_default().push(at);
-                at
-            } else {
-                self.now()
+            let (at, did) = match draft {
+                false if p.draft => (self.marked(), Some(Did::Ready)),
+                true if !p.draft => (self.now(), Some(Did::Draft)),
+                _ => (self.now(), None),
             };
+            if let Some(did) = did {
+                let by = user.into();
+                h.acts.entry(number).or_default().push(Act { did, at, by });
+            }
             p.draft = draft;
             p.updated_at = Some(at);
             Ok(())
         })
     }
 
+    /// [`PERSON`] closes it.
     pub fn close(&self, number: u64) -> Result<()> {
-        self.with_pull(number, |p| p.open = false)
+        self.close_by(PERSON, number)
+    }
+
+    /// `user` closes it, which GitHub's timeline records.
+    pub fn close_by(&self, user: &str, number: u64) -> Result<()> {
+        self.with_pull(number, |p| p.open = false)?;
+        self.change(|h| {
+            h.acts.entry(number).or_default().push(Act {
+                did: Did::Closed,
+                at: self.now(),
+                by: user.into(),
+            });
+            Ok(())
+        })
+    }
+
+    /// A person opens it again.
+    pub fn reopen(&self, number: u64) -> Result<()> {
+        self.with_pull(number, |p| p.open = true)
+    }
+
+    /// A person sets the branch it is into, which GitHub's timeline
+    /// records; its reviews stay, as GitHub keeps them.
+    pub fn set_base(&self, number: u64, base: &str) -> Result<()> {
+        self.with_pull(number, |p| p.base = base.into())?;
+        self.change(|h| {
+            h.based.insert(number, self.now());
+            Ok(())
+        })
+    }
+
+    /// A person replaces its description, which GitHub's history of the
+    /// text records.
+    pub fn describe(&self, number: u64, body: &str) -> Result<()> {
+        self.with_pull(number, |p| p.body = body.into())?;
+        self.change(|h| {
+            h.described.insert(number);
+            Ok(())
+        })
+    }
+
+    /// Another app posts the check run `name` on `rev`, in the words of
+    /// `posting`.
+    pub fn post_by_another_app(&self, rev: &str, name: &str, posting: &Posting) -> Result<()> {
+        self.change(|h| {
+            let id = h.next;
+            h.next += 1;
+            h.others.entry(rev.into()).or_default().push(Posted {
+                id,
+                name: name.into(),
+                posting: posting.clone(),
+            });
+            Ok(())
+        })
     }
 
     /// Closed as merged: its head is in the branch it is into.
@@ -465,6 +601,7 @@ impl FileForge {
                 state: state.into(),
                 commit: commit.into(),
                 may_push,
+                submitted_at: Some(self.now()),
             });
             Ok(())
         })
@@ -536,12 +673,12 @@ impl Forge for FileForge {
 
     /// Every open pull request into `base` whole, as GitHub's one query
     /// reads them: each reviewer's latest review that decides anything,
-    /// and the last ten ready marks.
+    /// and the last acts of its timeline.
     fn requests(&self, _: &Repo, base: &str) -> Result<Vec<Request>> {
         self.called(format!("query/{base}"));
         let moving = {
             let f = self.failing.lock().unwrap();
-            if f.query || !f.reviews.is_empty() {
+            if f.query || !f.reviews.is_empty() || !f.timelines.is_empty() {
                 bail!("GitHub could not answer the query of {base}'s pull requests");
             }
             f.moving.clone()
@@ -556,8 +693,10 @@ impl Forge for FileForge {
         Ok(pulls
             .into_iter()
             .map(|p| {
-                let mut readied = held.readied.remove(&p.number).unwrap_or_default();
-                readied.drain(..readied.len().saturating_sub(10));
+                let mut timeline = held.timeline(p.number);
+                let left_out = timeline.acts.len().saturating_sub(ACTS);
+                timeline.acts.drain(..left_out);
+                timeline.whole = left_out == 0;
                 let whole = Whole {
                     reviews: latest_opinionated(
                         &held.reviews.remove(&p.number).unwrap_or_default(),
@@ -570,7 +709,7 @@ impl Forge for FileForge {
                         true => Lists::Moved,
                         false => Lists::Whole(whole),
                     },
-                    readied,
+                    timeline,
                     pull: p,
                 }
             })
@@ -604,9 +743,28 @@ impl Forge for FileForge {
         Ok(self.held()?.said_of(rev))
     }
 
-    fn readied(&self, _: &Repo, number: u64) -> Result<Vec<DateTime<Utc>>> {
-        self.called(format!("readied/{number}"));
-        Ok(self.held()?.readied.remove(&number).unwrap_or_default())
+    fn timeline(&self, _: &Repo, number: u64) -> Result<Timeline> {
+        self.called(format!("timeline/{number}"));
+        if self.failing.lock().unwrap().timelines.contains(&number) {
+            bail!("GitHub answered 502 Bad Gateway for pull request {number}'s timeline");
+        }
+        Ok(self.held()?.timeline(number))
+    }
+
+    fn login_may_push(&self, _: &Repo, login: &str) -> Result<bool> {
+        self.called(format!("right/{login}"));
+        if self.failing.lock().unwrap().rights.contains(login) {
+            bail!("reading whether {login} may push: GitHub answered 403 Forbidden");
+        }
+        Ok(!login.is_empty() && !self.held()?.readers.contains(login))
+    }
+
+    fn described_by_another(&self, _: &Repo, number: u64) -> Result<bool> {
+        self.called(format!("described/{number}"));
+        let held = self.held()?;
+        let p = held.pulls.iter().find(|p| p.number == number);
+        let p = p.ok_or_else(|| anyhow!("no pull request {number}"))?;
+        Ok(p.author != LOGIN || held.described.contains(&number))
     }
 
     fn at_head(&self, _: &Repo, _: &str, rev: &str) -> Result<Vec<Pull>> {
@@ -752,7 +910,7 @@ impl Forge for FileForge {
             "{}/{number}",
             if draft { "draft" } else { "ready" }
         ));
-        FileForge::set_draft(self, number, draft)
+        self.set_draft_by(LOGIN, number, draft)
     }
 }
 
@@ -833,7 +991,7 @@ mod tests {
         );
         assert_eq!(whole.checks, f.checks(&repo, "aaa").unwrap());
         assert_eq!(whole.posted, f.posted_all(&repo, "aaa").unwrap());
-        assert_eq!(r.readied, f.readied(&repo, a).unwrap());
+        assert_eq!(r.timeline, f.timeline(&repo, a).unwrap());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -879,6 +1037,93 @@ mod tests {
         f.set_draft(n, true).unwrap();
         f.set_draft(n, false).unwrap();
         assert_eq!(f.readied(&repo, n).unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What GitHub says of a word: when a review was submitted; when each
+    /// ready mark, draft mark and close was made and by whom, sluice's app
+    /// told apart and somebody it does not name too; when the base last
+    /// changed; who may push; whether anybody but sluice's app wrote or
+    /// edited the description; and another app's check run, which is none
+    /// of sluice's.
+    #[test]
+    fn who_marked_ready_and_when_a_base_changed() {
+        let (f, repo, dir) = forge("acts");
+        let at = |s: u32| {
+            let t = format!("2026-12-28T09:00:{s:02}Z");
+            t.parse::<DateTime<Utc>>().unwrap()
+        };
+        f.stamp_at(at(0));
+        let n = f
+            .open(&repo, "main", "unit/a", "A", "text", false)
+            .unwrap()
+            .number;
+        let sluice: &dyn Forge = &f;
+        f.stamp_at(at(1));
+        f.review(n, "bob", "APPROVED", "aaa").unwrap();
+        assert_eq!(f.reviews(&repo, n).unwrap()[0].submitted_at, Some(at(1)));
+        f.stamp_at(at(2));
+        sluice.set_draft(&repo, n, true).unwrap();
+        f.stamp_at(at(3));
+        f.set_draft_by("ann", n, false).unwrap();
+        f.stamp_at(at(4));
+        f.set_draft_by("", n, true).unwrap();
+        f.stamp_at(at(5));
+        sluice.set_draft(&repo, n, false).unwrap();
+        f.stamp_at(at(6));
+        f.close(n).unwrap();
+        f.reopen(n).unwrap();
+        let act = |did, s, by| TimelineAct { did, at: at(s), by };
+        let timeline = f.timeline(&repo, n).unwrap();
+        assert_eq!(
+            timeline.acts,
+            [
+                act(Did::Draft, 2, By::App),
+                act(Did::Ready, 3, By::Login("ann".into())),
+                act(Did::Draft, 4, By::Unnamed),
+                act(Did::Ready, 5, By::App),
+                act(Did::Closed, 6, By::Login(PERSON.into())),
+            ]
+        );
+        assert_eq!(timeline.readied(), [at(3), at(5)]);
+        assert_eq!(timeline.based, None);
+        assert!(f.pull(&repo, n).unwrap().unwrap().open);
+        f.stamp_at(at(7));
+        f.set_base(n, "bolt/x").unwrap();
+        assert_eq!(f.timeline(&repo, n).unwrap().based, Some(at(7)));
+        assert_eq!(f.pull(&repo, n).unwrap().unwrap().base, "bolt/x");
+        assert_eq!(f.reviews(&repo, n).unwrap().len(), 1, "GitHub keeps it");
+
+        f.may_only_read("eve").unwrap();
+        assert!(f.login_may_push(&repo, "bob").unwrap());
+        assert!(!f.login_may_push(&repo, "eve").unwrap());
+        f.refuse_right("bob", true);
+        assert!(f.login_may_push(&repo, "bob").is_err());
+
+        f.edit(&repo, n, None, "text and marks").unwrap();
+        assert!(!f.described_by_another(&repo, n).unwrap());
+        f.describe(n, "a person's text").unwrap();
+        assert!(f.described_by_another(&repo, n).unwrap());
+        let by_hand = f
+            .open_by("ann", "main", "unit/b", "bbb", false, None)
+            .unwrap();
+        assert!(f.described_by_another(&repo, by_hand).unwrap());
+
+        let words = Posting {
+            status: Status::Neutral,
+            title: "submitted by ann".into(),
+            summary: String::new(),
+            text: None,
+        };
+        f.post_by_another_app("bbb", "sluice / submit into main", &words)
+            .unwrap();
+        assert!(f.posted_all(&repo, "bbb").unwrap().is_empty());
+        let check = &f.checks(&repo, "bbb").unwrap()[0];
+        assert_eq!(check.name, "sluice / submit into main");
+        assert_eq!(check.standing, Standing::Skipped);
+        f.fail_timeline(n, true);
+        assert!(f.timeline(&repo, n).is_err());
+        assert!(f.requests(&repo, "main").is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1026,6 +1271,7 @@ mod tests {
             state: state.into(),
             commit: commit.into(),
             may_push: true,
+            submitted_at: None,
         };
         let rs = [
             review("ann", "APPROVED", "old"),

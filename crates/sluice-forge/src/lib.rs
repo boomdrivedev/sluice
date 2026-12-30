@@ -108,6 +108,10 @@ pub struct Review {
     /// Whether its reviewer may push to the repository, as the forge says;
     /// `false` too where it was not asked, as of one who approved nothing.
     pub may_push: bool,
+    /// When it was submitted, by the forge's clock; `None` where the forge
+    /// does not say.
+    #[serde(default)]
+    pub submitted_at: Option<DateTime<Utc>>,
 }
 
 /// How many reviewers approve `head`: each reviewer's last review that
@@ -115,6 +119,11 @@ pub struct Review {
 /// push to the repository. A review on an earlier head does not count
 /// toward the policy's `reviews`, nor does one by anybody else.
 pub fn approvals(reviews: &[Review], head: &str) -> u32 {
+    approving(reviews, head).len() as u32
+}
+
+/// The reviews that [`approvals`] counts for `head`, each reviewer's one.
+pub fn approving<'a>(reviews: &'a [Review], head: &str) -> Vec<&'a Review> {
     let mut last: Vec<(&str, &Review)> = Vec::new();
     for r in reviews.iter().filter(|r| r.state != "COMMENTED") {
         match last.iter_mut().find(|(u, _)| *u == r.user) {
@@ -122,9 +131,77 @@ pub fn approvals(reviews: &[Review], head: &str) -> u32 {
             None => last.push((&r.user, r)),
         }
     }
-    last.iter()
-        .filter(|(_, r)| r.state == "APPROVED" && r.commit == head && r.may_push)
-        .count() as u32
+    last.into_iter()
+        .map(|(_, r)| r)
+        .filter(|r| r.state == "APPROVED" && r.commit == head && r.may_push)
+        .collect()
+}
+
+/// What an act of a pull request's timeline did to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Did {
+    /// Marked it ready for review.
+    Ready,
+    /// Turned it into a draft.
+    Draft,
+    Closed,
+}
+
+/// Who made an act of a pull request's timeline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum By {
+    /// sluice's own app.
+    App,
+    /// Anybody else, by their login.
+    Login(String),
+    /// Somebody the forge does not name.
+    Unnamed,
+}
+
+/// One act of a pull request's timeline, by the forge's clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimelineAct {
+    pub did: Did,
+    pub at: DateTime<Utc>,
+    pub by: By,
+}
+
+/// What a pull request's timeline says of who took it out of review and
+/// brought it back, and of its base.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Timeline {
+    /// Its ready marks, draft marks and closings, oldest first.
+    pub acts: Vec<TimelineAct>,
+    /// Whether these are all it had: `false` where earlier ones were left
+    /// out.
+    pub whole: bool,
+    /// When the branch it is into last changed, by anybody.
+    pub based: Option<DateTime<Utc>>,
+}
+
+impl Default for Timeline {
+    /// The timeline of a request nothing was done to.
+    fn default() -> Timeline {
+        Timeline {
+            acts: Vec::new(),
+            whole: true,
+            based: None,
+        }
+    }
+}
+
+impl Timeline {
+    /// When it was marked ready for review, by anybody, oldest first.
+    pub fn readied(&self) -> Vec<DateTime<Utc>> {
+        let ready = self.acts.iter().filter(|a| a.did == Did::Ready);
+        ready.map(|a| a.at).collect()
+    }
+
+    /// Whether it holds every act made since `at`.
+    pub fn reaches(&self, at: DateTime<Utc>) -> bool {
+        self.whole || self.acts.first().is_some_and(|a| a.at < at)
+    }
 }
 
 /// Where a check another system posts stands.
@@ -208,13 +285,13 @@ pub struct Listed {
 }
 
 /// An open pull request as one query reads every one of a branch's: what
-/// its lists hold, and when it was marked ready for review.
+/// its lists hold, and its timeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub pull: Pull,
     pub lists: Lists,
-    /// When it was marked ready for review, oldest first, the last ten.
-    pub readied: Vec<DateTime<Utc>>,
+    /// Its timeline, the last acts of it.
+    pub timeline: Timeline,
 }
 
 /// What was read of a pull request's lists: all they hold, or nothing. A
@@ -303,9 +380,21 @@ pub trait Forge {
     /// the latest of each name.
     fn checks(&self, repo: &Repo, rev: &str) -> Result<Vec<Check>>;
 
+    /// The timeline of pull request `number`, to its first act.
+    fn timeline(&self, repo: &Repo, number: u64) -> Result<Timeline>;
+
     /// When pull request `number` was marked ready for review, oldest
     /// first.
-    fn readied(&self, repo: &Repo, number: u64) -> Result<Vec<DateTime<Utc>>>;
+    fn readied(&self, repo: &Repo, number: u64) -> Result<Vec<DateTime<Utc>>> {
+        Ok(self.timeline(repo, number)?.readied())
+    }
+
+    /// Whether `login` may push to the repository.
+    fn login_may_push(&self, repo: &Repo, login: &str) -> Result<bool>;
+
+    /// Whether anybody but sluice's app wrote or edited the description of
+    /// pull request `number`.
+    fn described_by_another(&self, repo: &Repo, number: u64) -> Result<bool>;
 
     /// The pull requests, open or closed, whose head is `rev`: those from
     /// the branch `head_ref`, and each other the forge names for `rev`.
@@ -399,6 +488,7 @@ mod tests {
             state: state.into(),
             commit: commit.into(),
             may_push: true,
+            submitted_at: None,
         }
     }
 
@@ -429,6 +519,26 @@ mod tests {
         let rs = [reader, review("bob", "APPROVED", "head")];
         assert_eq!(approvals(&rs[..1], "head"), 0);
         assert_eq!(approvals(&rs, "head"), 1);
+    }
+
+    /// A timeline cut short holds every act since a time only where one
+    /// before that time is among those it gives.
+    #[test]
+    fn a_timeline_says_how_far_back_it_goes() {
+        let at = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+        let cut = Timeline {
+            acts: vec![TimelineAct {
+                did: Did::Draft,
+                at: at("2026-12-28T09:00:00Z"),
+                by: By::Unnamed,
+            }],
+            whole: false,
+            based: None,
+        };
+        assert!(cut.reaches(at("2026-12-28T09:00:01Z")));
+        assert!(!cut.reaches(at("2026-12-28T09:00:00Z")));
+        assert!(Timeline::default().reaches(at("2026-12-28T09:00:00Z")));
+        assert!(cut.readied().is_empty());
     }
 
     #[test]
