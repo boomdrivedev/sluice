@@ -617,7 +617,7 @@ fn carrying(words: &BTreeSet<String>, pids: &[i32]) -> Vec<Running> {
 /// each that it descends from, the shell or the agent that asks among them,
 /// and a host process of sluice's with what descends from it. One whose
 /// working folder the host hides is not found.
-pub(crate) fn standing_in(folder: &Path, caller: Option<i32>) -> Vec<Running> {
+pub fn standing_in(folder: &Path, caller: Option<i32>) -> Vec<Running> {
     use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
     let mut asks = BTreeSet::from([std::process::id() as i32]);
     let mut at = caller;

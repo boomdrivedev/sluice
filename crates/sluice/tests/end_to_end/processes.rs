@@ -481,60 +481,99 @@ fn a_later_server_serves() {
     }
 }
 
-/// A server that a preview's server starts in a session of its own, once
-/// the preview's command has ended, is in no group that sluice wrote down.
-/// Its mark alone tells it, and the release ends it.
+/// The run `run` of `r` in `place`, its command having ended well, and the
+/// server that its first server started after that, in a session of its own.
+/// The first has ended too. So no group that sluice wrote down holds the later
+/// one, and it descends from nothing of the run: its mark alone tells it, the
+/// preview's `preview`, or the one that sluice gives any other run. Its
+/// environment can be read on every host.
+fn leaves_a_later_server(r: &Runs, run: &str, place: &Path, preview: Option<&str>) -> Server {
+    std::fs::create_dir_all(place).unwrap();
+    std::fs::write(
+        place.join("serve"),
+        format!(
+            "until [ -e go ]; do sleep 0.1; done\n\
+             {IN_A_SESSION} \"$PROGRAM\" --exact processes::a_later_server_serves \
+             >/dev/null 2>&1 &\n\
+             until [ -s later ]; do sleep 0.1; done\n"
+        ),
+    )
+    .unwrap();
+    let (first, later) = (place.join("server"), place.join("later"));
+    let (one, two) = (Server(first.clone()), Server(later.clone()));
+    let kept = r.dir(run).join("left");
+    let mut req = request(
+        place,
+        &leaves_a_server("/bin/sh serve", "server", &kept.display().to_string()),
+        Some(60),
+    );
+    let program = std::env::current_exe().unwrap();
+    let preview = preview.map(|id| ("SLUICE_PREVIEW", id.to_string()));
+    let given = [
+        ("PROGRAM", program.display().to_string()),
+        (SERVES, later.display().to_string()),
+    ];
+    for (name, value) in given.into_iter().chain(preview) {
+        req.env.insert(name.into(), value);
+    }
+    r.start(run, &req, unroomed()).unwrap();
+    let e = finished(r, run);
+    assert!(e.passed(), "{e:?}");
+    std::fs::write(place.join("go"), "").unwrap();
+    until_group_gone(number(&first));
+    // Its number is let go: nothing of the test's is ended by it.
+    std::fs::remove_file(&first).unwrap();
+    drop(one);
+    let second = number(&later);
+    assert!(!group_gone(second), "it leads a group of its own");
+    assert!(
+        !kept.join(second.to_string()).exists(),
+        "it is written down"
+    );
+    two
+}
+
+/// A server that a preview's server started once the preview's command had
+/// ended is told by its mark alone, and the release ends it.
 #[test]
 fn a_previews_release_ends_a_later_server_by_its_mark_alone() {
     support::in_kit(|kit| {
         let dir = support::folder(&kit, "e2e-later-server");
-        let place = dir.join("place");
-        std::fs::create_dir_all(&place).unwrap();
-        std::fs::write(
-            place.join("serve"),
-            format!(
-                "until [ -e go ]; do sleep 0.1; done\n\
-                 {IN_A_SESSION} \"$PROGRAM\" --exact processes::a_later_server_serves \
-                 >/dev/null 2>&1 &\nwait\n"
-            ),
-        )
-        .unwrap();
         let r = runs(&kit, &dir);
-        let (first, later) = (place.join("server"), place.join("later"));
-        let left = [Server(first.clone()), Server(later.clone())];
-        let kept = r.dir("p1").join("left");
-        let mut req = request(
-            &place,
-            &leaves_a_server("/bin/sh serve", "server", &kept.display().to_string()),
-            Some(60),
-        );
-        let program = std::env::current_exe().unwrap();
-        for (name, value) in [
-            ("SLUICE_PREVIEW", "a-preview".to_string()),
-            ("PROGRAM", program.display().to_string()),
-            (SERVES, later.display().to_string()),
-        ] {
-            req.env.insert(name.into(), value);
-        }
-        r.start("p1", &req, unroomed()).unwrap();
-        let e = finished(&r, "p1");
-        assert!(e.passed(), "{e:?}");
-        std::fs::write(place.join("go"), "").unwrap();
-        support::until_path(&kit, &later, true);
-        let (server, second) = (number(&first), number(&later));
-        assert!(!group_gone(second), "it leads a group of its own");
-        assert!(
-            !kept.join(second.to_string()).exists(),
-            "it is written down"
-        );
+        let left = leaves_a_later_server(&r, "p1", &dir.join("place"), Some("a-preview"));
         r.release_keeping("p1").unwrap();
-        until_group_gone(second);
-        until_group_gone(server);
-        // Their numbers are let go: nothing of the test's is ended by them.
-        std::fs::remove_file(&first).unwrap();
-        std::fs::remove_file(&later).unwrap();
-        drop(left);
+        until_group_gone(number(&left.0));
+        // Its number is let go: nothing of the test's is ended by it.
+        std::fs::remove_file(&left.0).unwrap();
         r.remove("p1").unwrap();
+    });
+}
+
+/// On macOS a candidate's check and an agent's command in its worktree each
+/// leave a server that the `SLUICE_RUN_ID` of its run alone tells: the release
+/// of each place ends its own, and the other goes on until its place's release
+/// (`a-release-ends-everything-started-in-its-place@982f76710ebc`).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_release_ends_a_later_server_by_its_runs_mark_alone() {
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-later-servers");
+        let r = runs(&kit, &dir);
+        let worktree = dir.join("worktree");
+        let session = format!("session/{}", worktree.display());
+        let candidate = "sluice/try/main/1";
+        let run = r.next_run(&session).unwrap();
+        let of_run = leaves_a_later_server(&r, &run, &worktree, None);
+        let of_check = leaves_a_later_server(&r, candidate, &dir.join("place"), None);
+        r.remove(candidate).unwrap();
+        until_group_gone(number(&of_check.0));
+        assert!(!group_gone(number(&of_run.0)), "the worktree's ended");
+        r.remove_all(&session).unwrap();
+        until_group_gone(number(&of_run.0));
+        // Their numbers are let go: nothing of the test's is ended by them.
+        for left in [&of_check, &of_run] {
+            std::fs::remove_file(&left.0).unwrap();
+        }
     });
 }
 
@@ -587,8 +626,8 @@ fn a_candidates_release_ends_the_server_its_check_left_and_no_others() {
 
 /// On macOS what two commands of an agent left in sessions of their own in
 /// its worktree ends with the worktree's release, before the release
-/// command; what a person started there by hand goes on, and is what still
-/// holds the folder.
+/// command; what a person started there by hand goes on, and is named as what
+/// still has the folder. Its environment can be read and holds no mark.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_worktrees_release_ends_what_its_agents_commands_left_and_no_persons() {
@@ -614,15 +653,19 @@ fn a_worktrees_release_ends_what_its_agents_commands_left_and_no_persons() {
             (named, left, server)
         });
         let direct = weir_resident::children::Direct::new(kit.state()).unwrap();
-        let mut sleep = std::process::Command::new("/bin/sleep");
-        sleep.arg("300").current_dir(&place);
+        let mut serves = std::process::Command::new(std::env::current_exe().unwrap());
+        serves
+            .args(["--exact", "processes::a_later_server_serves"])
+            .env(SERVES, place.join("by-hand"))
+            .current_dir(&place);
         let mut by_hand = direct
             .start(weir_resident::children::Call::new(
                 "by hand",
-                sleep,
+                serves,
                 std::time::Duration::from_secs(300),
             ))
             .unwrap();
+        support::until_path(&kit, &place.join("by-hand"), true);
         let gone = "! kill -0 \"$(cat one)\" 2>/dev/null && echo > released";
         let mut fresh = request(&place, "true", Some(60));
         fresh.release = Some(vec!["/bin/sh".into(), "-c".into(), gone.into()]);
@@ -635,6 +678,9 @@ fn a_worktrees_release_ends_what_its_agents_commands_left_and_no_persons() {
         }
         assert!(place.join("released").exists(), "the release command ran");
         assert!(by_hand.try_wait().unwrap().is_none(), "a person's ended");
+        let standing = sluice::runs::left::standing_in(&place, None);
+        let standing: Vec<i32> = standing.iter().map(|p| p.pid).collect();
+        assert_eq!(standing, [by_hand.pid() as i32], "what has the folder");
         by_hand.end().unwrap();
     });
 }

@@ -150,6 +150,14 @@ on.
 - **THEN** each has an id of its own (`each_run_has_a_mark_of_its_own` in
   `crates/sluice/src/runs/left.rs`)
 
+#### Scenario: A server that its run's id alone tells
+
+- **WHEN** a check of a combination and a command in a worktree each left a
+  server that no group written down holds and whose parent has ended
+- **THEN** the release of each place ends its own server and not the other
+  (`a_release_ends_a_later_server_by_its_runs_mark_alone` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
+
 #### Scenario: A check of many groups
 
 - **WHEN** a process group that a check made ends while the check runs
