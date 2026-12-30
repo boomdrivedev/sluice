@@ -38,6 +38,9 @@ pub struct Programs {
     /// The words that each [`Programs::command`] starts with, the hold that
     /// keeps a working copy's own code from the computer's credentials.
     within: Vec<String>,
+    /// The words that [`Programs::for_tools`]'s start with, where they are
+    /// others.
+    tools_within: Option<Vec<String>>,
     /// The ends of runs whose files are pushed.
     ends: Arc<crate::run_push::Ends>,
 }
@@ -64,6 +67,7 @@ impl Programs {
             host,
             supervisors,
             within: Vec::new(),
+            tools_within: None,
             ends: Arc::default(),
         }
     }
@@ -75,6 +79,24 @@ impl Programs {
         Programs {
             within,
             ..self.clone()
+        }
+    }
+
+    /// The same programs, those that ready a working copy's tools started
+    /// with the words `within`
+    /// ([`crate::credentials::Kept::hold_for_tools`]).
+    pub fn with_tools_within(&self, within: Vec<String>) -> Programs {
+        Programs {
+            tools_within: Some(within),
+            ..self.clone()
+        }
+    }
+
+    /// The programs that ready a working copy's tools and ask its runner.
+    pub fn for_tools(&self) -> Programs {
+        match &self.tools_within {
+            Some(within) => self.within(within.clone()),
+            None => self.clone(),
         }
     }
 

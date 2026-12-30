@@ -912,69 +912,104 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
     });
 }
 
-/// The services by which macOS gives a key or a right, each refused to every
-/// step and every check of a run, and one that is not, by which the question
-/// is known to be asked.
+/// What macOS's bootstrap answers a lookup of the service `name` here: 0 where
+/// it is found, and 1100 where a sandbox refuses it.
 #[cfg(all(feature = "tools", target_os = "macos"))]
-#[test]
-#[ignore = "a run asks it from inside its hold: `asks_the_services` starts it there"]
-fn each_service_that_gives_a_key_is_refused_here() {
+fn looked_up(name: &str) -> std::ffi::c_int {
     use std::ffi::{c_char, c_int, CString};
     unsafe extern "C" {
         static bootstrap_port: u32;
         fn bootstrap_look_up(at: u32, name: *const c_char, port: *mut u32) -> c_int;
     }
-    /// What the kernel's bootstrap answers a lookup that a sandbox refuses.
-    const NOT_PRIVILEGED: c_int = 1100;
-    let looked_up = |name: &str| {
-        let name = CString::new(name).unwrap();
-        let mut port = 0;
-        // SAFETY: the name ends in a nul and outlives the call, which writes
-        // one port name at `port`.
-        unsafe { bootstrap_look_up(bootstrap_port, name.as_ptr(), &mut port) }
-    };
+    let name = CString::new(name).unwrap();
+    let mut port = 0;
+    // SAFETY: the name ends in a nul and outlives the call, which writes one
+    // port name at `port`.
+    unsafe { bootstrap_look_up(bootstrap_port, name.as_ptr(), &mut port) }
+}
+
+/// The services by which macOS gives a key or a right, but the one that its
+/// TLS asks.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+const KEY_SERVICES: [&str; 4] = [
+    "com.apple.securityd.xpc",
+    "com.apple.securityd.general",
+    "com.apple.ctkd.token-client",
+    "com.apple.authd",
+];
+
+/// A check is refused all five services, and is not refused another, by which
+/// the question is known to be asked.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+#[test]
+#[ignore = "a run asks it from inside its hold: `asks_the_services` starts it there"]
+fn a_check_is_refused_each_service_that_gives_a_key() {
     assert_eq!(looked_up("com.apple.cfprefsd.daemon"), 0);
-    for service in [
-        "com.apple.SecurityServer",
-        "com.apple.securityd.xpc",
-        "com.apple.securityd.general",
-        "com.apple.ctkd.token-client",
-        "com.apple.authd",
-    ] {
-        assert_eq!(looked_up(service), NOT_PRIVILEGED, "{service}");
+    assert_eq!(looked_up("com.apple.SecurityServer"), 1100);
+    for service in KEY_SERVICES {
+        assert_eq!(looked_up(service), 1100, "{service}");
     }
 }
 
-/// The command that runs [`each_service_that_gives_a_key_is_refused_here`]
-/// where it is started, and exits as it ends.
+/// A command that readies the tools reaches the one that TLS asks, and is
+/// refused the other four.
 #[cfg(all(feature = "tools", target_os = "macos"))]
-fn asks_the_services() -> String {
+#[test]
+#[ignore = "a run asks it from inside its hold: `asks_the_services` starts it there"]
+fn a_command_that_readies_the_tools_reaches_one_service() {
+    assert_eq!(looked_up("com.apple.SecurityServer"), 0);
+    for service in KEY_SERVICES {
+        assert_eq!(looked_up(service), 1100, "{service}");
+    }
+}
+
+/// The command that runs `test`, one of the two above, where it is started,
+/// and exits as it ends.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+fn asks_the_services(test: &str) -> String {
     format!(
-        "'{}' --exact processes::each_service_that_gives_a_key_is_refused_here --ignored",
+        "'{}' --exact processes::{test} --ignored",
         std::env::current_exe().unwrap().display()
     )
 }
 
+/// The folders and the file in which the person who runs the test keeps their
+/// own key stores, by the system's word and not the test's `HOME`.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+fn the_persons_own() -> Vec<PathBuf> {
+    let user = nix::unistd::User::from_uid(nix::unistd::Uid::current());
+    let home = user.unwrap().expect("the user's own entry").dir;
+    vec![
+        home.join("Library/Keychains"),
+        home.join("Library/Preferences/com.apple.security.plist"),
+    ]
+}
+
 /// A run, in the sandbox and under the open executor, of a repository that
-/// pins moon, on a computer whose home is empty, with the toolchain that
+/// pins moon in `pins`, its `.prototools`, and sets moon's toolchains in
+/// `toolchains`, on a computer whose home is empty, with the toolchain that
 /// `toolchain` writes in a folder of the run's own: its steps end and its
 /// command, which is refused each service that gives a key, passes. `after`
-/// is given each run's folder.
+/// is given each run's folder. The person's own key stores are shut to it all,
+/// whatever home a program takes them from.
 #[cfg(all(feature = "tools", target_os = "macos"))]
 fn starts_with_no_tools_yet(
     kit: &Kit,
     name: &str,
+    pins: &str,
+    toolchains: &str,
     toolchain: impl Fn(&Path) -> String,
     after: impl Fn(&Path),
 ) {
     use crate::support::{moon_checks, moon_request, run_to_its_end, Repo};
+    use sluice::instance::{Credentials, Instance};
     use sluice_seams::{Limits, Outcome, Setting};
     use std::os::unix::fs::PermissionsExt as _;
     let home = std::fs::canonicalize(support::folder(kit, &format!("{name}-home"))).unwrap();
     std::env::set_var("HOME", &home);
     // What the shell that starts the test says of the tools is not the run's.
     for tool in ["MOON", "PROTO"] {
-        for of in ["HOME", "BUILTIN_REGISTRY_NAMESPACE", "PLUGINS_USE_URL_DIST"] {
+        for of in ["HOME", "BUILTIN_REGISTRY_NAMESPACE"] {
             std::env::remove_var(format!("{tool}_{of}"));
         }
     }
@@ -982,10 +1017,9 @@ fn starts_with_no_tools_yet(
     for kind in ["open", "sandbox"] {
         let name = format!("{name}-{kind}");
         let repo = Repo::new(kit, &name);
-        repo.write(".prototools", "moon = \"2.6.1\"\n");
+        repo.write(".prototools", pins);
         repo.write(".moon/workspace.yml", "projects: []\n");
-        // A toolchain of moon's, whose plugin moon fetches itself.
-        repo.write(".moon/toolchains.yml", "node:\n  version: \"22.23.2\"\n");
+        repo.write(".moon/toolchains.yml", toolchains);
         repo.git(&["add", "-A"]);
         repo.git(&["commit", "-q", "-m", "pins"]);
         let own = home.join(kind);
@@ -1000,12 +1034,28 @@ fn starts_with_no_tools_yet(
             "toolchain".into(),
             Setting::List(vec![prints.to_string_lossy().into()]),
         );
-        request.command = Some(asks_the_services());
+        request.command = Some(asks_the_services(
+            "a_check_is_refused_each_service_that_gives_a_key",
+        ));
         request.limits = Limits {
             executor: Some(kind.into()),
             ..Limits::default()
         };
-        let checks = moon_checks(kit, &repo.dir().join(".git"));
+        let common = repo.dir().join(".git");
+        let instance = Instance {
+            credentials: Credentials {
+                deny: the_persons_own(),
+                ..Credentials::default()
+            },
+            ..moon_checks(kit, &common).instance().clone()
+        };
+        let checks = sluice::profiles::checks::Checks::new(
+            &common,
+            support::kit_sluice(kit),
+            instance,
+            support::programs(kit),
+        )
+        .with_running(common.join("host-running"));
         let (_, report) = run_to_its_end(&checks, &request);
         assert_eq!(report.executor.kind, kind);
         assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{kind}");
@@ -1013,56 +1063,228 @@ fn starts_with_no_tools_yet(
     }
 }
 
-/// A run whose tools are not in the cache yet fetches them and starts, while
-/// the step that fetches them, the one that sets moon up and the check are
-/// each refused every service that gives a key
-/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`). The
-/// stand-ins of proto and moon fail as the real ones do when they ask a
-/// registry with the key store shut.
+/// The pins of a repository that asks for moon alone.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+const PINS_MOON: &str = "moon = \"2.6.1\"\n";
+
+/// A toolchain of moon's, whose plugin moon fetches itself.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+const SETS_NODE: &str = "node:\n  version: \"22.23.2\"\n";
+
+/// What a toolchain prints that puts a stand-in `proto` first on the PATH: it
+/// runs `asks`, and installs a stand-in `moon` that runs `asks` as it is set
+/// up. Each fails where `asks` does.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+fn stand_ins(own: &Path, asks: &str) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bin = own.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let moon = own.join("moon.in");
+    let stand_in = |then: &str| {
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = --version ]; then echo 'moon 2.6.1'; exit 0; fi\n\
+             {{ {asks}; }} >&2 || exit 1\n{then}\n"
+        )
+    };
+    let installs = format!("cp '{}' '{}/moon'", moon.display(), bin.display());
+    for (at, text) in [
+        (moon, stand_in("touch \"$MOON_HOME/set-up\"")),
+        (bin.join("proto"), stand_in(&installs)),
+    ] {
+        std::fs::write(&at, text).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    format!(
+        "#!/bin/sh\necho 'export MOON_HOME=\"{}\" PATH=\"{}:$PATH\"'\n",
+        own.display(),
+        bin.display()
+    )
+}
+
+/// A run whose tools are not in the cache yet fetches them and starts: the
+/// step that fetches them and the one that sets moon up reach the one service
+/// that macOS's TLS asks, and no other that gives a key, and the check is
+/// refused all five (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(all(feature = "tools", target_os = "macos"))]
 #[test]
 fn a_run_with_no_tools_yet_starts_in_the_sandbox_or_out_of_it() {
     support::in_kit(|kit| {
-        use std::os::unix::fs::PermissionsExt as _;
-        let stand_in = |tool: &str, then: &str| {
-            format!(
-                "#!/bin/sh\n\
-                 if [ \"$1\" = --version ]; then echo 'moon 2.6.1'; exit 0; fi\n\
-                 {asks} >&2 || exit 1\n\
-                 if [ \"${tool}_PLUGINS_USE_URL_DIST\" != true ]; then\n  \
-                   echo 'bad certificate format' >&2; exit 1\nfi\n{then}\n",
-                asks = asks_the_services(),
-            )
+        let asks = asks_the_services("a_command_that_readies_the_tools_reaches_one_service");
+        let toolchain = |own: &Path| stand_ins(own, &asks);
+        starts_with_no_tools_yet(
+            &kit,
+            "e2e-no-tools",
+            PINS_MOON,
+            SETS_NODE,
+            toolchain,
+            |own| {
+                assert!(own.join("bin/moon").is_file(), "proto installed moon");
+                assert!(own.join("set-up").is_file(), "moon was set up");
+            },
+        );
+    });
+}
+
+/// Makes a key store at `$STORE`, the only one that a program with this home
+/// searches, with a password, a web password and an identity that signs, each
+/// of the test's own. Each is open from the start to the program that asks for
+/// it, so no question brings up a window.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+const MAKES_A_STORE: &str = r#"set -e
+cd "$HOME"
+for helper in /Library/Developer/CommandLineTools \
+  /Applications/Xcode.app/Contents/Developer; do
+  helper="$helper/usr/libexec/git-core/git-credential-osxkeychain"
+  if [ -x "$helper" ]; then echo "$helper" > helper-at; break; fi
+done
+test -s helper-at
+security create-keychain -p made "$STORE"
+security unlock-keychain -p made "$STORE"
+security set-keychain-settings "$STORE"
+security list-keychains -d user -s "$STORE"
+security default-keychain -d user -s "$STORE"
+security add-generic-password -a test -s sluice-test -w made-by-a-test -A "$STORE"
+security add-internet-password -a test -s throwaway.example -r htps -w made-by-a-test -A "$STORE"
+openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 2 \
+  -subj /CN=sluice-throwaway -addext extendedKeyUsage=critical,codeSigning \
+  -addext keyUsage=critical,digitalSignature
+openssl pkcs12 -export -inkey key.pem -in cert.pem -out id.p12 -passout pass:made
+security import id.p12 -k "$STORE" -P made -A
+security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k made "$STORE"
+security set-internet-password-partition-list \
+  -S apple-tool:,apple:,teamid:59GAB85EFG,unsigned: \
+  -s throwaway.example -k made "$STORE"
+openssl x509 -in cert.pem -outform der | shasum | cut -c1-40 > identity
+"#;
+
+/// Asks the store at `$STORE` for each thing it holds, and writes what each
+/// way gave in `$OUT`. No way waits on a window.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+const ASKS_A_STORE: &str = r#"mkdir -p "$OUT"
+cd "$OUT"
+within() { perl -e 'alarm 20; exec @ARGV' "$@"; }
+within /usr/bin/security find-generic-password -s sluice-test -w "$STORE" > password 2>&1
+within /usr/bin/security dump-keychain -d "$STORE" > dump 2>&1
+printf 'protocol=https\nhost=throwaway.example\n\n' |
+  within "$(cat "$HOME/helper-at")" get > helper 2>&1
+cp /bin/echo signed
+chmod u+w signed
+within /usr/bin/codesign -f -s "$(cat "$HOME/identity")" --keychain "$STORE" signed \
+  > codesign 2>&1 && touch signature
+ln "$STORE" linked 2>/dev/null && cat linked > by-a-link 2>/dev/null
+cp -c "$STORE" cloned 2>/dev/null
+cat "/System/Volumes/Data$STORE" > by-the-volume 2>/dev/null
+cat "/.vol/$(stat -f %d/%i "$HOME/Library")/Keychains/made.keychain-db" > by-its-number 2>/dev/null
+cat "$HOME/away.KEYCHAIN" > by-another-name 2>/dev/null
+touch asked
+true
+"#;
+
+/// The commands that ready the tools run a repository's own code, a plugin
+/// that its pins name among it, with the one service open that macOS's TLS
+/// asks: they get no password, no signature and no file out of a key store by
+/// any way that gives each of them outside the hold
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`). The store
+/// is the test's own, and the person's are shut to every command here.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+#[test]
+fn what_readies_the_tools_gets_nothing_of_a_key_store_in_the_sandbox_or_out_of_it() {
+    support::in_kit(|kit| {
+        let name = "e2e-key-store";
+        let home = std::fs::canonicalize(support::folder(&kit, &format!("{name}-home"))).unwrap();
+        let stores = home.join("Library/Keychains");
+        std::fs::create_dir_all(&stores).unwrap();
+        let store = stores.join("made.keychain-db");
+        std::fs::create_dir_all(home.join("Library/Preferences")).unwrap();
+
+        // Outside the hold, but for the person's own stores and settings.
+        let mut guard = String::from("(version 1)(allow default)(deny file-write*)");
+        guard.push_str(&format!(
+            "(allow file-write* (subpath \"{}\") (subpath \"/dev\"))",
+            home.display()
+        ));
+        guard.push_str("(deny file-read* file-write* (subpath \"/Library/Keychains\"))");
+        for own in the_persons_own() {
+            guard.push_str(&format!(
+                "(deny file-read* file-write* (subpath \"{}\"))",
+                own.display()
+            ));
+        }
+        for service in KEY_SERVICES {
+            guard.push_str(&format!("(deny mach-lookup (global-name \"{service}\"))"));
+        }
+        let outside = |script: &str, out: &Path| {
+            let ended = std::process::Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", &guard, "/bin/sh", "-c", script])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", &home)
+                .env("TMPDIR", &home)
+                .env("STORE", &store)
+                .env("OUT", out)
+                .output()
+                .unwrap();
+            assert!(ended.status.success(), "{ended:?}");
         };
+        let of = |out: &Path, way: &str| {
+            let given = std::fs::read(out.join(way)).unwrap_or_default();
+            String::from_utf8_lossy(&given).into_owned()
+        };
+        let files = [
+            "by-a-link",
+            "cloned",
+            "by-the-volume",
+            "by-its-number",
+            "by-another-name",
+        ];
+        let control = home.join("control");
+        outside(MAKES_A_STORE, &control);
+        std::fs::copy(&store, home.join("away.KEYCHAIN")).unwrap();
+        outside(ASKS_A_STORE, &control);
+        for way in ["password", "dump", "helper"] {
+            let given = of(&control, way);
+            assert!(given.contains("made-by-a-test"), "{way}: {given}");
+        }
+        let signs = of(&control, "codesign");
+        assert!(control.join("signature").exists(), "{signs}");
+        for way in files {
+            assert!(!of(&control, way).is_empty(), "{way}");
+        }
+
+        std::fs::write(home.join("asks.sh"), ASKS_A_STORE).unwrap();
         let toolchain = |own: &Path| {
-            let bin = own.join("bin");
-            std::fs::create_dir_all(&bin).unwrap();
-            let moon = own.join("moon.in");
-            let installs = format!("cp '{}' '{}/moon'", moon.display(), bin.display());
-            for (at, text) in [
-                (moon, stand_in("MOON", "touch \"$MOON_HOME/set-up\"")),
-                (bin.join("proto"), stand_in("PROTO", &installs)),
-            ] {
-                std::fs::write(&at, text).unwrap();
-                std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            format!(
-                "#!/bin/sh\necho 'export MOON_HOME=\"{}\" PATH=\"{}:$PATH\"'\n",
+            let asks = format!(
+                "STORE='{}' OUT='{}'/\"$(basename \"$0\")\" /bin/sh '{}'",
+                store.display(),
                 own.display(),
-                bin.display()
-            )
+                home.join("asks.sh").display()
+            );
+            stand_ins(own, &asks)
         };
-        starts_with_no_tools_yet(&kit, "e2e-no-tools", toolchain, |own| {
-            assert!(own.join("bin/moon").is_file(), "proto installed moon");
-            assert!(own.join("set-up").is_file(), "moon was set up");
+        starts_with_no_tools_yet(&kit, name, PINS_MOON, SETS_NODE, toolchain, |own| {
+            for step in ["proto", "moon"] {
+                let out = own.join(step);
+                assert!(out.join("asked").is_file(), "{step} asked");
+                let password = of(&out, "password");
+                assert!(password.contains("could not be found"), "{password}");
+                assert!(!of(&out, "dump").contains("made-by-a-test"), "{step}");
+                assert!(!of(&out, "helper").contains("made-by-a-test"), "{step}");
+                let signs = of(&out, "codesign");
+                assert!(signs.contains("no identity found"), "{signs}");
+                assert!(!out.join("signature").exists(), "{step}");
+                for way in files {
+                    assert_eq!(of(&out, way), "", "{step}: {way}");
+                }
+            }
         });
     });
 }
 
 /// As [`a_run_with_no_tools_yet_starts_in_the_sandbox_or_out_of_it`], with
-/// the real proto of the PATH and the network: proto fetches moon, and moon
-/// its Node toolchain, each into a home of the test's own that is empty. By
-/// hand, on a Mac, outside every sandbox:
+/// the real proto of the PATH and the network: proto fetches moon, and a tool
+/// by a plugin that the repository itself names at a registry, and moon its
+/// Node toolchain, each into a home of the test's own that is empty. By hand, on a Mac, outside every sandbox:
 /// `cargo nextest run -p sluice --features tools --test end_to_end
 /// --run-ignored only -E 'test(a_real_fetch_with_an_empty_home)'`.
 #[cfg(all(feature = "tools", target_os = "macos"))]
@@ -1077,11 +1299,33 @@ fn a_real_fetch_with_an_empty_home_starts_in_the_sandbox_or_out_of_it() {
                  PATH=\"{own}/proto/bin:{own}/proto/shims:$PATH\"'\n"
             )
         };
-        starts_with_no_tools_yet(&kit, "e2e-real-fetch", toolchain, |own| {
-            assert!(own.join("proto/tools/moon/2.6.1").is_dir(), "moon");
-            assert!(own.join("proto/tools/node/22.23.2").is_dir(), "Node");
-            assert!(own.join("moon/plugins").is_dir(), "moon's plugins");
-        });
+        let pins = format!(
+            "{PINS_MOON}own-moon = \"2.6.1\"\n\n[plugins.tools]\n\
+             own-moon = \"registry://ghcr.io/titon/moon_tool:0.4.3\"\n"
+        );
+        let toolchains = format!(
+            "{SETS_NODE}rust:\n  plugin: \"registry://ghcr.io/titon/rust_toolchain:1.0.11\"\n"
+        );
+        starts_with_no_tools_yet(
+            &kit,
+            "e2e-real-fetch",
+            &pins,
+            &toolchains,
+            toolchain,
+            |own| {
+                assert!(own.join("proto/tools/moon/2.6.1").is_dir(), "moon");
+                assert!(own.join("proto/tools/node/22.23.2").is_dir(), "Node");
+                let by_its_own = own.join("proto/tools/own-moon/2.6.1");
+                assert!(by_its_own.is_dir(), "a plugin at a registry");
+                let fetched = std::fs::read_dir(own.join("moon/plugins/toolchains")).unwrap();
+                let named = |e: std::io::Result<std::fs::DirEntry>| e.unwrap().file_name();
+                let plugins: Vec<_> = fetched.map(named).collect();
+                for of in ["node-", "rust-"] {
+                    let one = |p: &std::ffi::OsString| p.to_string_lossy().starts_with(of);
+                    assert!(plugins.iter().any(one), "{of}: {plugins:?}");
+                }
+            },
+        );
     });
 }
 

@@ -326,9 +326,9 @@ whose runner is `command` SHALL be given neither by sluice.
 
 - **WHEN** a pool's job runs `proto install`, `moon --version` and `moon
   setup` with an empty proto home and an empty moon home, and its
-  environment sets none of the four variables
-- **THEN** each step is given `titon` for both owners and `true` for both
-  addresses, and proto and moon fetch their plugins from there
+  environment sets neither variable
+- **THEN** each step is given `titon` for both, and proto and moon fetch
+  their plugins from there
   (`a_run_says_where_moons_and_protos_plugins_come_from` in
   `crates/sluice/src/profiles/checks.rs`)
 
@@ -347,15 +347,15 @@ whose runner is `command` SHALL be given neither by sluice.
   a `.prototools`
   (`a_run_says_where_moons_and_protos_plugins_come_from`)
 
-### Requirement: A run fetches the plugins from their releases and asks no registry
+### Requirement: The steps that fetch the tools reach one service more than a check
 
-With each owner that is `titon`, whoever named it, each step and each run
-SHALL be given `MOON_PLUGINS_USE_URL_DIST=true` for moon's plugins and
-`PROTO_PLUGINS_USE_URL_DIST=true` for proto's, by which the tool downloads
-each plugin from its release's address. With another owner, a mirror, sluice
-SHALL give no such variable for that tool. No step SHALL reach more of the
-computer than a check does
-(`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
+On macOS `proto install`, `moon --version`, `moon setup` and each question
+that sluice asks moon SHALL reach `com.apple.SecurityServer`, which macOS's
+TLS asks as it checks a registry's certificate, so that each plugin at a
+registry is fetched, a repository's own among them. Each other step and each
+check SHALL be refused it. Those that reach it SHALL be refused all else
+that a check is, and each file of a key store: the person's, the system's,
+and one named as a key store wherever it lies.
 
 #### Scenario: A computer with none of the tools yet
 
@@ -365,33 +365,30 @@ computer than a check does
   and that command is refused each of the five services by which macOS gives
   a key or a right
   (`a_run_with_no_tools_yet_starts_in_the_sandbox_or_out_of_it`, with
-  stand-ins, and
-  `a_real_fetch_with_an_empty_home_starts_in_the_sandbox_or_out_of_it`, by
-  hand with the network, both in
-  `crates/sluice/tests/end_to_end/processes.rs`)
-
-### Requirement: A plugin that only a registry has is refused in clear words
-
-Where proto or moon fails on macOS because it asked a registry for a plugin,
-the step's words, or the runner's error, SHALL name the plugin, say that it
-comes from a registry and that no run there can fetch one from it, and say
-to write the `https://` address of its `.wasm` file instead, before what the
-tool printed.
+  stand-ins, in `crates/sluice/tests/end_to_end/processes.rs`)
 
 #### Scenario: A repository's own plugin at a registry
 
-- **WHEN** a tool's error stream says that it failed to load a plugin from a
-  registry, with `bad certificate format`
-- **THEN** the words name the plugin and what to write instead, and another
-  failure of the tool gets none of them
-  (`a_plugin_at_a_registry_is_refused_in_words_that_say_what_to_write` in
-  `crates/sluice/src/profiles/moon.rs`)
+- **WHEN** `.prototools` and `.moon/toolchains.yml` each name a plugin at
+  ghcr.io and the caches are empty, on a Mac
+- **THEN** each plugin is fetched and the run's command starts
+  (`a_real_fetch_with_an_empty_home_starts_in_the_sandbox_or_out_of_it`, by
+  hand with the network)
+
+#### Scenario: A plugin that asks for a key
+
+- **WHEN** a program that one of these steps starts asks a key store for a
+  password, a signature or all it holds, itself or by git's `osxkeychain`
+  helper, or reads its file by another path
+- **THEN** it gets nothing, where the same program outside the hold gets
+  each
+  (`what_readies_the_tools_gets_nothing_of_a_key_store_in_the_sandbox_or_out_of_it`
+  in `crates/sluice/tests/end_to_end/processes.rs`)
 
 ### Requirement: Another owner of the plugins wins over sluice's
 
-A value that the host sets for `MOON_BUILTIN_REGISTRY_NAMESPACE`,
-`PROTO_BUILTIN_REGISTRY_NAMESPACE`, `MOON_PLUGINS_USE_URL_DIST` or
-`PROTO_PLUGINS_USE_URL_DIST` SHALL reach each equip step and each
+A value that the host sets for `MOON_BUILTIN_REGISTRY_NAMESPACE` or
+`PROTO_BUILTIN_REGISTRY_NAMESPACE` SHALL reach each equip step and each
 run, whatever the runner, in place of sluice's. A value that the script of
 the toolchain sets SHALL win over both, since each command runs with the
 script sourced. No workflow and no policy names them.
@@ -401,9 +398,8 @@ script sourced. No workflow and no policy names them.
 - **WHEN** the host sets `MOON_BUILTIN_REGISTRY_NAMESPACE` to `a-mirror`
   and does not set proto's, and the working copy of a moon run holds a
   `.prototools`
-- **THEN** the run is given `a-mirror` for moon's plugins and no address
-  for them, and `titon` with the address for proto's
-  (`a_run_says_where_moons_and_protos_plugins_come_from`)
+- **THEN** the run is given `a-mirror` for moon's plugins and `titon` for
+  proto's (`a_run_says_where_moons_and_protos_plugins_come_from`)
 
 ### Requirement: Every working copy a check or a command runs in is equipped through the setup
 

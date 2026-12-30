@@ -59,7 +59,6 @@ The variables that sluice sets for a run itself, which no `[[caches]]`
 entry's `env` may set, SHALL be `PATH`, `HOME`, `USER`, `LOGNAME`,
 `SHELL`, `TMPDIR`, `LANG`, `TERM`, `PROTO_HOME`, `MOON_HOME`,
 `MOON_BUILTIN_REGISTRY_NAMESPACE`, `PROTO_BUILTIN_REGISTRY_NAMESPACE`,
-`MOON_PLUGINS_USE_URL_DIST`, `PROTO_PLUGINS_USE_URL_DIST`,
 `NIX_CONFIG`, `DEVENV_CORES`, `DEVENV_MAX_JOBS`, `LC_*` and `SLUICE_*`.
 
 #### Scenario: A variable sluice sets itself

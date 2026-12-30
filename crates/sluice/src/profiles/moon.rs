@@ -5,8 +5,8 @@
 //!
 //! The project and task graph is read from the place, which holds the
 //! candidate; every moon command gets the run's environment, so of `MOON_*`
-//! in sluice's own only moon's home and what [`MOONS_PLUGINS_FROM`] names
-//! reach it, and stdin from `/dev/null`, but the affected reading of a run's plan, which is handed the files the run
+//! in sluice's own only moon's home and [`MOONS_PLUGINS_FROM`] reach it,
+//! and stdin from `/dev/null`, but the affected reading of a run's plan, which is handed the files the run
 //! changed on its stdin.
 //!
 //! A required task moon skipped is read through the dependencies the plan
@@ -48,7 +48,7 @@ use sluice_seams::{
 };
 
 use super::checks::{
-    cold_tests, failed, judged, not_run_reason, printed, signalled_reason, why, Context, Plan,
+    cold_tests, failed, judged, not_run_reason, printed, signalled_reason, Context, Plan,
 };
 
 /// The run report, relative to the place.
@@ -61,44 +61,17 @@ const CHECKPOINT: &str = "\u{25AE}\u{25AE}\u{25AE}\u{25AE} ";
 /// process it runs for that task.
 pub(crate) const CHECK_VARIABLE: &str = "MOON_TARGET";
 
-/// Where a tool fetches its own plugins from, by the variables that say so.
-#[derive(Debug, PartialEq, Eq)]
-pub struct PluginsFrom {
-    /// The variable that names their owner at the registry.
-    pub owner_in: &'static str,
-    /// The owner that sluice names where the environment names none.
-    pub owner: &'static str,
-    /// The variable that, as [`BY_ADDRESS`], has the tool download each
-    /// plugin from its release's own address, and ask no registry.
-    pub by_address: &'static str,
-}
-
-/// What [`PluginsFrom::by_address`] is set to. On macOS the tools' client of
-/// the registry checks a certificate by asking the service that holds the
-/// computer's keys, which no run reaches; the client that downloads the tools
-/// themselves asks no such service
-/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
-pub(crate) const BY_ADDRESS: &str = "true";
-
 /// Where moon fetches its own plugins from, given to each run whose checks
 /// moon runs and whose environment names no other: `ghcr.io/moonrepo`, the
-/// default of moon 2.6, serves them no more. The owner can go once the moon
-/// that repositories pin asks at the new address by itself.
-pub(crate) const MOONS_PLUGINS_FROM: PluginsFrom = PluginsFrom {
-    owner_in: "MOON_BUILTIN_REGISTRY_NAMESPACE",
-    owner: "titon",
-    by_address: "MOON_PLUGINS_USE_URL_DIST",
-};
+/// default of moon 2.6, serves them no more. It can go once the moon that
+/// repositories pin asks at the new address by itself.
+pub(crate) const MOONS_PLUGINS_FROM: (&str, &str) = ("MOON_BUILTIN_REGISTRY_NAMESPACE", "titon");
 
 /// The same for proto's own plugins, given where `proto install` is one of
-/// the steps that equip the run's working copy. The owner can go once the
-/// proto that repositories pin, and the one that sluice's setup installs, ask
-/// at the new address by themselves.
-pub(crate) const PROTOS_PLUGINS_FROM: PluginsFrom = PluginsFrom {
-    owner_in: "PROTO_BUILTIN_REGISTRY_NAMESPACE",
-    owner: "titon",
-    by_address: "PROTO_PLUGINS_USE_URL_DIST",
-};
+/// the steps that equip the run's working copy. It can go once the proto
+/// that repositories pin, and the one that sluice's setup installs, ask at
+/// the new address by themselves.
+pub(crate) const PROTOS_PLUGINS_FROM: (&str, &str) = ("PROTO_BUILTIN_REGISTRY_NAMESPACE", "titon");
 
 /// The oldest moon the runner reads: 2.6 added `wait` and `cleanup`
 /// dependencies, which a repository's checks use to bring up what they
@@ -765,9 +738,9 @@ impl Moon {
     }
 
     /// Where the plugins of each tool that this runner runs for
-    /// `working_copy` come from, by the variables that say so: moon's, and
+    /// `working_copy` come from, by the variable that says so: moon's, and
     /// proto's where [`Moon::steps`] calls proto.
-    pub fn plugins_from(&self, working_copy: &Path) -> Vec<PluginsFrom> {
+    pub fn plugins_from(&self, working_copy: &Path) -> Vec<(&'static str, &'static str)> {
         let mut from = vec![MOONS_PLUGINS_FROM];
         if pins_its_tools(working_copy) {
             from.push(PROTOS_PLUGINS_FROM);
@@ -819,15 +792,7 @@ impl Moon {
             Ok(out) => out,
             Err(e) => return (failed(name, &format!("could not be run: {e}"), ""), None),
         };
-        let step = match (why(out.status), registry_refused(&out.stderr)) {
-            (Some(ended), Some(reason)) => failed(
-                name,
-                &format!("{ended}; {reason}"),
-                &printed(&[&out.stdout, &out.stderr]),
-            ),
-            _ => judged(name, &out),
-        };
-        (step, Some(out))
+        (judged(name, &out), Some(out))
     }
 
     fn command(
@@ -854,15 +819,10 @@ impl Moon {
             .with_context(|| format!("running {}", cx.argv(argv).join(" ")))?;
         if !out.status.success() {
             let argv = cx.argv(argv);
-            let said = String::from_utf8_lossy(&out.stderr);
-            let said = match registry_refused(&out.stderr) {
-                Some(reason) => format!("{reason}: {}", said.trim()),
-                None => said.trim().to_string(),
-            };
             return Err(Exited {
                 command: argv.join(" "),
                 status: out.status,
-                stderr: cx.cleaned(&said),
+                stderr: cx.cleaned(String::from_utf8_lossy(&out.stderr).trim()),
             }
             .into());
         }
@@ -880,7 +840,8 @@ impl Moon {
         input: Option<&[u8]>,
     ) -> std::io::Result<Output> {
         let argv = cx.argv(argv);
-        let mut command = cx.programs.command(&argv[0]);
+        let programs = cx.programs.for_tools();
+        let mut command = programs.command(&argv[0]);
         command
             .args(&argv[1..])
             .current_dir(&cx.request.place.path)
@@ -888,8 +849,8 @@ impl Moon {
             .envs(cx.env)
             .envs(env.iter().copied());
         match input {
-            None => cx.programs.output("equip", command),
-            Some(input) => cx.programs.output_with("equip", command, input.to_vec()),
+            None => programs.output("equip", command),
+            Some(input) => programs.output_with("equip", command, input.to_vec()),
         }
     }
 
@@ -1192,33 +1153,6 @@ fn own_setting(path: &str) -> bool {
         || path.ends_with("/.prototools")
         || path == sluice_core::policy::POLICY_PATH
         || TOOLCHAIN.contains(&path)
-}
-
-/// Why proto or moon, whose error stream is `stderr`, could not fetch a plugin
-/// from a registry on macOS, and what the repository can write instead; `None`
-/// for any other failure. Its client of a registry checks a certificate by
-/// asking the system's key store, which no run reaches
-/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`), and its
-/// other downloads don't. The tool wraps its words in a frame, so they are
-/// read without it.
-fn registry_refused(stderr: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(stderr);
-    let words: Vec<&str> = text
-        .split_whitespace()
-        .filter(|w| !w.chars().all(|c| "│├╰─▶×".contains(c)))
-        .collect();
-    let said = words.join(" ");
-    if !said.contains("bad certificate format") {
-        return None;
-    }
-    let (_, after) = said.split_once("Failed to load plugin from ")?;
-    let (plugin, _) = after.split_once(" registry.")?;
-    Some(format!(
-        "the plugin {plugin} comes from a registry, and on macOS no run can fetch a plugin \
-         from one, since that needs the system's key store. In the file that names the plugin, \
-         `.prototools` for proto or `.moon/toolchains.yml` for moon, write the https:// address \
-         of its .wasm file in place of the registry's"
-    ))
 }
 
 /// Why the version check refuses what `moon --version` printed
@@ -4633,32 +4567,6 @@ mod tests {
         let argv = super::exec_argv(&targets, 2, false, true);
         assert_eq!(argv[..2], ["moon", "--otel"]);
         assert_eq!(argv[argv.len() - 3..], ["--concurrency", "2", "--force"]);
-    }
-
-    /// A plugin that only a registry has fails in words that name it, say
-    /// that it comes from a registry and what to write instead, for a tool
-    /// that wraps its own words in a frame; another failure gets none.
-    #[test]
-    fn a_plugin_at_a_registry_is_refused_in_words_that_say_what_to_write() {
-        let said = "Error: plugin::loader::registry::load_failure\n\n  \
-                    × Failed to load plugin from ghcr.io/acme/tools/made_tool:0.4.3\n  \
-                    │ registry.\n  \
-                    ├─▶ error sending request for url (https://ghcr.io/v2/acme/tools/\n  \
-                    │   made_tool/manifests/0.4.3)\n  \
-                    ├─▶ client error (Connect)\n  \
-                    ╰─▶ bad certificate format\n";
-        let reason = registry_refused(said.as_bytes()).unwrap();
-        for part in [
-            "the plugin ghcr.io/acme/tools/made_tool:0.4.3 comes from a registry",
-            "`.prototools`",
-            "`.moon/toolchains.yml`",
-            "the https:// address of its .wasm file",
-        ] {
-            assert!(reason.contains(part), "{part}: {reason}");
-        }
-        let missing = said.replace("bad certificate format", "manifest unknown");
-        assert_eq!(registry_refused(missing.as_bytes()), None);
-        assert_eq!(registry_refused(b"bad certificate format"), None);
     }
 
     #[test]
