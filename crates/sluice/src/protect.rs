@@ -721,28 +721,82 @@ pub fn names_a_live_host(value: &str) -> bool {
 /// The start time of the process `pid`, in seconds since the epoch, where
 /// it runs. No process started at the epoch.
 pub fn started(pid: i32) -> Option<u64> {
-    process(
+    #[cfg(target_os = "macos")]
+    let start = told(pid).map(|p| p.pbi_start_tvsec);
+    #[cfg(not(target_os = "macos"))]
+    let start = process(
         pid,
         sysinfo::ProcessRefreshKind::nothing(),
         sysinfo::Process::start_time,
-    )
-    .filter(|s| *s > 0)
+    );
+    start.filter(|s| *s > 0)
 }
 
 /// When the process `pid` started, as [`started`] gives it, and its
-/// program's name, where it runs.
+/// program's name, where it runs. macOS gives 31 bytes of the name at most.
 pub fn running(pid: i32) -> Option<(u64, String)> {
-    process(pid, sysinfo::ProcessRefreshKind::nothing(), |p| {
+    #[cfg(target_os = "macos")]
+    let found = told(pid).map(|p| (p.pbi_start_tvsec, name_of(&p)));
+    #[cfg(not(target_os = "macos"))]
+    let found = process(pid, sysinfo::ProcessRefreshKind::nothing(), |p| {
         (p.start_time(), p.name().to_string_lossy().into_owned())
-    })
-    .filter(|(start, _)| *start > 0)
+    });
+    found.filter(|(start, _)| *start > 0)
+}
+
+/// What macOS tells of the process `pid`, where it runs: a zombie runs no
+/// more. It is one call that reads this process alone, where sysinfo lists
+/// every process and reads this one's arguments and environment: a run's
+/// supervisor asks it of each process group of its command ten times a second.
+#[cfg(target_os = "macos")]
+fn told(pid: i32) -> Option<libc::proc_bsdinfo> {
+    let mut found = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+    // SAFETY: the call writes at most `size` bytes to `found`, which holds
+    // that many.
+    let wrote = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            found.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    // SAFETY: integers alone, for which every byte, zero too, is a value.
+    let found = unsafe { found.assume_init() };
+    (wrote == size && found.pbi_status != libc::SZOMB).then_some(found)
+}
+
+/// The name of the program that `process` runs: its long name, or, where it
+/// has none, its short one.
+#[cfg(target_os = "macos")]
+fn name_of(process: &libc::proc_bsdinfo) -> String {
+    let text = |name: &[libc::c_char]| -> String {
+        let bytes: Vec<u8> = name
+            .iter()
+            .map(|c| c.to_ne_bytes()[0])
+            .take_while(|b| *b != 0)
+            .collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    match text(&process.pbi_name) {
+        name if name.is_empty() => text(&process.pbi_comm),
+        name => name,
+    }
 }
 
 /// The parent of the process `pid`, where it runs.
 pub fn parent(pid: i32) -> Option<i32> {
-    process(pid, sysinfo::ProcessRefreshKind::nothing(), |p| p.parent())
+    #[cfg(target_os = "macos")]
+    let parent = told(pid).map(|p| p.pbi_ppid);
+    #[cfg(not(target_os = "macos"))]
+    let parent = process(pid, sysinfo::ProcessRefreshKind::nothing(), |p| p.parent())
         .flatten()
-        .and_then(|p| i32::try_from(p.as_u32()).ok())
+        .map(sysinfo::Pid::as_u32);
+    parent
+        .and_then(|p| i32::try_from(p).ok())
+        .filter(|p| *p > 0)
 }
 
 /// The arguments of the process `pid`, where it runs and this process may
@@ -1127,6 +1181,46 @@ fn judge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The one call that tells of a process says what sysinfo's longer read
+    /// does, by which the files of an earlier sluice name it: when it started
+    /// and its parent. One that ended runs no more, though nobody waited for it
+    /// yet.
+    #[test]
+    fn a_process_is_told_as_sysinfo_tells_it() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let (me, of_mine) = (std::process::id() as i32, child.id() as i32);
+        let read = |pid| {
+            process(pid, sysinfo::ProcessRefreshKind::nothing(), |p| {
+                (p.start_time(), p.parent().map(|p| p.as_u32() as i32))
+            })
+        };
+        let (long, short) = [me, of_mine]
+            .map(|pid| (read(pid), started(pid).map(|start| (start, parent(pid)))))
+            .into_iter()
+            .unzip::<_, _, Vec<_>, Vec<_>>();
+        let (start, name) = running(me).unwrap();
+        child.kill().unwrap();
+        // SAFETY: the call writes one `siginfo_t`, for which zeroes are a
+        // value, and leaves the child to be waited for.
+        let ended = unsafe {
+            let mut found: libc::siginfo_t = std::mem::zeroed();
+            let how = libc::WEXITED | libc::WNOWAIT;
+            libc::waitid(libc::P_PID, of_mine as libc::id_t, &mut found, how)
+        };
+        let after = (started(of_mine), running(of_mine));
+        child.wait().unwrap();
+        assert_eq!(short, long);
+        assert_eq!(short[1].unwrap().1, Some(me));
+        assert_eq!(Some(start), started(me));
+        let program = std::env::current_exe().unwrap();
+        let program = program.file_name().unwrap().to_string_lossy();
+        assert!(!name.is_empty() && program.starts_with(&name), "{name}");
+        assert_eq!((ended, after), (0, (None, None)));
+    }
 
     /// The service of the sluice at `program` whose folders are at `home`.
     fn service_at(program: &str, home: &Path) -> Service {

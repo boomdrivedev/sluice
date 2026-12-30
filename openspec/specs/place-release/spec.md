@@ -170,8 +170,9 @@ on.
 While a run's command goes on, its supervisor SHALL look for the process
 groups that the command made. To pass over sluice's own host process it reads
 a process's arguments. It SHALL remember what they said by the process's
-number, start and program, and SHALL NOT read them at more than two looks. A
-release SHALL read them afresh.
+number, start and program, and SHALL NOT read them at more than two looks. On
+macOS it SHALL read the start and the program of one process in one call that
+reads no other. A release SHALL read the arguments afresh.
 
 #### Scenario: A process that goes on over many looks
 
@@ -181,6 +182,14 @@ release SHALL read them afresh.
   other are read anew
   (`a_processs_arguments_are_read_twice_at_most` in
   `crates/sluice/src/runs/groups.rs`)
+
+#### Scenario: What one call tells
+
+- **WHEN** a process runs, and then has ended though nobody waited for it
+- **THEN** the call gives the start and the parent that sluice's files of it
+  hold, and then that it runs no more
+  (`a_process_is_told_as_sysinfo_tells_it` in
+  `crates/sluice/src/protect.rs`)
 
 ### Requirement: A failed release holds its checkout, named with what failed
 
