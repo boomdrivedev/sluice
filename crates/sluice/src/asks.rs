@@ -397,7 +397,7 @@ pub fn tell_json(json: bool, e: &anyhow::Error) {
 /// reader asked for JSON.
 fn tell_json_on(json: bool, e: &anyhow::Error, out: &mut dyn Write) {
     if json {
-        let d = crate::told::document(crate::told::Kind::Internal, &format!("{e:#}"), &[]);
+        let d = crate::told::failure(e);
         let _ = writeln!(out, "{d}");
         let _ = out.flush();
     }

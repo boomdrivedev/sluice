@@ -368,9 +368,9 @@ fn combination_ref(branch: &str, id: &str) -> Result<String> {
 
 /// Pushes `rev` to `name` on the remote, and reads it here as fetched.
 fn publish(pushed: &PushedRefs, spec: &str, name: &str, rev: &Rev) -> Result<()> {
-    if let Some(why) = pushed.push(None, spec, name, Some(rev.as_str()))?.why() {
-        bail!("pushing {name} to {} failed: {why}", pushed.remote());
-    }
+    pushed
+        .push(None, spec, name, Some(rev.as_str()))?
+        .made(name, pushed.remote(), name, rev)?;
     pushed.local().write_ref(&fetched(pushed, name), rev)
 }
 

@@ -3654,9 +3654,30 @@ JSON on stdout, one document in place of the one it would have printed:
 {"error":{"kind":"refused","message":"no branch feature/none","next":["sluice branch create feature/none --from main","sluice overview"]}}
 ```
 
-`kind` is `refused` (exit `2`), `not_found` (exit `1`) or `internal`
-(exit `3`, with the cause on stderr as well). `next` holds the commands
+`kind` says why:
+
+| `kind` | exit | meaning |
+|---|---|---|
+| `refused` | `2` | sluice won't do what it was asked |
+| `claimed` | `7` | only the submitter of a claimed worktree or branch submits it |
+| `not_found` | `1` | what it was asked about doesn't exist |
+| `unanswered` | `3` | a push that the command made got no answer, and the remote may hold it all the same |
+| `internal` | `3` | sluice itself failed, a push that the remote refused among it |
+
+The cause of an exit `3` is on stderr as well. `next` holds the commands
 that move it on, and is empty when there are none.
+
+An `unanswered` error also names the `ref` that was pushed to and the
+`head` that the remote may hold there:
+
+```json
+{"error":{"head":"4f1c2aa…","kind":"unanswered","message":"pushing refs/sluice/heads/4f1c2aa… to origin failed: error: RPC failed; HTTP 502; the push went unanswered, and origin has no refs/sluice/heads/4f1c2aa…; origin may hold refs/sluice/heads/4f1c2aa… at 4f1c2aa… all the same","next":[],"ref":"refs/sluice/heads/4f1c2aa…"}}
+```
+
+A `sluice submit` that ends so hasn't submitted its work. Run the same
+submit again: it makes nothing twice, whether or not the first push
+reached the remote. Where the remote holds what was pushed when sluice
+reads it back, the push was made, and the submit goes on with no error.
 
 The smaller commands print one line each under `--json`, and anything
 else they say goes to stderr:
