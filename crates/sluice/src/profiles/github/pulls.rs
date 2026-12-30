@@ -59,7 +59,7 @@ use super::acts::Acting;
 use super::app::Repo;
 use super::forge::{
     approvals, approving, By, Check, Did, Forge, Lists, Posted, Posting, Pull, Request, Review,
-    Standing, Status, Timeline, SLUICE_CHECK,
+    Standing, Status, Timeline, TimelineAct, SLUICE_CHECK,
 };
 use super::kept::{Follow, Kept, Reading, Readings};
 use super::render;
@@ -559,10 +559,13 @@ fn approved_word(
 /// Why `e`, a submission of a pull request that left the queue at its head
 /// without landing, left it. Intake withdraws a request's submission as its
 /// own agent, as that agent itself does, so GitHub's timeline says whether a
-/// person drafted or closed the request: the last draft mark or close by
-/// anybody but sluice's app, after the submission was made and not after it
-/// left. A timeline that cannot be read, that names nobody, or that goes
-/// back less far says nothing, and the submission was withdrawn.
+/// person drafted or closed the request: the last act on it, after the
+/// submission was made and not after it left, is a draft mark or a close by
+/// anybody but sluice's app. One that a ready mark or a reopening undid
+/// before then took nothing out of the queue. sluice's own draft marks and
+/// closes say nothing here. A timeline that cannot be read, that names
+/// nobody, or that goes back less far says nothing, and the submission was
+/// withdrawn.
 fn why_left(
     e: &Submission,
     log: &[sluice_core::records::LogLine],
@@ -580,15 +583,16 @@ fn why_left(
     if !t.reaches(made) {
         return Why::Withdrawn;
     }
-    let taken_out = t.acts.iter().rev().find(|a| {
+    let takes_out = |a: &TimelineAct| matches!(a.did, Did::Draft | Did::Closed);
+    let last = t.acts.iter().rev().find(|a| {
         let at = a.at.trunc_subsecs(0);
-        a.did != Did::Ready && a.by != By::App && at >= made && at <= left
+        !(takes_out(a) && a.by == By::App) && at >= made && at <= left
     });
-    match taken_out {
+    match last {
         Some(a) if a.by == By::Unnamed => Why::Withdrawn,
         Some(a) if a.did == Did::Closed => Why::Closed,
-        Some(_) => Why::Drafted,
-        None => Why::Withdrawn,
+        Some(a) if a.did == Did::Draft => Why::Drafted,
+        _ => Why::Withdrawn,
     }
 }
 
@@ -7897,12 +7901,20 @@ mod tests {
             Why::Drafted,
             "the last says it"
         );
+        assert_eq!(
+            why(&[(Did::Draft, 9, ann()), (Did::Draft, 10, By::App)]),
+            Why::Drafted,
+            "sluice's own draft mark undoes nothing"
+        );
         for none in [
             &[][..],
             &[(Did::Draft, 10, By::App)],
             &[(Did::Draft, 10, By::Unnamed)],
             &[(Did::Draft, 18, ann())],
             &[(Did::Ready, 10, ann())],
+            &[(Did::Closed, 9, ann()), (Did::Reopened, 10, ann())],
+            &[(Did::Closed, 9, ann()), (Did::Reopened, 10, By::Unnamed)],
+            &[(Did::Draft, 9, ann()), (Did::Ready, 10, By::App)],
         ] {
             assert_eq!(why(none), Why::Withdrawn, "{none:?}");
         }

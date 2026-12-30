@@ -526,9 +526,17 @@ impl FileForge {
         })
     }
 
-    /// A person opens it again.
+    /// [`PERSON`] opens it again, which GitHub's timeline records.
     pub fn reopen(&self, number: u64) -> Result<()> {
-        self.with_pull(number, |p| p.open = true)
+        self.with_pull(number, |p| p.open = true)?;
+        self.change(|h| {
+            h.acts.entry(number).or_default().push(Act {
+                did: Did::Reopened,
+                at: self.now(),
+                by: PERSON.into(),
+            });
+            Ok(())
+        })
     }
 
     /// A person sets the branch it is into, which GitHub's timeline
@@ -1046,7 +1054,7 @@ mod tests {
     }
 
     /// What GitHub says of a word: when a review was submitted; when each
-    /// ready mark, draft mark and close was made and by whom, sluice's app
+    /// ready mark, draft mark, close and reopening was made and by whom, sluice's app
     /// told apart and somebody it does not name too; when the base last
     /// changed; who may push; whether anybody but sluice's app wrote or
     /// edited the description; and another app's check run, which is none
@@ -1088,6 +1096,7 @@ mod tests {
                 act(Did::Draft, 4, By::Unnamed),
                 act(Did::Ready, 5, By::App),
                 act(Did::Closed, 6, By::Login(PERSON.into())),
+                act(Did::Reopened, 6, By::Login(PERSON.into())),
             ]
         );
         assert_eq!(timeline.readied(), [at(3), at(5)]);

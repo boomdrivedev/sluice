@@ -142,6 +142,7 @@ pub enum Did {
     /// Turned it into a draft.
     Draft,
     Closed,
+    Reopened,
 }
 
 /// Who made an act of a pull request's timeline.
@@ -167,7 +168,7 @@ pub struct TimelineAct {
 /// brought it back, and of its base.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Timeline {
-    /// Its ready marks, draft marks and closings, oldest first.
+    /// Its ready marks, draft marks, closings and reopenings, oldest first.
     pub acts: Vec<TimelineAct>,
     /// Whether these are all it had: `false` where earlier ones were left
     /// out.

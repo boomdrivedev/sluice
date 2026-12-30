@@ -2302,6 +2302,16 @@ fn a_request_its_own_agent_withdrew_is_not_taken_again() {
         g.gh().set_draft(n, false).unwrap();
         g.approve(n);
         g.step();
+        // Closed and opened again, and drafted and marked ready, while it
+        // was queued: neither took it out, and neither excuses the
+        // withdrawal.
+        g.a_second_passes();
+        g.gh().close(n).unwrap();
+        g.gh().reopen(n).unwrap();
+        g.a_second_passes();
+        g.gh().set_draft(n, true).unwrap();
+        g.gh().set_draft(n, false).unwrap();
+        g.step();
         let id = g.of(n)[0]["id"].as_u64().unwrap().to_string();
         let (code, said) = g.sluice(&["withdraw", &id, "--as", "reviewer"]);
         assert_eq!(code, 0, "{said}");
@@ -2364,6 +2374,46 @@ fn a_request_drafted_or_closed_by_a_person_keeps_its_way_back() {
                 assert_ne!(subs[1]["state"], "withdrawn", "{subs:?}");
                 assert!(!g.is_draft(n), "by a submit: {by_submit}: #{n}");
             }
+        })
+    }
+}
+
+/// A request that somebody closed and opened again, or drafted and marked
+/// ready, between two askings never left the queue by it. Its own agent's
+/// withdrawal later is a withdrawal: nothing brings it back but a new word.
+#[test]
+fn an_act_undone_before_the_withdrawal_excuses_nothing() {
+    for closes in [true, false] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, "");
+            g.f.world.hold_runs(true);
+            let w = g.session("undone", &[("u.txt", "u\n")]);
+            g.submitted(&w, &["--no-wait"]);
+            let n = g.pull_from(&w).number;
+            let id = g.of_after(n, 1)[0]["id"].as_u64().unwrap().to_string();
+            g.a_second_passes();
+            match closes {
+                true => g.gh().close(n).unwrap(),
+                false => g.gh().set_draft(n, true).unwrap(),
+            }
+            g.a_second_passes();
+            match closes {
+                true => g.gh().reopen(n).unwrap(),
+                false => g.gh().set_draft(n, false).unwrap(),
+            }
+            let subs = g.of_after(n, 1);
+            assert_eq!(subs.len(), 1, "closes: {closes}: {subs:?}");
+            assert_ne!(subs[0]["state"], "withdrawn", "closes: {closes}");
+            let (code, said) = g.sluice(&["withdraw", &id, "--as", &w]);
+            assert_eq!(code, 0, "{said}");
+            for _ in 0..2 {
+                g.step();
+                g.a_second_passes();
+                g.gh().set_draft(n, false).unwrap();
+            }
+            let subs = g.of_after(n, 1);
+            assert_eq!(subs.len(), 1, "closes: {closes}: {subs:?}");
+            assert_eq!(subs[0]["state"], "withdrawn", "{subs:?}");
         })
     }
 }

@@ -63,7 +63,8 @@ const REQUESTS: &str = concat!(
     reviews!(),
     " }
         acts: timelineItems(
-          itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, CLOSED_EVENT], last: 30
+          itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, CLOSED_EVENT, REOPENED_EVENT]
+          last: 30
         ) {
           pageInfo { hasPreviousPage }
           nodes {
@@ -71,6 +72,7 @@ const REQUESTS: &str = concat!(
             ... on ReadyForReviewEvent { createdAt actor { __typename login } }
             ... on ConvertToDraftEvent { createdAt actor { __typename login } }
             ... on ClosedEvent { createdAt actor { __typename login } }
+            ... on ReopenedEvent { createdAt actor { __typename login } }
           }
         }
         based: timelineItems(
@@ -561,6 +563,7 @@ fn queried_timeline(n: &Value, bot: &str) -> Timeline {
             Some("ReadyForReviewEvent") => Did::Ready,
             Some("ConvertToDraftEvent") => Did::Draft,
             Some("ClosedEvent") => Did::Closed,
+            Some("ReopenedEvent") => Did::Reopened,
             _ => continue,
         };
         match time(&e["createdAt"]) {
@@ -592,6 +595,7 @@ fn listed_timeline(events: &[Value], bot: &str) -> Timeline {
             Some("ready_for_review") => Did::Ready,
             Some("convert_to_draft" | "converted_to_draft") => Did::Draft,
             Some("closed") => Did::Closed,
+            Some("reopened") => Did::Reopened,
             Some("base_ref_changed" | "automatic_base_change_succeeded") => {
                 out.based = out.based.max(time(&e["created_at"]));
                 continue;
@@ -1488,6 +1492,8 @@ mod tests {
             app.set_draft(&r, n, false).unwrap();
             f.stamp_at(at("10:01"));
             f.set_draft_by("ann", n, true).unwrap();
+            f.close_by("ann", n).unwrap();
+            f.reopen(n).unwrap();
             f.stamp_at(at("10:02"));
             f.review(n, "bob", "APPROVED", "").unwrap();
             f.set_base(n, "main").unwrap();
@@ -1496,6 +1502,8 @@ mod tests {
             assert_eq!(q.timeline, app.timeline(&r, n).unwrap());
             assert_eq!(q.timeline, f.timeline(&r, n).unwrap());
             assert_eq!(q.timeline.acts[0].by, By::App);
+            let did: Vec<Did> = q.timeline.acts.iter().map(|a| a.did).collect();
+            assert_eq!(did, [Did::Ready, Did::Draft, Did::Closed, Did::Reopened]);
             let reviews = app.reviews(&r, n).unwrap();
             assert_eq!(reviews[0].submitted_at, Some(at("10:02")));
             f.may_only_read("eve").unwrap();

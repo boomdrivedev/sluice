@@ -726,6 +726,7 @@ fn act_json(a: &Act) -> Value {
         Did::Ready => "ReadyForReviewEvent",
         Did::Draft => "ConvertToDraftEvent",
         Did::Closed => "ClosedEvent",
+        Did::Reopened => "ReopenedEvent",
     };
     json!({ "__typename": kind, "createdAt": a.at.to_rfc3339(), "actor": actor_json(&a.by) })
 }
@@ -1125,6 +1126,7 @@ fn uncut(forge: &FileForge, sync: Option<&Syncing>, failing: &Failing, r: &Reque
                         Did::Ready => "ready_for_review",
                         Did::Draft => "convert_to_draft",
                         Did::Closed => "closed",
+                        Did::Reopened => "reopened",
                     };
                     event(name, &a.at, shown_login(&a.by))
                 })
