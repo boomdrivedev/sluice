@@ -1,41 +1,90 @@
 # Verify
 
-Read at 592e8887e, against `bolt/sluice-next` at 7e81c1adf.
+Read at 8a20d15ea, against `bolt/sluice-next` at 7e81c1adf.
 
-**Outcome: the work falls short in one requirement, so the change is not
-archived.** The gate's checks did not run and are owed.
+**Outcome: the work falls short of `worktrunk-submit` and, through
+`wt submit`, of `pull-request-submit`, so the change is not archived.** The
+gate and every test are owed: none ran in this stage.
 
 ## Found
 
-### The setup requirement names a command that the skill tells nobody to keep
+All three are in how `sluice submit --status --json` says whether a pull
+request has a word, which `wt submit` reads before it submits or follows.
+They were found by reading the code, not by a test that ran.
 
-`specs/plugin-setup/spec.md`, "The setup says requests opened by hand need
-sluice running", says that the setup skill SHALL say that `sluice run` must be
-kept going. Its scenario "Keeping sluice running" says that the skill "tells
-the user to keep `sluice run` going, and that sluice starts no service itself".
+### 1. An offered request does not stand while sluice's check is out of date
 
-The skill says neither. `plugins/sluice/skills/setting-up-sluice/SKILL.md`,
-lines 343 to 346, says that sluice's host process takes the request in while it
-runs, that any command of sluice's there starts it, and that `sluice step
-<branch>` takes the requests in at once. `references/profiles/pull-requests.md`,
-"Who notices them", says the same. The skill is right: fae16f091 made the skills
-"tell no one to keep sluice run going (135; principle 11)". The main spec kept
-the older text, and this change's delta restates it.
+The delta of `worktrunk-submit` says that a request stands "on every host",
+"offered or approved", "taken in yet or not". `pull_once` in
+`crates/sluice/src/lib.rs`, lines 7786 to 7806, asks `unoffered` only where
+the title does not begin `waiting: needs a submit`. Where it does, it takes
+the title's word, and `standing` in
+`crates/sluice/src/profiles/worktrunk/mod.rs`, line 468, answers `Nothing`.
 
-What to do: in the delta, state what the skill says, and leave the skill as it
-is. The requirement keeps its heading, since a MODIFIED requirement is matched
-by it, unless the delta renames it under `## RENAMED Requirements`.
+The title is sluice's check as the host that leads the branch last posted it.
+So: host `b` leads `main` and posted `waiting: needs a submit or an approval`
+on a request opened by hand; an agent on host `a` runs
+`wt submit main --no-wait`, which offers the head; it runs again before `b`'s
+next pass. The run submits again, where it must follow. Run again without
+`--priority`, it also writes the record at priority 0 over the one named. An
+approval given since `b`'s last pass is missed in the same way.
+
+`a_request_with_no_word_does_not_stand` in
+`crates/sluice/tests/in_process/requests.rs` asserts the right answer at line
+3145. By reading, it fails there in its case of `b` leading with no `reviews`:
+`b`'s step posted that title, and nothing changes it before the assertion.
+
+What to do: read whether the head has a word also where the title says that it
+has none, and take the missing word out of the state where it has one.
+
+### 2. `wt submit` fails on a head that this host lacks, in place of the refusal
+
+`unoffered` in `crates/sluice/src/profiles/github/pulls.rs`, line 4595, reads
+the policy at the request's head with `rules_in_force` and does not fetch that
+head first. `lands_on`, which intake uses, fetches it. Where the host lacks the
+commit, the read is an error, `sluice submit --status --json` fails, and
+`wt submit` exits with an internal error, saying that it could not read
+whether a submission stands.
+
+So in the scenario "Another's commit on the branch", where another person
+pushed `Fix the lock`, `wt submit main --no-wait` does not exit 2 naming that
+commit. It happens on a host that does not lead the branch, for a request out
+of draft whose check is not posted yet, or reads `waiting: needs 1 review`,
+which lasts until somebody approves. `sluice submit` itself refuses as it must.
+
+`a_submit_that_lacks_the_requests_head_is_refused_and_pushes_nothing` runs
+`sluice submit` alone, on the host that leads, so it does not show this.
+
+What to do: fetch the head before its policy is read, or read no word for a
+request whose head is not the one a submit would send. A test reads the status
+on a host that lacks the head.
+
+### 3. A held request that is out of draft stands on the host that leads
+
+The delta says that one sent back "SHALL be submitted", and the main spec's
+"A pull request sent back stands nowhere on any host" says the same of one
+held for the next submit. `UNOFFERED` in `worktrunk/mod.rs`, line 411, does not
+hold `waiting: the next submit`. A withdrawn request that sluice's app opened
+reads so while it is out of draft where GitHub refused the draft mark, or where
+a person marked it ready and no pass has read it since. `wt submit` then
+follows it, and nothing takes it in. One blamed or in conflict is not affected:
+its outcome answers first.
+
+What to do: a state that begins `waiting: the next submit` does not stand. The
+other host's `waiting to be taken in by <host>` keeps standing.
 
 ## The checks
 
 | Check | Outcome |
 |---|---|
-| `sluice exec bolt/sluice-next` | Not run. It was started once, waited for room on a full host, and was ended by its own process ID, exit 143, before any check started. An instruction of 30 December 2026 moved test runs to the Mac Studio. |
-| Format, lint, type check and tests of the crates | Not run here. |
+| `sluice exec bolt/sluice-next`, the gate | Not run. An instruction of 30 December 2026 moved every test run to the Mac Studio. |
+| `sluice exec bolt/sluice-next -- moon run root:lint`, clippy over every target, tests among them | Pass, answered from an earlier pass over the same inputs. `root:fence`, which it depends on, too. |
+| `treefmt --ci` | Pass, no file changed |
+| `sh check-changes.sh` | Pass: each open change is valid and archives to valid specs |
+| `vale` over the three pages that tasks 6.1 and 6.2 name | No error and no warning |
 
 Owed, on the bolt's newest head: the whole gate, `#check-static` and
-`#check-fast`, which holds each test that `tasks.md` names. No result below
-rests on a test that ran in this stage.
+`#check-fast`, which holds each test that `tasks.md` names.
 
 ## OpenSpec
 
@@ -43,26 +92,23 @@ Run with the version that `devenv.nix` pins, 1.14.3.
 
 | Command | Outcome |
 |---|---|
-| `openspec instructions apply --change <change> --json` | `all_done`, 27 of 27 tasks |
+| `openspec instructions apply --change <change> --json` | `all_done`, 28 of 28 tasks |
 | `openspec validate <change> --strict` | valid |
 | `openspec archive` | not run, for what is found above |
 
 ## The specs, by reading
 
-Judged from the code, the tests and the documents. Each test that `tasks.md`
-names is in the tree.
+Each test that `tasks.md` names is in the tree.
 
 | Spec | Read as |
 |---|---|
-| `pull-request-intake` | Met. `judge_ready`, `submitted_word`, `approved_word` and `why_left` in `pulls.rs` follow the design's decisions 3 and 4. |
-| `pull-request-submit` | Met. `opening` asks `lacks_head` of every head before the first edit or push, and the push carries the request's head as its lease. |
-| `group-submit` | Met. Each record is posted with `offers` false, then true once every condition holds, and is taken back where the act ends short. |
-| `pull-request-status` | Met. `Way` gives the words of the check and of the comment. |
-| `request-intake-host` | Met. |
-| `forge-reads` | Met. One query reads the requests that wait for a word. |
-| `worktrunk-submit` | Met. `standing` submits a request that waits for a word or was withdrawn. |
-| `plugin-setup` | "The setup says what stays the same and who lands" is met. "The setup says requests opened by hand need sluice running" is not. |
+| `pull-request-intake` | Met |
+| `pull-request-submit` | Met by `sluice submit`. "Another's commit on the branch" is not met by `wt submit` in the case of 2. |
+| `group-submit` | Met |
+| `pull-request-status` | Met |
+| `request-intake-host` | Met |
+| `forge-reads` | Met |
+| `worktrunk-submit` | Not met, by 1 and 3 |
+| `plugin-setup` | Met. The skill says what the delta says of the host process, and tells nobody to keep `sluice run` going. |
 
-`vale`, over the three pages of the site that tasks 6.1 and 6.2 name, gives no
-error and no warning. The `BREAKING CHANGE:` footer that task 6.4 asks for is on
-fdefb13fe.
+The `BREAKING CHANGE:` footer that task 6.4 asks for is on fdefb13fe.
