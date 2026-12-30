@@ -26,6 +26,8 @@ log_lines = 40               # optional: post the end of a failed test's output
 - `reviews` and `checks` decide when sluice takes a pull request, never what
   it tests: that is `require`.
 - `reviews` counts approvals only from those who may push to the repository.
+  With `reviews = 0`, a pull request still waits for a submit or one such
+  approval of its latest commit.
 - They are read from the branch itself, so a pull request cannot loosen its
   own.
 - A check that ends skipped or neutral counts as passed, but not on a
@@ -45,18 +47,34 @@ log_lines = 40               # optional: post the end of a failed test's output
 
 - `sluice submit` / `wt submit` push the worktree's branch and open or update
   its pull request instead of queueing the head.
-- A pull request waits while it is a draft or misses a review or check, then
-  joins the queue. It never waits inside the queue.
+- A pull request waits while it is a draft, while nobody offered its latest
+  commit, or while it misses a review or check, then joins the queue. It
+  never waits inside the queue.
+- A submit from its branch offers the commit it pushes, and so does an
+  approval of the latest commit by somebody who may push to the repository
+  (as many as `reviews`, where that is more than one). Opening it or
+  marking it ready offers nothing, whoever opened it, a bot included:
+  `waiting: needs a submit or an approval`. From a branch that sluice lands
+  on, only a submit does: `waiting: needs a submit`.
+- An offer is for that commit into that branch, and stands while the pull
+  request waits for its reviews and checks. A new commit needs its own.
+- A submit's offer is a neutral check that sluice's app posts on the commit,
+  `sluice / submit into <branch>`. The marks in a description decide nothing.
+- A submit from a worktree that lacks commits of the pull request is refused,
+  exit 2, and pushes nothing: take them in and submit again. An agent may
+  rebase or amend what it submitted itself from the same worktree.
+- A description that a person wrote or edited keeps its text.
 - One a submit opened names its agent in its description. Sent back
   (blamed, timed out, in conflict, withdrawn), or moved by commits no submit
-  pushed, sluice marks it a draft, and it waits for the next submit from its
-  branch or a person's ready mark: `waiting: the next submit`. A submit
-  marks it ready for review at the commits it pushes, the same ones
-  included.
-- One a person opened waits for its conditions again on new commits; sent
-  back, or withdrawn by the operator or a planner, it is taken again on new
-  commits, or once marked a draft and then ready for review. Withdrawn, its
-  check names who withdrew it: `waiting: withdrawn by the operator`.
+  pushed, sluice marks it a draft: `waiting: the next submit`. The next
+  submit from its branch brings it back, the same commits included, and so
+  does an approval by somebody who may push once it is ready for review.
+  Blamed, timed out or in conflict, a ready mark at the same commit by
+  somebody who may push is enough.
+- One a person opened, sent back, is taken again the same way, and stays out
+  of draft. Withdrawn, whoever withdrew it, only a new submit or a new
+  approval brings it back, and its check names who withdrew it:
+  `waiting: withdrawn by the operator`.
 - Where several hosts reach the branch, the host that leads it takes its
   pull requests in. Every other host asks GitHub nothing
   of them and withdraws nothing, and `sluice status` there shows the
@@ -78,9 +96,9 @@ log_lines = 40               # optional: post the end of a failed test's output
 - The app needs Checks and Pull requests read and write; `sluice forge
   check` says so.
 - Pull requests from forks are never taken.
-- One that a bot opened, or whose author GitHub no longer names, waits for a
-  submit from its branch, whatever its reviews and checks:
-  `waiting: a submit`.
+- Pull requests already open when the host moves to this sluice wait once for
+  a submit or an approval. Update sluice on each host that submits: an older
+  one offers nothing.
 
 ## Who notices them
 

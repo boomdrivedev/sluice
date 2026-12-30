@@ -22,8 +22,9 @@ it does now.
 A team that lands its work through pull requests keeps them. sluice
 opens a pull request when an agent submits, and people open theirs by
 hand, as they always have. A draft waits until someone marks it ready
-for review. A ready one waits for the reviews and checks your policy
-names, the ones your team requires today. Then sluice tests it with
+for review. A ready one waits until somebody submits its latest commit or
+approves it, and for the reviews and checks your policy names, the ones
+your team requires today. Then sluice tests it with
 everything ahead of it and lands it with its own push, and GitHub marks
 it merged.
 
@@ -41,14 +42,15 @@ break `main` together. sluice keeps `main` passing by landing each pull request
 itself, in the combination it tested.
 
 The rest of this page holds the detail: [how a pull request waits, then
-joins the queue](#two-stages-waiting-then-the-queue), [the
-policy](#the-policy), [how sluice notices them](#sluice-notices-them),
+joins the queue](#two-stages-waiting-then-the-queue), [what offers
+it](#a-submit-or-an-approval), [the policy](#the-policy), [how sluice notices them](#sluice-notices-them),
 [what sluice posts](#what-sluice-posts) and [GitHub's
 settings](#github-settings).
 
 ## Two stages: waiting, then the queue
 
-A pull request **waits** while it is a draft, or while something your
+A pull request **waits** while it is a draft, while nobody has submitted
+or approved its latest commit, or while something your
 policy asks for is missing: an approving review, or a check another
 system posts, such as your QA team's `qa/approved`. When it is out of
 draft and nothing is missing, it **joins the queue**. sluice tests it
@@ -75,6 +77,59 @@ flowchart LR
 A pull request never waits inside the queue. The queue lands in order,
 so one held there for a day of QA would hold up everything behind it.
 Everything in the queue is ready to land as soon as it passes.
+
+### A submit or an approval
+
+To open a pull request, or to mark it ready, doesn't ask sluice to land
+it. sluice takes a pull request only once somebody has offered its latest
+commit, in one of two ways:
+
+- **a submit**: `sluice submit main` or `wt submit main` from its branch;
+- **an approval** of that commit on GitHub by somebody who may push to the
+  repository. Where `reviews` asks for more than one, it takes that many.
+
+Either holds whoever opened the pull request, a bot included, and also
+where `reviews = 0`. Until then the `sluice` check reads `waiting: needs a
+submit or an approval`. Where the policy asks for a review that is
+missing, it reads `waiting: needs 1 review`, since that approval offers the
+commit too.
+
+Only a submit offers a pull request from a branch that sluice lands on, such as
+a feature branch's into `main`. Its approvals still
+count toward `reviews`, and its check reads `waiting: needs a submit`.
+
+An offer is for one commit into one branch. It holds while the pull
+request waits for a review or another system's check, for as long as that
+takes. These end it:
+
+- **A new commit.** It needs a submit or an approval of its own.
+- **Another base.** Once the pull request goes into another branch, it
+  needs a submit into that branch, or an approval given after the change.
+- **A withdrawal.** After `sluice withdraw`, it needs a new submit or a new
+  approval, whoever withdrew it.
+- **A failure, a conflict or a move to draft.** A new submit or a new
+  approval brings it back at the same commit. So does somebody who may push
+  marking it ready for review.
+
+Closing a pull request doesn't end its offer: opened again at the same
+commit, it goes on.
+
+sluice keeps a submit's offer as a check on the commit, named `sluice /
+submit into main` and titled `submitted by` and who submitted. It ends
+neutral, passes nothing and holds nothing up. sluice reads who submitted,
+the priority and the group from that check alone, and only where its own
+app posted it. The marks in a description, such as `<!-- sluice:
+agent=… -->`, are there to read and decide nothing: to write one by hand,
+or to take one out, changes nothing.
+
+:::caution[Pull requests already open]
+Before this version, a pull request that a person opened was taken once it
+was ready. After it, each one already open waits once, with its check
+saying for what: submit it from its branch, or have somebody who may push
+approve its latest commit. One from a branch that sluice lands on needs the
+submit. Update sluice on each host that submits, since an older sluice
+offers nothing and its pull requests wait.
+:::
 
 ## The policy
 
@@ -119,7 +174,7 @@ one, so turn it on only where the tests' output is safe to show.
 
 A branch that takes pull requests names
 [`[signers]`](/reference/configuration/#signersname-who-may-sign-results),
-and one host, the one that leads it, takes its pull requests in. A policy
+and one host, the one that runs its queue, takes its pull requests in. A policy
 with no `[signers]` has no signature that says which host may, so sluice
 refuses that branch alone and every other goes on. `sluice submit main`
 exits 2, and pushes and opens nothing:
@@ -161,21 +216,21 @@ submit sees its own pull request at once. `[forge] discovery` in the
 ### One host takes the pull requests in
 
 When several hosts reach `main`, one takes its pull requests in, so no
-pull request is tested on two hosts: the host that leads `main`, which
+pull request is tested on two hosts: the host that runs `main`'s queue, which
 `sluice branch lead main` names. Whichever of that host's sluice
 processes asks, a round, a `sluice step` or a submit, takes them in, one
-at a time. The first host to pass `main` leads it. Another host of the same
-drive takes the lead once the lead has said nothing for `[peers] lease`,
-as that host has watched it, with work queued, as when the host that led
-it stopped.
+at a time. The first host to pass `main` runs its queue. Another host of the same
+drive takes the queue over once that one has said nothing for `[peers] lease`,
+as that host has watched it, with work queued, as when the first host
+stopped.
 
-A host that doesn't lead `main` asks GitHub nothing about its pull
+A host that doesn't run `main`'s queue asks GitHub nothing about its pull
 requests and withdraws nothing. A wait on that host follows its pull
 request on GitHub, as [`sluice wait`](/reference/commands/#sluice-wait)
 says. `sluice status main` and
 [`sluice overview`](/reference/commands/#sluice-overview) there
 list each pull request the host submitted or waited on, with the host
-that leads `main` and where the request stands in that host's queue.
+that runs `main`'s queue and where the request stands in that host's queue.
 
 ## An agent submits
 
@@ -220,9 +275,33 @@ GitHub's comparison of the branch, then the subject of each of the rest:
 ```
 
 No message is cut part way. Each submit writes the description again
-for the commits it pushes, so it follows the pull request's commits. It
-replaces any text a person added there; a person's notes belong in a
-comment.
+for the commits it pushes, so it follows the pull request's commits.
+
+A description that a person wrote or edited stays. The submit then keeps
+their text and only puts its own marks beneath it, in place of the last
+ones.
+
+### When the pull request holds commits the worktree lacks
+
+Somebody may push to an agent's pull request, such as a reviewer with a
+fix. A submit from a worktree that lacks that commit would take it off the
+branch, so sluice refuses it, exits `2` and changes nothing:
+
+```console
+$ wt submit main --no-wait
+refused: batch-review lacks 1 commit of pull request #41, which this submit would take off its branch:
+  8079db3 Fix the lock
+the agent working in batch-review takes it into its branch and submits again
+```
+
+Merge the pull request's branch from GitHub into the worktree's, then
+submit again.
+
+An agent may still rebase or amend its own work. When the pull request's
+latest commit was submitted in the same name, and this worktree's branch
+held it, the submit replaces it. Work rebased in another worktree, or with
+somebody else's commit on top, is refused. A commit that arrives while a
+submit runs refuses the push and stays on the branch.
 
 ### A feature branch's landing worktree submits
 
@@ -335,13 +414,15 @@ Once queued, each is a pull request of its own in the queue, blamed, sent
 back and landed alone. New commits that no submit pushed, on one of
 them, take that one out of the queue, and sluice marks it a draft. The
 others stay queued and land without it. It waits for its worktree to
-submit again, or for a person to mark it ready for review: the mark
-binds only the commit it was made at.
+submit again, or for somebody who may push to approve the new commit and
+mark it ready for review: the group binds only the commit it was made at.
 
-A person can also mark the drafts of a refused act ready for review by
+A refused act offers none of its commits. Once somebody who may push has
+approved each, a person can also mark the drafts ready for review by
 hand. sluice then takes the group's pull requests only all together, in
 one pass and in the group's order. It takes them once every one is open,
-out of draft, and meeting its conditions on the commit it was marked at.
+out of draft, approved, and meeting its conditions on the commit it was
+marked at.
 Until then each waits for the rest. One that is ready says which of its
 group it waits for, `waiting for its group: #52`, and one that is not
 says what it lacks itself. So no round tests the first alone before the
@@ -360,18 +441,21 @@ you always have. sluice finds it the next time it asks GitHub, within
 waits; mark it ready for review when it is. Pull requests from forks
 are never taken.
 
-A ready pull request is the offer of the person who opened it. One that a
-bot opened, such as a dependency updater's, is nobody's offer, and neither
-is one whose author GitHub no longer names. sluice takes it only once
-somebody submits it, with `sluice submit main` from its branch, and its
-check reads `waiting: a submit` until then. The submit writes the pull
-request's description, as it does for any pull request it updates.
+A ready pull request then waits for [a submit or an
+approval](#a-submit-or-an-approval), like any other. Have somebody who may
+push approve it, or run `sluice submit main` from its branch. The same goes
+for one that a bot opened, such as a dependency updater's: approve it, or
+submit it. The submit keeps your title and your description, and adds its
+marks beneath.
 
 ## What sluice posts
 
 sluice posts these on a pull request, all as its app:
 
 - a check named `sluice` on its latest commit, saying where it stands;
+- a neutral check named `sluice / submit into main` on each commit
+  submitted into `main`, saying [who submitted
+  it](#a-submit-or-an-approval);
 - once its combination has a result, a report in its conversation, one
   comment edited as the result changes, and the same report as the
   `sluice` check's details;
@@ -390,9 +474,10 @@ check reads:
 | the check reads | means |
 |---|---|
 | `waiting: a draft` | still a draft; sluice takes it once it is marked ready for review |
-| `waiting: a submit` | no person opened it, such as a bot's; sluice takes it once `sluice submit` from its branch submits it |
-| `waiting: the next submit` | an agent's pull request whose submission left the queue; sluice marked it a draft. Once the agent's next `sluice submit` from its branch on any host, or a person, marks it ready for review, sluice takes it again |
-| `waiting: withdrawn by the operator` | a pull request a person opened, withdrawn with `sluice withdraw` (`by the planner` when a planner withdrew it); sluice takes it again on new commits, or once it is marked a draft and then ready for review |
+| `waiting: needs a submit or an approval` | nobody submitted or approved its latest commit; sluice takes it once `sluice submit` from its branch submits it, or somebody who may push approves it |
+| `waiting: needs a submit` | the same, for a pull request from a branch that sluice lands on, which an approval doesn't offer |
+| `waiting: the next submit` | an agent's pull request whose submission left the queue; sluice marked it a draft. The agent's next `sluice submit` from its branch on any host brings it back. So does an approval by somebody who may push, once it is ready for review. After a failure or a conflict, a ready mark by somebody who may push is enough |
+| `waiting: withdrawn by the operator` | a pull request a person opened, withdrawn with `sluice withdraw` (`by the planner` when a planner withdrew it); sluice takes it again once a submit offers it, or somebody who may push approves it anew |
 | `waiting: needs 1 review, qa/approved` | out of draft, and these are missing on its latest commit; the details add where it would land now: "merges without conflict behind #38, #40" or "conflicts with #40 in plan.py" |
 | `queued behind #38, #40` | in the queue, behind the pull requests it names |
 | `waiting: main holds on root:format, which read src/lib.rs` | in the queue, and nobody is blamed: `main` [holds on that check](/reference/commands/#a-check-that-holds-the-branch), and the pull request is tested again once a revision of `main` changes the check's inputs. sluice posts no comment for it |
@@ -517,32 +602,38 @@ sequenceDiagram
 ## When things change
 
 - **New commits on a pull request a person opened.** It leaves the
-  queue and waits again. GitHub drops the old review if your repository
+  queue and waits again, for a submit or an approval of the new commits as
+  well. GitHub drops the old review if your repository
   dismisses stale reviews, and QA tests the new commits. sluice forms
   the combinations behind it again without it.
 - **New commits on an agent's pull request.** Commits the agent's own
   submit pushes replace its submission in the queue, and wait for their
   conditions. Commits that arrive any other way, such as a fix another
   submission lands on its branch, take it out of the queue, and sluice
-  marks it a draft. No round takes it again in the agent's name until
-  the agent's next `sluice submit`, or a person marking it ready for
-  review.
+  marks it a draft. No round takes it again until the agent's next
+  `sluice submit`, or an approval of the new commits by somebody who may
+  push. A ready mark alone doesn't offer them.
 - **Sent back as the blamed submission, or for a conflict.** It stays
   open with the comment saying why. A pull request a person opened waits
-  for a fix: push one and it waits for its conditions again, or mark it
-  a draft and then ready to retry the same commits. An agent's is
-  marked a draft, and waits for the agent's next `sluice submit`, with a
-  fix or the same commits, or for a person to mark it ready for review.
+  for a fix: push one, and submit it or have it approved. To retry the same
+  commits, somebody who may push marks it a draft and then ready. An
+  agent's is marked a draft, and waits for the agent's next `sluice
+  submit`, with a fix or the same commits. An approval, or a ready mark at
+  the same commits, by somebody who may push brings it back too.
   That submit marks it ready from any host, whichever host takes
   `main`'s pull requests in. A submit from the branch of one sent back
   that is no draft, such as one a person opened, marks it a draft and
   then ready for review. sluice then takes it again.
-- **Withdrawn with `sluice withdraw`.** An agent's pull request is
-  marked a draft, and waits the same way. One a person opened stays out
-  of the queue as a blamed one does, however long its conditions hold:
-  push new commits, or mark it a draft and then ready, to bring it back.
-  Its `sluice` check names who withdrew it.
-- **Back to draft, or closed.** It leaves the queue.
+- **Withdrawn with `sluice withdraw`.** It stays out of the queue, however
+  long its conditions hold, until a new submit, or a new approval by
+  somebody who may push. A ready mark doesn't bring it back. An agent's
+  pull request is marked a draft; on one a person opened, the `sluice`
+  check names who withdrew it.
+- **Back to draft.** It leaves the queue. Somebody who may push brings it
+  back by marking it ready, and a new submit or approval does too. When
+  GitHub won't say who marked it a draft, sluice treats it as withdrawn.
+- **Closed.** It leaves the queue. Opened again at the same commit, it goes
+  on as before.
 - **sluice can't read it.** sluice may fail to fetch a pull request's
   head from GitHub, or to read its reviews or checks. sluice then
   prints a warning naming the pull request and what failed, and goes on
