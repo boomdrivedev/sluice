@@ -57,7 +57,8 @@ timeout = "10m"                    # default: the branch's timeout
   everybody: a server that several previews share, a terminal multiplexer's
   server, a file watcher, a compiler's cache, a container engine's machine.
   Start each before the preview, outside its command. sluice's own host
-  process goes on.
+  process goes on, and so does a `sluice daemon` that the command starts: stop
+  it with `sluice host --stop`.
 - A container sluice cannot remove keeps the preview and its ports, and
   `sluice release` names it.
 - `[tests] release` is every place's release command: it runs after each

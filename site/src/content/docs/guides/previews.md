@@ -138,7 +138,10 @@ for everybody when the preview goes: a terminal multiplexer's server, an
 editor, a file watcher, a compiler's cache such as `sccache`, or the
 machine a container engine runs in. Start what others share before the
 preview, outside its command. sluice's own host process is the exception:
-it carries no `SLUICE_PREVIEW`, whoever wakes it, and its checks go on.
+it carries no `SLUICE_PREVIEW`, whoever wakes it, and its checks go on. So
+does a `sluice daemon` that the command starts on purpose, unless it stays
+in the command's own process group, which ends with the command. The release
+doesn't name it: stop it with `sluice host --stop`.
 
 `[tests] release` is the preview's release command. It runs next, with the
 same environment, and removes what another process holds, such as

@@ -205,3 +205,55 @@ from `sluice overview --json`, or follows `sluice overview --json
 sluice sends no word of a landing to the agents themselves. Each one
 learns of its own submission's outcome, and every other change is in the
 overview for whatever keeps the agents to read.
+
+## What ends with a release, and what stays
+
+A checkout that sluice made for a combination is released once its tests
+have ended. An agent's worktree is released by `sluice release`, which
+`wt submit` runs. On macOS, each release first ends every process that a run
+there left in a session of its own, however long ago it started: a server, a
+watcher, a process manager. sluice asks each to end, waits up to ten seconds,
+then kills it. Then the release command runs. On Linux whatever a run started
+ends with the run itself.
+
+| what | at the release |
+|---|---|
+| a process that a test, or a command under `sluice exec`, started | ends, and is said by its number and its program |
+| a process that another combination, worktree or preview started | goes on |
+| a container | goes on until [the release command](/reference/configuration/#tests-how-tests-run) removes it |
+| sluice's own host process and its checks, whoever woke it | goes on; `sluice host --stop` stops it |
+| what a person started in the worktree by hand | goes on, and `sluice release` names it |
+
+sluice finds a run's processes by the `SLUICE_RUN_ID` they inherited, and by
+the process groups it wrote down while the run's command ran. It never goes
+by a name, a port or a folder. A process that clears its environment and
+leaves its group within a tenth of a second can escape.
+
+**Whatever a run is first to wake counts as the run's**, and ends for
+everybody at the release: a compiler's cache such as `sccache`, a build
+tool's daemon, a file watcher, a terminal multiplexer's server, or the
+machine a container engine runs in. Start what others share outside the
+tests and outside `sluice exec`.
+
+**A release command finds those processes ended.** `kill` by a pid file,
+`devenv processes down`, or a call that asks a server to stop gets no answer,
+and must not fail for it: a failed release holds the checkout or the
+worktree. End such a line with `|| true`, or drop it. Work that needs the
+server up, such as saving its data, belongs in the server's own answer to
+`SIGTERM`.
+
+A process that still runs after it was killed, or that sluice may not end,
+holds the checkout or the worktree, and the release names it.
+`--accept-failure` frees it all the same and names what still runs.
+
+What you started in the worktree by hand is yours to end. Where it still
+has the worktree as its working folder, the release says so:
+
+```console
+$ sluice release --worktree ../unit-x
+released /work/project/unit-x: its runs ended, the release command run, its ports free
+still running in /work/project/unit-x, and not sluice's to end: 4101 node; end each by its number before you remove the worktree
+```
+
+It leaves out the shell or the agent that asks. It doesn't see a process that
+only has a file of the worktree open from another folder.

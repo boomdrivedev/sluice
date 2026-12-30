@@ -17,14 +17,24 @@ sluice release                           # runs the policy's [tests] release and
 - Never run a server in the foreground under `sluice exec`: it holds one of
   the host's runs for as long as it serves, and the branch's time limit
   ends it.
-- On macOS, choose a process manager that stops when asked over its socket
-  or port. Each `sluice exec`, and the release command, is a run of its own
-  and signals nothing that an earlier run started, so `kill` by a pid file,
-  `pg_ctl stop` and `devenv processes down` (after `devenv up -d`) are refused
-  there: `Operation not permitted`. Never hide that with `|| true`: the
-  server stays up. On Linux, what a run itself started ends with the run,
-  a detached manager too, so keep a stack in a container engine there.
-- The policy's `[tests] release` stops what the script handed off.
+- On macOS, `sluice release` ends every process that your `sluice exec`
+  commands left, then runs the policy's `[tests] release`. To stop a server
+  before that, ask it, or its process manager, over its socket or port. Each
+  `sluice exec` is a run of its own and signals nothing that an earlier run
+  started, so `kill` by a pid file, `pg_ctl stop` and `devenv processes down`
+  (after `devenv up -d`) are refused there: `Operation not permitted`. On
+  Linux, what a run itself started ends with the run, a detached manager
+  too, so keep a stack in a container engine there.
+- Whatever your command is first to wake ends with the release, for
+  everybody: a compiler's cache, a build tool's daemon, a terminal
+  multiplexer's server, a container engine's machine. Start what others share
+  outside `sluice exec`.
+- What you started without `sluice exec` stays up: on macOS, `sluice release`
+  names each such process that still has the worktree as its folder. End each
+  that is yours, by its number, before the worktree is removed.
+- The policy's `[tests] release` removes the containers that the script
+  handed off. A server it would stop has ended by then, so a line that stops
+  one ends with `|| true`, or the release fails.
   `wt submit` releases before worktrunk removes the worktree. On plain git,
   run `sluice release` before `git worktree remove`. A worktree removed
   without it is released by the next `sluice exec` or round on the host.

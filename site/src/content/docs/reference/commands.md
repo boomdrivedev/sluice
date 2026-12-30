@@ -28,7 +28,7 @@ sidebar:
 | `sluice protect` | Install the branch-protection hook; `--remove` takes it out. Warns of a worktree that has checked out a protected branch. `--list` installs nothing and prints the patterns of the branches the policy committed at this folder's head protects, each on its own line, which the Claude Code plugin's session note reads. `--json` for scripts. |
 | `sluice exec <branch>` | Run the tests the worktree's own changes affect since it left the branch, its uncommitted and untracked files included, in the worktree, counting its cost against the host's allocation, with the worktree's ports and the branch's limits. `-- <command>` runs a command instead. `--json` for scripts. |
 | `sluice equip <branch>` | Make this worktree ready for the branch's runner, as sluice makes every checkout ready before it runs anything there: the toolchain, then under moon the tool versions `.prototools` lists installed, moon's version checked and `moon setup`. It holds nothing. `--at <revision>` reads the policy at that revision; `--json` for scripts ([below](#sluice-equip)). |
-| `sluice release` | Release this worktree: run the policy's release command, end what its runs left running, and free its ports. The worktree stays. In a worktree sluice holds nothing for, it runs the default branch's release command all the same ([below](#worktrees-sluice-holds)). Where no host process answers, it frees nothing, says so and exits `0`. `--accept-failure` frees its ports and ends its runs without running the release command. `--json` for scripts. |
+| `sluice release` | Release this worktree: end what its runs left running, run the policy's release command, and free its ports. It names [what a person still runs there](/guides/worktrees/#what-ends-with-a-release-and-what-stays). The worktree stays. In a worktree sluice holds nothing for, it runs the default branch's release command all the same ([below](#worktrees-sluice-holds)). Where no host process answers, it frees nothing, says so and exits `0`. `--accept-failure` frees its ports and ends its runs without running the release command. `--json` for scripts. |
 | `sluice check <revision> --check <name>` | Run named checks at a revision a branch has landed, when you ask: a slow check that no gate requires, on a version before you release it. `--check` is given once for each task or tag. `--branch <branch>` names the branch, the repository's default branch where it is left out. `--wait` follows the checks to their end and exits by them, `--timeout 9m` stops that wait, and `--json` is for tools. `--status` says where the checks stand and asks for none ([below](#sluice-check)). |
 | `sluice preview <branch> <revision>` | Bring up a revision the branch has landed in a checkout of its own, at addresses a person opens, until it is released. `--drive <id>` names the drive that the preview belongs to, and its events go to that drive's store; with no `--drive`, it has none, and `--drive host` is refused ([the drive's store](/reference/state/#the-drives-store)). `--wait` returns once its command has ended; `--json` for scripts. |
 | `sluice previews` | Every preview on the host, with its addresses and state, as sluice's host process answers it ([below](#changes)). In a repository with no queue on this host, it says so and starts none. `--json` for scripts. |
@@ -656,8 +656,9 @@ checks`. `sluice overview --json` gives that branch `held_by_checks`,
 the same number.
 
 What a run starts and hands to another process, a container above all,
-stays up between runs, so the next run finds it. `sluice release` ends
-it. `wt submit` releases the worktree before worktrunk removes it; on
+stays up between runs, so the next run finds it. `sluice release`
+[ends it](/guides/worktrees/#what-ends-with-a-release-and-what-stays).
+`wt submit` releases the worktree before worktrunk removes it; on
 plain git, run `sluice release` before `git worktree remove`.
 
 ## `sluice equip`

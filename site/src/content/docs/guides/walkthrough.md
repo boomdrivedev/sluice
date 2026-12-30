@@ -122,11 +122,11 @@ What sluice does owe the tests, and nothing more:
   left running can never break the next combination and get the wrong
   submission blamed.
 
-Anything that escapes the process group (a docker container, a detached
-daemon) is the repository's to clean up, through moon's `cleanup`
+A daemon that escapes the process group ends too, on Linux with the run and
+on macOS [when the checkout is released](/guides/worktrees/#what-ends-with-a-release-and-what-stays).
+A container is the repository's to clean up, through moon's `cleanup`
 dependencies, testcontainers' reaper, or the [release
-command](/reference/configuration/#what-no-test-may-reach), which on macOS
-can't stop a daemon by its process ID.
+command](/reference/configuration/#tests-how-tests-run).
 
 An agent running the same tests while it works should run them with
 `sluice exec <branch>` in its worktree rather than on its own. Several
