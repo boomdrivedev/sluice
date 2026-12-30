@@ -203,6 +203,18 @@ refused error document naming each such worktree.
 - **WHEN** `main` takes pull requests with `reviews = 1`, the pull requests of `../b1` and `../b3` are open at the heads their worktrees hold, each with an approving review there, `../b2`'s has none, and the act runs over the three
 - **THEN** no submission is queued, none of the three is ready for review, each is a draft at its head, the output names `../b2`'s pull request and that it needs 1 review, and it exits 2
 
+### Requirement: Under pull requests the act ends when one cannot be read
+
+When GitHub does not give what one pull request's conditions are read
+from, the act SHALL end on that error, naming the pull request. It SHALL
+queue nothing, mark none ready for review, and mark each ready pull
+request of the act a draft.
+
+#### Scenario: Whether one's approver may push is refused
+
+- **WHEN** an act runs over three pull requests, two of them ready for review, and GitHub refuses to say whether the approver of one may push
+- **THEN** the act fails, naming that pull request, no submission is queued, and all three are drafts at their heads
+
 ### Requirement: Under pull requests the act takes no fork's pull request
 
 A pull request from a fork SHALL never be one of the act: the act opens

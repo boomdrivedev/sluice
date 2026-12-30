@@ -300,6 +300,9 @@ nothing submitted: #51, #52 are drafts at their heads
 once each meets its conditions, the same submit takes them all: sluice submit main --worktree ../feature-a --worktree ../feature-b
 ```
 
+When GitHub does not answer for one of them, the act ends with that
+error, which names it, and leaves every one a draft the same way.
+
 Reviewers review the drafts. Once each meets its conditions, run the
 same submit again. sluice marks every pull request ready for review and
 queues all of them at once, in the order given, each with its

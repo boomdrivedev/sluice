@@ -136,6 +136,8 @@ struct Failing {
     /// The pull requests whose reviews it cannot read; the query of every
     /// pull request whole fails while one of them does.
     reviews: std::collections::BTreeSet<u64>,
+    /// The reviewers of whom it does not say whether they may push.
+    rights: std::collections::BTreeSet<String>,
     /// The list of open pull requests.
     pulls: bool,
     /// Each mark of a pull request as a draft or ready for review.
@@ -220,6 +222,18 @@ impl FileForge {
         match fail {
             true => f.reviews.insert(n),
             false => f.reviews.remove(&n),
+        };
+    }
+
+    /// Refuse to say whether `user` may push, or say it again: the reviews
+    /// of a pull request they approved cannot be read alone, while the
+    /// query of every pull request whole, which asks for writers' reviews,
+    /// is answered.
+    pub fn refuse_right(&self, user: &str, refuse: bool) {
+        let mut f = self.failing.lock().unwrap();
+        match refuse {
+            true => f.rights.insert(user.into()),
+            false => f.rights.remove(user),
         };
     }
 
@@ -573,7 +587,16 @@ impl Forge for FileForge {
         if self.failing.lock().unwrap().reviews.contains(&number) {
             bail!("GitHub answered 502 Bad Gateway for pull request {number}'s reviews");
         }
-        Ok(self.held()?.reviews.remove(&number).unwrap_or_default())
+        let reviews = self.held()?.reviews.remove(&number).unwrap_or_default();
+        let rights = &self.failing.lock().unwrap().rights;
+        let approved = reviews.iter().filter(|r| r.state == "APPROVED");
+        if let Some(r) = approved.into_iter().find(|r| rights.contains(&r.user)) {
+            bail!(
+                "reading whether {} may push: GitHub answered 403 Forbidden",
+                r.user
+            );
+        }
+        Ok(reviews)
     }
 
     fn checks(&self, _: &Repo, rev: &str) -> Result<Vec<Check>> {

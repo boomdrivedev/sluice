@@ -1881,7 +1881,8 @@ impl Pulls {
     /// no pass takes one of them alone. Out of draft is the act's to give,
     /// so each is read as out of draft. Otherwise none is marked ready,
     /// each ready one is marked a draft, and none is queued: the refusal
-    /// names each short of its conditions.
+    /// names each short of its conditions, and where one's cannot be read
+    /// the act ends on that error, which names it.
     #[allow(clippy::too_many_arguments)]
     fn take_act(
         &self,
@@ -1900,7 +1901,16 @@ impl Pulls {
                 draft: false,
                 ..p.clone()
             };
-            let lacks = self.missing(forge, t, &ready, &mut None)?;
+            let lacks = match self.missing(forge, t, &ready, &mut None) {
+                Ok(lacks) => lacks,
+                Err(e) => {
+                    let left = match self.leave_drafts(forge, t, acted, &mut opened) {
+                        Ok(()) => "its pull requests are drafts at their heads".to_string(),
+                        Err(d) => format!("{d:#}"),
+                    };
+                    return Err(e.context(format!("nothing submitted: {left}")));
+                }
+            };
             if !lacks.is_empty() {
                 short.push(Short {
                     worktree: w.clone(),

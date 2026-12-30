@@ -3315,6 +3315,54 @@ fn a_group_submit_one_short_of_a_review_is_refused() {
     });
 }
 
+/// GitHub does not say whether the approver of one of three may push: the
+/// act ends on that error, naming the pull request and its approver, and
+/// queues none. The two that were ready are drafts again, so no round takes
+/// one of them alone, and once GitHub says, the same act takes all three.
+#[test]
+fn a_group_submit_ends_where_one_approvers_right_cannot_be_read() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let names = ["p1", "p2", "p3"];
+        let ws = g.sessions(&names);
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let pulls = names.map(|n| g.pull_of(n));
+        let ns = pulls.each_ref().map(|p| p.number);
+        g.approve(ns[0]);
+        g.gh()
+            .review(ns[1], "unread", "APPROVED", &pulls[1].head)
+            .unwrap();
+        g.approve(ns[2]);
+        for n in &ns[..2] {
+            g.gh().set_draft(*n, false).unwrap();
+        }
+        g.forge.refuse_right("unread", true);
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, sluice::INTERNAL, "{said}");
+        for part in [
+            "nothing submitted: its pull requests are drafts at their heads",
+            &format!("reading pull/{}'s reviews", ns[1]),
+            "whether unread may push",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        g.step();
+        for n in &ns {
+            assert!(g.is_draft(*n), "#{n}");
+            assert!(g.of(*n).is_empty(), "{:?}", g.subs());
+        }
+
+        g.forge.refuse_right("unread", false);
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 0, "{said}");
+        for n in &ns {
+            assert_eq!(g.of(*n).len(), 1, "{:?}", g.subs());
+        }
+    });
+}
+
 /// Refused, reviewed, submitted again: an act over two worktrees refused
 /// for want of reviews leaves two drafts; once a reviewer approves each at
 /// its head, the same act leaves both ready and queues both, in the order
@@ -3550,6 +3598,55 @@ fn two_of_a_group_ready_submits_none() {
                 "one combination of all three"
             );
         }
+    });
+}
+
+/// GitHub does not say whether the approver of one of a group may push,
+/// each pull request read alone: the round names that one, and takes none
+/// of the group, the other saying that it waits for it. Once GitHub says,
+/// the next round takes both in the group's order.
+#[test]
+fn a_group_waits_whole_where_one_approvers_right_cannot_be_read() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let names = ["v1", "v2"];
+        let (code, said) = g.submit_group(&g.sessions(&names), &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let pulls = names.map(|n| g.pull_of(n));
+        let ns = pulls.each_ref().map(|p| p.number);
+        g.approve(ns[0]);
+        g.gh()
+            .review(ns[1], "unread", "APPROVED", &pulls[1].head)
+            .unwrap();
+        for n in &ns {
+            g.gh().set_draft(*n, false).unwrap();
+        }
+        g.forge.refuse_query(true);
+        g.forge.refuse_right("unread", true);
+        for _ in 0..2 {
+            let warned = g.round();
+            let named = format!("reading pull/{}'s reviews", ns[1]);
+            assert!(
+                warned
+                    .iter()
+                    .any(|w| w.contains(&named) && w.contains("whether unread may push")),
+                "{warned:?}"
+            );
+            for n in &ns {
+                assert!(g.of(*n).is_empty(), "{:?}", g.subs());
+            }
+            assert_eq!(g.shows(ns[0]), format!("waiting for its group: #{}", ns[1]));
+        }
+
+        g.forge.refuse_right("unread", false);
+        g.round();
+        let ids = ns.map(|n| {
+            let subs = g.of(n);
+            assert_eq!(subs.len(), 1, "{subs:?}");
+            subs[0]["id"].as_u64().unwrap()
+        });
+        assert!(ids[0] < ids[1], "in the group's order: {ids:?}");
     });
 }
 

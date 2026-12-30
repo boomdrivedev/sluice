@@ -307,6 +307,11 @@ only until it is first submitted at that head.
 - **WHEN** `sluice run` is running for `main` while three pull requests marked as one group are opened by hand, their conditions all holding
 - **THEN** no round submits the first before the third is open, and the first combination formed holds all three
 
+#### Scenario: One of the group cannot be read
+
+- **WHEN** GitHub refuses to say whether the approver of one of a group may push, and the others meet their conditions
+- **THEN** the round names that one and submits none of the group, and each of the others says it waits for it
+
 #### Scenario: One of the group is closed
 
 - **WHEN** one pull request of a group is closed before the group is submitted, and a person has marked the others ready for review
