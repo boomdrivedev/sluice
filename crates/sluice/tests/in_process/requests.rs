@@ -1313,6 +1313,121 @@ fn a_pull_request_opened_by_hand() {
     });
 }
 
+/// A pull request into `main` that `author` opened from `unit/<name>`, a
+/// worktree's branch, approved and with `qa/approved` passed at its head;
+/// returns the worktree, the request's number and its head.
+fn met_by(g: &OnGitHub, author: &str, name: &str, draft: bool) -> (String, u64, Rev) {
+    let w = g.worktree(name);
+    let head = g.commit_message(&w, &format!("{name}.txt"), "Renew the lock");
+    let n = g
+        .gh()
+        .open_by(author, "main", &w, &head.0, draft, None)
+        .unwrap();
+    g.gh().review(n, "reviewer", "APPROVED", &head.0).unwrap();
+    g.gh()
+        .check(&head.0, "qa/approved", Standing::Passed)
+        .unwrap();
+    (w, n, head)
+}
+
+/// A pull request that no person opened, a bot's or one whose author GitHub
+/// no longer names, is never submitted with every condition holding, ready
+/// or a draft: its check says that it waits for a submit, and nothing but
+/// the list is read of it. A submit from its branch offers it, and it goes
+/// on (`a-ready-pull-request-is-its-persons-standing-offer`).
+#[test]
+fn a_request_no_person_opened_waits_for_a_submit() {
+    for (author, draft) in [("renewer[bot]", false), ("renewer[bot]", true), ("", false)] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, "reviews = 1\nchecks = [\"qa/approved\"]");
+            g.f.world.hold_runs(true);
+            let (w, n, head) = met_by(&g, author, "renew", draft);
+            for _ in 0..3 {
+                g.step();
+            }
+            assert!(g.of(n).is_empty(), "{author:?}: {:?}", g.subs());
+            let (status, title, summary) = g.posted(&head).unwrap();
+            assert_eq!(
+                (status, title.as_str()),
+                (Status::Queued, "waiting: a submit"),
+                "{author:?}"
+            );
+            assert!(
+                summary.contains("No person opened it") && summary.contains("`sluice submit main`"),
+                "{summary}"
+            );
+            assert!(summary.contains(r#""waits_for":["a submit"]"#), "{summary}");
+            assert_eq!(
+                (g.calls("query/main"), g.calls(&format!("reviews/{n}"))),
+                (0, 0),
+                "{author:?}"
+            );
+
+            g.submitted(&w, &["--no-wait"]);
+            g.step();
+            let subs = g.of(n);
+            assert_eq!(subs.len(), 1, "{author:?}: {subs:?}");
+            assert_eq!(subs[0]["head"], head.0.as_str());
+            assert_eq!(g.pull_from(&w).number, n);
+        })
+    }
+}
+
+/// A pull request that a submit opened, by sluice's own app, is the
+/// submitter's offer: it waits for its conditions alone, and goes on once
+/// they hold (`a-ready-pull-request-is-its-persons-standing-offer`).
+#[test]
+fn a_request_a_submit_opened_waits_for_its_conditions_alone() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let w = g.session("own", &[("own.txt", "own\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from(&w);
+        assert!(!pull.by_person, "{pull:?}");
+        g.step();
+        let head = Rev::new(&pull.head);
+        assert_eq!(g.posted(&head).unwrap().1, "waiting: needs 1 review");
+        g.gh()
+            .review(pull.number, "reviewer", "APPROVED", &pull.head)
+            .unwrap();
+        g.step();
+        assert_eq!(g.of(pull.number).len(), 1, "{:?}", g.subs());
+    });
+}
+
+/// A pull request that sluice's app opened, whose description a person has
+/// since written anew, waits for a submit with its conditions holding, and
+/// a new submit from its branch takes it on
+/// (`a-ready-pull-request-is-its-persons-standing-offer`).
+#[test]
+fn a_request_of_the_apps_described_anew_waits_for_a_new_submit() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let w = g.session("own", &[("own.txt", "own\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from(&w);
+        g.gh()
+            .edit(&repo(), pull.number, None, "What it does, in my words.")
+            .unwrap();
+        g.gh()
+            .review(pull.number, "reviewer", "APPROVED", &pull.head)
+            .unwrap();
+        g.step();
+        assert!(g.of(pull.number).is_empty(), "{:?}", g.subs());
+        let head = Rev::new(&pull.head);
+        assert_eq!(g.posted(&head).unwrap().1, "waiting: a submit");
+
+        g.submitted(&w, &["--no-wait"]);
+        g.step();
+        let subs = g.of(pull.number);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0]["head"], pull.head.as_str());
+        assert_eq!(g.pull_from(&w).number, pull.number);
+    });
+}
+
 /// The policy's `reviews`: an approval given on an earlier head
 /// does not count.
 #[test]

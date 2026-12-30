@@ -77,6 +77,9 @@ log_lines = 40               # optional: post the end of a failed test's output
 - The app needs Checks and Pull requests read and write; `sluice forge
   check` says so.
 - Pull requests from forks are never taken.
+- One that a bot opened, or whose author GitHub no longer names, waits for a
+  submit from its branch, whatever its reviews and checks:
+  `waiting: a submit`.
 
 ## Who notices them
 

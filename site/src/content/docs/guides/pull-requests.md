@@ -354,6 +354,13 @@ you always have. sluice finds it the next time it asks GitHub, within
 waits; mark it ready for review when it is. Pull requests from forks
 are never taken.
 
+A ready pull request is the offer of the person who opened it. One that a
+bot opened, such as a dependency updater's, is nobody's offer, and neither
+is one whose author GitHub no longer names. sluice takes it only once
+somebody submits it, with `sluice submit main` from its branch, and its
+check reads `waiting: a submit` until then. The submit writes the pull
+request's description, as it does for any pull request it updates.
+
 ## What sluice posts
 
 sluice posts these on a pull request, all as its app:
@@ -377,6 +384,7 @@ check reads:
 | the check reads | means |
 |---|---|
 | `waiting: a draft` | still a draft; sluice takes it once it is marked ready for review |
+| `waiting: a submit` | no person opened it, such as a bot's; sluice takes it once `sluice submit` from its branch submits it |
 | `waiting: the next submit` | an agent's pull request whose submission left the queue; sluice marked it a draft. Once the agent's next `sluice submit` from its branch on any host, or a person, marks it ready for review, sluice takes it again |
 | `waiting: withdrawn by the operator` | a pull request a person opened, withdrawn with `sluice withdraw` (`by the planner` when a planner withdrew it); sluice takes it again on new commits, or once it is marked a draft and then ready for review |
 | `waiting: needs 1 review, qa/approved` | out of draft, and these are missing on its latest commit; the details add where it would land now: "merges without conflict behind #38, #40" or "conflicts with #40 in plan.py" |

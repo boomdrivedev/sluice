@@ -944,9 +944,11 @@ impl Pulls {
         );
         // One query reads every open pull request whole, when their list
         // changed, while one out of draft waits on its conditions, or when
-        // one has nothing kept; a draft is read by the list alone.
+        // one has nothing kept; a draft, and one that waits for a submit, is
+        // read by the list alone.
         let asks = ours.iter().any(|p| {
             !p.draft
+                && !unsubmitted(p)
                 && (changed
                     || !kept.requests.contains_key(&p.number)
                     || waits(p, latest.get(&place(p.number)), &work.borrow()[&p.number]))
@@ -1630,7 +1632,8 @@ impl Pulls {
 
     /// What pull request `p` lacks before sluice takes it, as `r` keeps it
     /// while it stands and lacks nothing; read again otherwise, since
-    /// another system's check moves nothing GitHub lists.
+    /// another system's check moves nothing GitHub lists. One that waits for
+    /// a submit is read no further, whatever `r` keeps of it.
     fn conditions(
         &self,
         forge: &dyn Forge,
@@ -1639,6 +1642,9 @@ impl Pulls {
         r: &mut Reading,
     ) -> Result<Vec<String>> {
         left_for_the_next(r)?;
+        if unsubmitted(p) {
+            return Ok(vec![A_SUBMIT.to_string()]);
+        }
         if let Some(met) = r.missing.as_ref().filter(|m| r.whole || m.is_empty()) {
             return Ok(met.clone());
         }
@@ -2086,10 +2092,11 @@ fn post_check(
 }
 
 /// What pull request `p` lacks of `conditions` before sluice takes it, by
-/// `reviews` and the `checks` on its head: out of draft, and its reviews
-/// and checks. A check that skipped counts as passed, but for nothing where
-/// `drafted`, asked only of such a one, says a pull request held the head as
-/// a draft: it is then named as one that skipped
+/// `reviews` and the `checks` on its head: a submit where no person opened
+/// it, out of draft, and its reviews and checks. A check that skipped counts
+/// as passed, but for nothing where `drafted`, asked only of such a one, says
+/// a pull request held the head as a draft: it is then named as one that
+/// skipped
 /// (`a-check-that-skipped-a-draft-counts-for-nothing`).
 fn lacks(
     conditions: &Conditions,
@@ -2099,6 +2106,10 @@ fn lacks(
     drafted: impl FnOnce() -> bool,
 ) -> Vec<String> {
     let mut missing = Vec::new();
+    if unsubmitted(p) {
+        missing.push(A_SUBMIT.to_string());
+        return missing;
+    }
     if p.draft {
         missing.push("a draft".to_string());
         return missing;
@@ -2443,6 +2454,17 @@ const RESUBMISSION: &str = "resubmission";
 /// submission left the queue.
 const NEXT_SUBMIT: &str = "the next submit";
 
+/// What a pull request that no person opened waits for until a submit.
+const A_SUBMIT: &str = "a submit";
+
+/// Whether pull request `p` waits for a submit: a ready one is the standing
+/// offer of the person who opened it, no person opened this one, and no
+/// submit has submitted it
+/// (`a-ready-pull-request-is-its-persons-standing-offer`).
+fn unsubmitted(p: &Pull) -> bool {
+    !p.by_person && submits(p).is_none()
+}
+
 /// The title of sluice's check on a pull request held for [`NEXT_SUBMIT`].
 fn held_title() -> String {
     format!("waiting: {NEXT_SUBMIT}")
@@ -2754,8 +2776,11 @@ fn waiting_words(
     let held = missing.iter().any(|m| m == NEXT_SUBMIT);
     let rests = missing.iter().find_map(|m| m.strip_prefix(WITHDRAWN_BY));
     let draft = missing.iter().any(|m| m == "a draft");
+    let unsubmitted = missing.iter().any(|m| m == A_SUBMIT);
     let (title, waits_for) = if held {
         (held_title(), vec![NEXT_SUBMIT.to_string()])
+    } else if unsubmitted {
+        (format!("waiting: {A_SUBMIT}"), vec![A_SUBMIT.to_string()])
     } else if let Some(who) = rests {
         let w = format!("{WITHDRAWN_BY}{who}");
         (format!("waiting: {w}"), vec![w])
@@ -2771,6 +2796,11 @@ fn waiting_words(
         format!(
             "Its submission left the queue, and sluice marked it a draft. {}",
             next_submit(branch, from.unwrap_or("its branch"))
+        )
+    } else if unsubmitted {
+        format!(
+            "No person opened it, so sluice takes it only once it is submitted, by \
+             `sluice submit {branch}` from its branch."
         )
     } else if let Some(who) = rests {
         format!(
@@ -4683,6 +4713,7 @@ mod tests {
             title: String::new(),
             body: String::new(),
             author: "person".into(),
+            by_person: true,
             draft: false,
             open: true,
             head: head.into(),
@@ -6597,6 +6628,7 @@ mod tests {
             title: "unit/a".into(),
             body,
             author: "sluice".into(),
+            by_person: false,
             draft: false,
             open: true,
             head: "h".into(),

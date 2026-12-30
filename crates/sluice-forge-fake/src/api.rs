@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 
 use sluice_forge::{Forge, Posting, Pull, Repo, Standing, Status};
 
-use super::{latest_opinionated, FileForge, Held, LOGIN};
+use super::{latest_opinionated, FileForge, Held, BOT_SUFFIX, LOGIN};
 
 /// A call as the fake took it: its method, its path with its query, its
 /// headers and its body.
@@ -637,11 +637,11 @@ fn contexts_json(held: &Held, p: &Pull) -> Vec<Value> {
 /// A pull request as a node of GraphQL's answer to `query`, which cuts its
 /// lists.
 fn whole_json(held: &Held, query: &str, p: &Pull) -> Value {
-    let author = if p.author == LOGIN {
-        json!({ "__typename": "Bot", "login": SLUG })
-    } else {
-        json!({ "__typename": "User", "login": p.author })
-    };
+    // GraphQL names a bot by its login alone, REST with its suffix.
+    let author = author(p).map(|a| match a.strip_suffix(BOT_SUFFIX) {
+        Some(bot) => json!({ "__typename": "Bot", "login": bot }),
+        None => json!({ "__typename": "User", "login": a }),
+    });
     let reviews = listed(query, REVIEWS, &reviews_json(held, p), &Value::Null);
     let contexts = listed(query, "contexts", &contexts_json(held, p), &Value::Null);
     let marks = held.readied.get(&p.number).map_or(&[][..], Vec::as_slice);
@@ -680,22 +680,29 @@ fn versioned(r: &Request, a: Answer) -> Answer {
 }
 
 /// Who GitHub shows as a pull request's author: the app's bot user for one
-/// the file holds as sluice's.
-fn author(p: &Pull) -> String {
-    if p.author == LOGIN {
-        format!("{SLUG}[bot]")
-    } else {
-        p.author.clone()
+/// the file holds as sluice's, and nobody where it no longer names one.
+fn author(p: &Pull) -> Option<String> {
+    match p.author.as_str() {
+        "" => None,
+        LOGIN => Some(format!("{SLUG}{BOT_SUFFIX}")),
+        other => Some(other.into()),
     }
 }
 
 fn pull_json(p: &Pull) -> Value {
+    let user = author(p).map(|a| {
+        let kind = match a.ends_with(BOT_SUFFIX) {
+            true => "Bot",
+            false => "User",
+        };
+        json!({ "login": a, "type": kind })
+    });
     json!({
         "number": p.number,
         "node_id": p.node_id,
         "title": p.title,
         "body": p.body,
-        "user": { "login": author(p) },
+        "user": user,
         "draft": p.draft,
         "state": if p.open { "open" } else { "closed" },
         "head": { "sha": p.head, "ref": p.head_ref, "repo": { "full_name": p.head_repo } },

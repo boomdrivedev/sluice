@@ -53,6 +53,15 @@ fn latest_runs(runs: &[Check]) -> Vec<Check> {
 /// The author this fake gives every pull request sluice opens.
 pub const LOGIN: &str = "sluice";
 
+/// How a bot's login ends, as GitHub's REST API gives it.
+const BOT_SUFFIX: &str = "[bot]";
+
+/// Whether `author` is a person's login: neither sluice's nor another
+/// bot's, nor the empty one of an author GitHub no longer names.
+fn is_person(author: &str) -> bool {
+    !author.is_empty() && author != LOGIN && !author.ends_with(BOT_SUFFIX)
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Held {
     pub next: u64,
@@ -323,9 +332,10 @@ impl FileForge {
         })
     }
 
-    /// A person opens a pull request into `base` from `head_ref` at
+    /// `author` opens a pull request into `base` from `head_ref` at
     /// `head`, in `from` (`None` for this repository itself); returns its
-    /// number.
+    /// number. `author` is a person's login, a bot's, which ends in
+    /// `[bot]`, or empty for an author GitHub no longer names.
     pub fn open_by(
         &self,
         author: &str,
@@ -348,6 +358,7 @@ impl FileForge {
                 title: head_ref.into(),
                 body: String::new(),
                 author: author.into(),
+                by_person: is_person(author),
                 draft,
                 open: true,
                 head: head.into(),

@@ -74,8 +74,8 @@ comments SHALL be read again only once its head, its last change on
 GitHub (`updated_at`), its draft mark or its submission's state moved
 since they were last read, or, for a pull request out of draft still
 waiting on its conditions, at each asking of the open pull requests. A
-draft SHALL be read by the list alone. What was read SHALL be kept in
-the host's state (128, 136).
+draft, and one waiting for a submit, SHALL be read by the list alone.
+What was read SHALL be kept in the host's state (128, 136).
 
 #### Scenario: A waiting pull request that stands
 - **WHEN** a pull request out of draft meets every condition, its submission is queued, and main's list is asked for three times with nothing moved

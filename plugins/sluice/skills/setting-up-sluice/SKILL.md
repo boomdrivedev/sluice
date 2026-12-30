@@ -330,6 +330,8 @@ requests means on that branch:
 
 - Pull requests are opened as always: by an agent's `sluice submit` or
   `wt submit`, or by hand.
+- One that a bot opened, such as a dependency updater's, waits until
+  somebody submits it with `sluice submit <branch>` from its branch.
 - A draft waits until it is marked ready for review; a ready one waits
   for the reviews and checks the table names.
 - Then sluice tests it with what is ahead of it and lands it with its own

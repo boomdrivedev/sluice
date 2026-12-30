@@ -66,6 +66,10 @@ pub struct Pull {
     pub body: String,
     /// Who opened it.
     pub author: String,
+    /// Whether a person opened it: not a bot, nor an author GitHub no
+    /// longer names.
+    #[serde(default)]
+    pub by_person: bool,
     pub draft: bool,
     pub open: bool,
     /// The revision of its head.

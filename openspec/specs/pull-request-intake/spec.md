@@ -33,10 +33,11 @@ SHALL be read from the branch's revision.
 ### Requirement: A pull request is submitted when it is ready
 On the host that takes a branch's pull requests in, each asking of the
 branch's open pull requests SHALL submit every open pull request into
-the branch, from a branch of the same repository, that is out of draft
-and whose head has at least `reviews` approving reviews and a passing
-result for every name in `checks`. Every other open pull request SHALL
-wait, and no check of sluice's SHALL run for it (136, 137).
+the branch, from a branch of the same repository, that a person opened
+or a submit submitted, that is out of draft and whose head has at least
+`reviews` approving reviews and a passing result for every name in
+`checks`. Every other open pull request SHALL wait, and no check of
+sluice's SHALL run for it (136, 137).
 
 #### Scenario: Waiting for QA
 - **WHEN** a pull request is out of draft with one approving review and `checks = ["qa/approved"]`, and `qa/approved` has not passed
@@ -53,6 +54,30 @@ wait, and no check of sluice's SHALL run for it (136, 137).
 #### Scenario: Reviews on an older head do not count
 - **WHEN** a pull request's only approving review was given on a commit before its current head
 - **THEN** it does not meet `reviews = 1`
+
+### Requirement: A pull request no person opened waits for a submit
+A pull request whose author is a bot, or that GitHub names no author of,
+SHALL NOT be submitted by intake until `sluice submit` submits it,
+whatever its conditions. sluice's check on it SHALL say that it waits for
+a submit. A pull request that a submit opened or updated SHALL wait for
+its conditions alone
+(`a-ready-pull-request-is-its-persons-standing-offer`).
+
+#### Scenario: A bot's pull request
+- **WHEN** a bot opens a pull request into the branch from a branch of the repository, out of draft, with every condition holding
+- **THEN** no round submits it, and its `sluice` check reads `waiting: a submit`
+
+#### Scenario: A bot's pull request, submitted
+- **WHEN** `sluice submit main` then runs from that pull request's branch
+- **THEN** the next round submits it once its conditions hold
+
+#### Scenario: One that sluice's app opened
+- **WHEN** a submit opened a pull request as sluice's app, and its conditions hold
+- **THEN** the next round submits it
+
+#### Scenario: An author GitHub no longer names
+- **WHEN** a ready pull request's author is an account that GitHub no longer names, and no submit submitted the pull request
+- **THEN** no round submits it
 
 ### Requirement: A check that skipped a draft counts for nothing
 A check named in `checks` that ended skipped or neutral SHALL count as
