@@ -585,6 +585,60 @@ fn a_candidates_release_ends_the_server_its_check_left_and_no_others() {
     });
 }
 
+/// On macOS what two commands of an agent left in sessions of their own in
+/// its worktree ends with the worktree's release, before the release
+/// command; what a person started there by hand goes on, and is what still
+/// holds the folder.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_worktrees_release_ends_what_its_agents_commands_left_and_no_persons() {
+    use sluice::runs::ReleaseWith;
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-worktree-servers");
+        let place = std::fs::canonicalize(&dir).unwrap().join("place");
+        std::fs::create_dir_all(&place).unwrap();
+        let r = runs(&kit, &dir);
+        let name = format!("session/{}", place.display());
+        let servers = ["one", "two"].map(|at| {
+            let named = place.join(at);
+            let left = Server(named.clone());
+            let run = r.next_run(&name).unwrap();
+            let kept = r.dir(&run).join("left").display().to_string();
+            let script = leaves_a_server("sleep 300", at, &kept);
+            r.start(&run, &request(&place, &script, Some(60)), unroomed())
+                .unwrap();
+            let e = finished(&r, &run);
+            assert!(e.passed(), "{e:?}");
+            let server = number(&named);
+            assert!(!group_gone(server), "the server ended with its command");
+            (named, left, server)
+        });
+        let direct = weir_resident::children::Direct::new(kit.state()).unwrap();
+        let mut sleep = std::process::Command::new("/bin/sleep");
+        sleep.arg("300").current_dir(&place);
+        let mut by_hand = direct
+            .start(weir_resident::children::Call::new(
+                "by hand",
+                sleep,
+                std::time::Duration::from_secs(300),
+            ))
+            .unwrap();
+        let gone = "! kill -0 \"$(cat one)\" 2>/dev/null && echo > released";
+        let mut fresh = request(&place, "true", Some(60));
+        fresh.release = Some(vec!["/bin/sh".into(), "-c".into(), gone.into()]);
+        r.remove_all_with(&name, ReleaseWith::Fresh(Some(fresh)))
+            .unwrap();
+        for (named, _, server) in &servers {
+            until_group_gone(*server);
+            // Its number is let go: nothing of the test's is ended by it.
+            std::fs::remove_file(named).unwrap();
+        }
+        assert!(place.join("released").exists(), "the release command ran");
+        assert!(by_hand.try_wait().unwrap().is_none(), "a person's ended");
+        by_hand.end().unwrap();
+    });
+}
+
 /// The `command` runner's `[tests]` running `command`, with the toolchain
 /// `toolchain` where it is given.
 fn command_tests(command: &str, toolchain: Option<&Path>) -> sluice_seams::Settings {
