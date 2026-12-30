@@ -1361,8 +1361,9 @@ fn a_call_goes_where_its_way_was_worked_out_whatever_is_set_after() {
 /// The host of an SSH address is what the ssh that git runs says, by the
 /// settings that it reads, `core.sshCommand`'s among them: a name of the
 /// user's is its `HostName`, with GitHub's host for SSH on HTTPS's port as
-/// GitHub. One whose `HostName` is an IP address is refused, and where that ssh
-/// is not there, the refusal names the host.
+/// GitHub. One whose `HostName` is an IP address is refused, and so is an IP
+/// address in the remote itself. Where that ssh is not there, the refusal names
+/// the host.
 #[test]
 fn an_ssh_alias_is_read_as_ssh_reads_it() {
     use sluice::profiles::pushed_refs::{Git, Transport as _};
@@ -1406,6 +1407,13 @@ fn an_ssh_alias_is_read_as_ssh_reads_it() {
         }
         let said = address(&ssh, "git@tunnel:acme/shop").unwrap_err();
         assert!(said.contains("`tunnel` is `127.0.0.1`"), "{said}");
+        for (url, host) in [
+            ("git@10.0.0.5:acme/shop", "10.0.0.5"),
+            ("ssh://git@[::1]:2222/acme/shop", "::1"),
+        ] {
+            let said = address(&ssh, url).unwrap_err();
+            assert!(said.contains(&format!("is at `{host}`")), "{said}");
+        }
         let said = address("/nowhere/ssh", "git@gh-work:acme/shop").unwrap_err();
         assert!(said.contains("which host `gh-work` is"), "{said}");
     });
