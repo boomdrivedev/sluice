@@ -162,9 +162,10 @@ answer to `SIGTERM`.
 A process that still runs after it was killed, or that sluice may not end,
 keeps the preview, and `sluice release` names it.
 `sluice release <preview> --accept-failure` frees the preview all the same
-and names what still runs, by number, for you to end. A preview that was started by a sluice that
-didn't write any of this down is released by its command alone. If that
-fails, the refusal names what still runs, by number, for you to end.
+and names what still runs, by number. A preview that was started by a sluice
+that didn't write any of this down is released by its command alone. If that
+fails, the refusal names what still runs, by number. End only what you
+started yourself.
 
 A preview goes when its caller releases it, when its command fails, when
 someone removes its checkout by hand, or when the operator accepts its

@@ -1335,7 +1335,7 @@ impl Runs {
 
     /// [`Runs::end_whole`] of a place that is freed whatever still runs: what
     /// its command left and sluice cannot end is said, by number and
-    /// program, for a person to end.
+    /// program.
     fn end_freeing(&self, name: &str) -> Result<PathBuf> {
         let dir = self.end_run(name)?;
         self.end_left_freeing(name, [dir.as_path()]);
@@ -1382,12 +1382,12 @@ impl Runs {
     }
 
     /// [`Runs::end_left`] of a place that is freed all the same: what still
-    /// runs is said, by number and program, for a person to end.
+    /// runs is said, by number and program.
     fn end_left_freeing<'a>(&self, name: &str, dirs: impl IntoIterator<Item = &'a Path>) {
         if let Err(e) = self.end_left(name, dirs) {
             crate::telemetry::say(&format!(
-                "sluice: the place {name} is freed all the same: {e:#}; end what still runs by \
-                 its number"
+                "sluice: the place {name} is freed all the same: {e:#}; {}",
+                left::ONLY_YOURS
             ));
         }
     }
@@ -4404,7 +4404,10 @@ mod tests {
             assert!(host.released().is_empty(), "the release command ran");
             let (freed, said) = crate::telemetry::capturing(|| runs.discard_all(name));
             freed.unwrap();
-            let named = said.iter().any(|l| l.contains("is freed all the same"));
+            let named = said.iter().any(|l| {
+                l.contains("is freed all the same")
+                    && l.ends_with("end only what you started yourself")
+            });
             assert!(named, "{said:?}");
         })
     }
@@ -4496,8 +4499,9 @@ mod tests {
 
     /// A preview that an earlier sluice started has no mark: its release
     /// ends nothing of it, and a release command that fails is said with
-    /// each process that carries its place's name, for a person to end. One
-    /// with a mark is told that what it does not find has ended.
+    /// each process that carries its place's name, telling nobody to end what
+    /// they did not start. One with a mark is told that what it does not find
+    /// has ended.
     #[test]
     fn a_refused_release_names_what_an_unmarked_preview_left() {
         crate::in_kit(|kit, _| {
@@ -4517,6 +4521,8 @@ mod tests {
                 let said = format!("{:#}", runs.release_keeping("p1").unwrap_err());
                 assert!(!host.log().iter().any(|l| l.contains("4201")));
                 assert_eq!(said.contains("4201 program"), !marked, "{said}");
+                let only = said.contains("end only what you started yourself");
+                assert_eq!(only, !marked, "{said}");
                 assert_eq!(said.contains("has ended already"), marked, "{said}");
                 runs.remove("p1").unwrap();
             }

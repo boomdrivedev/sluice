@@ -66,15 +66,18 @@ sluice SHALL end them too, name each that stays and free the place
 
 On macOS, once `sluice release` has released a worktree or found nothing
 to release there, it SHALL name each process whose working folder is still
-in the worktree, by its number and its program, and end none of them. It
-SHALL leave out the process that asks, those that it descends from, and
-sluice's host process. The document of `--json` SHALL stay as it is.
+in the worktree, by number and program, and end none. It SHALL say whose
+they may be, and SHALL tell its reader to end only what they started
+(`an-agent-ends-only-the-processes-it-started@0512a79835ee`). It SHALL leave
+out the process that asks, its ancestors and sluice's host process.
+`--json`'s document SHALL stay as it is.
 
 #### Scenario: A server started by hand
 
 - **WHEN** a person's `node` and `vim` run in a worktree that is released
-- **THEN** a line after the answer names both, and `--json` prints it to
-  stderr
+- **THEN** a line after the answer names both, says that they may be a
+  person's, another agent's or the reader's own, and asks to leave the
+  worktree in place while the others run; `--json` prints it to stderr
   (`a_release_names_what_a_person_still_runs_in_the_worktree` in
   `crates/sluice/tests/in_process/cli.rs`)
 

@@ -246,14 +246,18 @@ A process that still runs after it was killed, or that sluice may not end,
 holds the checkout or the worktree, and the release names it.
 `--accept-failure` frees it all the same and names what still runs.
 
-What you started in the worktree by hand is yours to end. Where it still
-has the worktree as its working folder, the release says so:
+What nobody started through sluice goes on. Where such a process still has
+the worktree as its working folder, the release says so:
 
 ```console
 $ sluice release --worktree ../unit-x
 released /work/project/unit-x: its runs ended, the release command run, its ports free
-still running in /work/project/unit-x, and not sluice's to end: 4101 node; end each by its number before you remove the worktree
+still running in /work/project/unit-x, started by no run that sluice knows: 4101 node. They may be a person's, another agent's or your own helpers: end only what you started yourself, and leave the worktree in place while the others run
 ```
+
+sluice can't tell whose they are. End only what you started, and keep the
+worktree until the others have ended or their owner says so. `wt submit`
+removes the worktree once its work has landed, whatever still runs there.
 
 It leaves out the shell or the agent that asks. It doesn't see a process that
 only has a file of the worktree open from another folder.

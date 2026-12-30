@@ -196,7 +196,8 @@ checkout is gone, sluice SHALL name them and free the preview.
 A preview that an earlier sluice started has no mark, and sluice SHALL end
 only its command's group. Where its release command fails, the refusal
 SHALL name each process that carries the preview's `SLUICE_PLACE` and
-still runs, by its number and its program, so that a person can end it.
+still runs, by its number and its program, and tell its reader to end only
+what they started.
 
 #### Scenario: The release command may not signal the server
 

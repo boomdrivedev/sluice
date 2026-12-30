@@ -30,8 +30,9 @@ sluice release                           # runs the policy's [tests] release and
   multiplexer's server, a container engine's machine. Start what others share
   outside `sluice exec`.
 - What you started without `sluice exec` stays up: on macOS, `sluice release`
-  names each such process that still has the worktree as its folder. End each
-  that is yours, by its number, before the worktree is removed.
+  names each such process that still has the worktree as its folder, a
+  person's and another agent's among them. End only what you started yourself,
+  by its number, and leave the worktree in place while the others run.
 - The policy's `[tests] release` removes the containers that the script
   handed off. A server it would stop has ended by then, so a line that stops
   one ends with `|| true`, or the release fails.

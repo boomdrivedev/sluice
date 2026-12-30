@@ -68,6 +68,11 @@ const BETWEEN: Duration = Duration::from_millis(100);
 /// How many looks what is left has to be gone once killed: five seconds.
 const KILLS: usize = 50;
 
+/// What each line that names a process which still runs asks of its reader,
+/// an agent as often as a person
+/// (`an-agent-ends-only-the-processes-it-started@0512a79835ee`).
+pub(crate) const ONLY_YOURS: &str = "end only what you started yourself";
+
 /// What each process of a run inherits: a variable of [`MARKS`], and a value
 /// that no other run's has.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -442,8 +447,8 @@ pub(crate) fn said(found: &[Running]) -> String {
 /// What a refusal of the release command of a run with `env` adds. Of one
 /// with a mark, that what it started had ended before the command ran. Of
 /// any other, one that an earlier sluice started among them, the processes
-/// that carry its place's name and still run, which sluice ends none of, so
-/// a person can; none where none does.
+/// that carry its place's name and still run, which sluice ends none of;
+/// none where none does.
 pub(super) fn still_running(
     env: &BTreeMap<String, String>,
     processes: &dyn Processes,
@@ -461,8 +466,8 @@ pub(super) fn still_running(
     found.retain(|p| !of_a_host(p.pid, processes));
     (!found.is_empty()).then(|| {
         format!(
-            "still running, and not sluice's to end: {}; end each by its number, then release \
-             it again",
+            "still running, and not told from what others started here: {}; {ONLY_YOURS}, and \
+             release it again once the others have ended",
             said(&found)
         )
     })

@@ -1432,7 +1432,9 @@ fn unheard(recorded: &Recorded) -> anyhow::Error {
 ///
 /// On macOS, what a person started in the worktree by hand is never ended.
 /// Where it still has the worktree as its folder once the release is done,
-/// it is named after the answer, by its number and its program.
+/// it is named after the answer, by its number and its program, and nobody is
+/// told to end what they did not start
+/// (`an-agent-ends-only-the-processes-it-started@0512a79835ee`).
 pub fn release(
     s: &Sluice<'_>,
     host: &dyn Host,
@@ -1460,9 +1462,11 @@ pub fn release(
             out,
             json,
             &format!(
-                "still running in {worktree}, and not sluice's to end: {}; end each by its \
-                 number before you remove the worktree",
-                crate::runs::left::said(&found)
+                "still running in {worktree}, started by no run that sluice knows: {}. They may be a \
+                 person's, another agent's or your own helpers: {}, and leave the worktree in \
+                 place while the others run",
+                crate::runs::left::said(&found),
+                crate::runs::left::ONLY_YOURS
             ),
         )
     };

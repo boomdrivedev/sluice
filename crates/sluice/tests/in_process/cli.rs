@@ -6869,8 +6869,11 @@ fn a_release_names_what_a_person_still_runs_in_the_worktree() {
             program: program.into(),
         })
         .to_vec();
-    let still = "still running in unit/a, and not sluice's to end: 4101 node, 4102 vim; end each \
-                 by its number before you remove the worktree\n";
+    // It tells nobody to end what they did not start.
+    let still =
+        "still running in unit/a, started by no run that sluice knows: 4101 node, 4102 vim. They \
+                 may be a person's, another agent's or your own helpers: end only what you \
+                 started yourself, and leave the worktree in place while the others run\n";
     let args = ["--worktree", "unit/a"];
     work(
         &f,
