@@ -17,6 +17,7 @@
 //! supervisor reads them once a second while the first runs. A file of an
 //! earlier sluice holds the number alone, and names no process.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -136,6 +137,16 @@ impl Group {
     }
 }
 
+impl Group {
+    /// Whether `now`, a group of the same number, is this one: a process
+    /// that was written down is in it.
+    fn shares(&self, now: &Group) -> bool {
+        self.boot == now.boot
+            && (self.start.is_some() && self.start == now.start
+                || self.others.iter().any(|p| now.others.contains(p)))
+    }
+}
+
 /// The file that names a group, kept as the group changes.
 pub(crate) struct Written {
     path: PathBuf,
@@ -152,6 +163,11 @@ impl Written {
     /// The group's number.
     pub(crate) fn id(&self) -> i32 {
         self.group.id
+    }
+
+    /// Whether `now`, a group of the same number, is the one written down.
+    pub(crate) fn shares(&self, now: &Group) -> bool {
+        self.group.shares(now)
     }
 
     /// Its group has ended: the file goes, so no later process reads a
@@ -190,16 +206,71 @@ pub(crate) fn is_there(id: i32) -> bool {
     nix::sys::signal::killpg(nix::unistd::Pid::from_raw(id), None) != Err(nix::errno::Errno::ESRCH)
 }
 
+/// The groups of the processes descended from `leader`, the leader's own
+/// among them.
+pub(crate) fn under(leader: i32) -> BTreeSet<i32> {
+    let children = children();
+    let (mut seen, mut look) = (BTreeSet::from([leader]), vec![leader]);
+    while let Some(pid) = look.pop() {
+        for child in children(pid) {
+            if seen.insert(child) {
+                look.push(child);
+            }
+        }
+    }
+    seen.into_iter().filter_map(group_of).collect()
+}
+
+/// What gives a process's children, in the process table as it stands.
+#[cfg(target_os = "macos")]
+fn children() -> impl Fn(i32) -> Vec<i32> {
+    |parent| {
+        // SAFETY: the call writes at most `bytes` bytes to `found`, which
+        // holds that many.
+        listed(|found, bytes| unsafe { libc::proc_listchildpids(parent, found, bytes) })
+    }
+}
+
+/// What gives a process's children, in the process table as it stood at
+/// this call.
+#[cfg(not(target_os = "macos"))]
+fn children() -> impl Fn(i32) -> Vec<i32> {
+    let mut of: std::collections::BTreeMap<i32, Vec<i32>> = Default::default();
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let pid = entry.file_name().to_str().and_then(|n| n.parse().ok());
+        let stat = std::fs::read_to_string(entry.path().join("stat")).ok();
+        let (Some(pid), Some(stat)) = (pid, stat) else {
+            continue;
+        };
+        // The program's name, in parentheses, may hold any character: the
+        // parent is the second field after the last `)`.
+        let parent = stat
+            .rfind(')')
+            .and_then(|at| stat[at + 1..].split_whitespace().nth(1)?.parse().ok());
+        if let Some(parent) = parent {
+            of.entry(parent).or_default().push(pid);
+        }
+    }
+    move |parent| of.get(&parent).cloned().unwrap_or_default()
+}
+
 /// The pids of the group `id`, in order; none where they cannot be read.
 #[cfg(target_os = "macos")]
-fn pids(id: i32) -> Vec<i32> {
+pub(crate) fn pids(id: i32) -> Vec<i32> {
+    // SAFETY: the call writes at most `bytes` bytes to `found`, which
+    // holds that many.
+    listed(|found, bytes| unsafe { libc::proc_listpgrppids(id, found, bytes) })
+}
+
+/// The pids that `list` writes to the buffer it is given, of as many
+/// bytes, in order.
+#[cfg(target_os = "macos")]
+fn listed(list: impl Fn(*mut libc::c_void, libc::c_int) -> libc::c_int) -> Vec<i32> {
     let mut room = 64;
     loop {
         let mut found = vec![0i32; room];
         let bytes = libc::c_int::try_from(std::mem::size_of_val(&found[..])).unwrap_or(0);
-        // SAFETY: the call writes at most `bytes` bytes to `found`, which
-        // holds that many.
-        let count = unsafe { libc::proc_listpgrppids(id, found.as_mut_ptr().cast(), bytes) };
+        let count = list(found.as_mut_ptr().cast(), bytes);
         let count = usize::try_from(count).unwrap_or(0);
         // A full answer may have left some out.
         if count >= room && room < 1 << 16 {
@@ -215,7 +286,7 @@ fn pids(id: i32) -> Vec<i32> {
 
 /// The pids of the group `id`, in order; none where they cannot be read.
 #[cfg(not(target_os = "macos"))]
-fn pids(id: i32) -> Vec<i32> {
+pub(crate) fn pids(id: i32) -> Vec<i32> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -273,5 +344,29 @@ mod tests {
             id == me || now.others.iter().any(|p| p.pid == me),
             "{now:?}"
         );
+    }
+
+    /// A child in a group of its own is under this process, and its group
+    /// is the one written down while a process of it is the same.
+    #[test]
+    fn a_childs_own_group_is_under_its_parent() {
+        use std::os::unix::process::CommandExt as _;
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let id = child.id() as i32;
+        let found = under(std::process::id() as i32);
+        let now = Group::standing(id);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(found.contains(&id), "{found:?}");
+        assert!(now.shares(&now));
+        let later = Group {
+            start: now.start.map(|s| s + 9),
+            ..now.clone()
+        };
+        assert!(!now.shares(&later), "{now:?}");
     }
 }

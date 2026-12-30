@@ -729,6 +729,15 @@ pub fn started(pid: i32) -> Option<u64> {
     .filter(|s| *s > 0)
 }
 
+/// When the process `pid` started, as [`started`] gives it, and its
+/// program's name, where it runs.
+pub fn running(pid: i32) -> Option<(u64, String)> {
+    process(pid, sysinfo::ProcessRefreshKind::nothing(), |p| {
+        (p.start_time(), p.name().to_string_lossy().into_owned())
+    })
+    .filter(|(start, _)| *start > 0)
+}
+
 /// The parent of the process `pid`, where it runs.
 pub fn parent(pid: i32) -> Option<i32> {
     process(pid, sysinfo::ProcessRefreshKind::nothing(), |p| p.parent())

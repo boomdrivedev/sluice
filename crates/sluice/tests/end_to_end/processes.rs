@@ -439,7 +439,11 @@ fn a_previews_release_ends_a_server_in_a_session_of_its_own() {
             Some(60),
         );
         req.env.insert("SLUICE_PREVIEW".into(), "a-preview".into());
-        req.release = Some(vec!["/bin/sh".into(), "-c".into(), "echo > released".into()]);
+        req.release = Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "echo > released".into(),
+        ]);
         r.start("p1", &req, unroomed()).unwrap();
         let e = finished(&r, "p1");
         assert!(e.passed(), "{e:?}");

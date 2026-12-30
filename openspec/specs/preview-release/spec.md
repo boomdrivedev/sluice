@@ -9,10 +9,10 @@ sluice's own only the previews nobody can use.
 
 ### Requirement: Release at the caller's asking
 
-`sluice release <preview>` SHALL run the release command of the
-previewed revision's policy in the checkout under the host's executor,
-with the preview's environment, names and ports; end everything started
-in it; remove the checkout; and let its ports and names go (101, 34).
+`sluice release <preview>` SHALL end everything started in the preview;
+then run the release command of the previewed revision's policy in the
+checkout under the host's executor, with the preview's environment, names
+and ports; remove the checkout; and let its ports and names go (101, 34).
 Releasing a preview that does not exist SHALL exit 0 saying there is
 nothing to release.
 
@@ -27,6 +27,96 @@ nothing to release.
 
 - **WHEN** a caller releases a preview that was already released
 - **THEN** sluice says there is nothing to release and exits 0
+
+### Requirement: What a preview started ends before its release command
+
+Whoever started a preview and however long ago, and whichever way it is
+let go, sluice SHALL itself, outside the sandbox, end what the preview's
+command left running before anything else of its release: it SHALL ask each
+process to end, give it a bounded time, then kill it
+(`a-release-ends-everything-started-in-its-place@982f76710ebc`).
+
+#### Scenario: A server in a session of its own
+
+- **WHEN** a preview's command ends well and leaves a server in a session
+  of its own, and the preview is released
+- **THEN** the server ran until the release and has ended after it
+  (`a_previews_release_ends_a_server_in_a_session_of_its_own` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
+
+#### Scenario: A release command that signals the server
+
+- **WHEN** the release command of such a preview runs
+  `kill "$(cat server.pid)" || true` in a sandbox of its own
+- **THEN** the server had ended before the command ran, and the release
+  passes
+  (`a_previews_server_is_ended_before_a_release_command_that_may_not_signal_it`)
+
+#### Scenario: A release with no release command
+
+- **WHEN** a preview is freed with `--accept-failure`
+- **THEN** what its command left running ends, and no release command runs
+  (`what_a_preview_left_ends_before_its_release_command` in
+  `crates/sluice/src/runs.rs`)
+
+### Requirement: What a preview started is told by its mark and its groups
+
+sluice SHALL take as a preview's only a process that inherited the
+preview's `SLUICE_PREVIEW`, or that runs in a process group written down
+beside the preview's run while its command ran, with the number and start
+of its processes and the machine's boot. It SHALL choose none by a name or
+a pattern
+(`an-agent-ends-only-the-processes-it-started@0512a79835ee`).
+
+#### Scenario: Each way finds its own
+
+- **WHEN** one process carries the mark, two run in a group written down,
+  and two others, one with another preview's mark, do neither
+- **THEN** the first three are ended and the others go on
+  (`what_carries_the_mark_or_runs_in_a_kept_group_is_ended` in
+  `crates/sluice/src/runs/left.rs`)
+
+### Requirement: A group that is another's now is left and said
+
+Where a group has a number that was written down, and no process written
+down with it still runs in it, sluice SHALL signal nothing of it and SHALL
+name the preview and the number.
+
+#### Scenario: The number was given out again
+
+- **WHEN** the number names a group whose first process started later, or
+  the machine started again since
+- **THEN** nothing of that group is signalled, and it is said
+  (`a_kept_group_that_is_another_now_is_left_and_said` in
+  `crates/sluice/src/runs/left.rs`)
+
+### Requirement: A process that cannot be ended keeps its preview
+
+Where a process of a preview still runs once it was killed, sluice SHALL
+keep the preview, run no release command, and name each process left by
+its number and its program.
+
+#### Scenario: A process outlives its kill
+
+- **WHEN** a process of the preview goes on after `SIGKILL`
+- **THEN** the release fails naming it, and the release command did not run
+  (`what_a_preview_left_ends_before_its_release_command` in
+  `crates/sluice/src/runs.rs`)
+
+### Requirement: A preview started with no mark is released by its command
+
+A preview that an earlier sluice started has no mark, and sluice SHALL end
+only its command's group. Where its release command fails, the refusal
+SHALL name each process that carries the preview's `SLUICE_PLACE` and
+still runs, by its number and its program, so that a person can end it.
+
+#### Scenario: The release command may not signal the server
+
+- **WHEN** the release command of such a preview fails while its server
+  runs
+- **THEN** sluice signals nothing, and the refusal names the server
+  (`a_refused_release_names_what_an_unmarked_preview_left` in
+  `crates/sluice/src/runs.rs`)
 
 ### Requirement: sluice never ends a usable preview on its own
 

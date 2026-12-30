@@ -78,7 +78,10 @@
 //! command failed keeps its record, holding nothing, with what the command
 //! printed, until it is released again.
 //!
-//! However a preview is let go, released or freed, the containers the
+//! However a preview is let go, released or freed, what its command left
+//! running ends first, by the mark that the preview's id gives each process
+//! of it and by the groups written down in its run ([`crate::runs::left`]);
+//! one that cannot be ended keeps the preview. Then the containers the
 //! host's engine holds for it end between its release command, where one
 //! runs, and its checkout's removal, while it still holds its ports and
 //! names (`a-release-ends-everything-started-in-its-place`): those
@@ -915,6 +918,11 @@ impl Places {
         }
         if let Some(r) = &made.revision {
             env.insert("SLUICE_REVISION".into(), r.to_string());
+        }
+        // Inherited by all that its command starts, and by nothing of
+        // another preview's, one of the same revision among them.
+        if let Some(id) = &made.id {
+            env.insert(crate::runs::left::MARK.into(), id.clone());
         }
         Ok(Place {
             name: name.into(),
@@ -2179,8 +2187,8 @@ impl Checkout for Places {
         if made.kind != Kind::Preview {
             bail!("place {name} is not a preview");
         }
-        // Everything started in it ends, its release command included, then
-        // the containers it left, before its run's directory, its checkout
+        // Everything started in it ends, what its command left running
+        // before its release command, then the containers it left, before its run's directory, its checkout
         // and its ports go; a release command that fails, or a container
         // left, keeps the preview, held once its tries are spent, and a
         // later try runs no release command that finished.
