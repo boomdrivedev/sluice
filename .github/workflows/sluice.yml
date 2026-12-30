@@ -42,7 +42,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: boomdrivedev/sluice-action@ff54019730dd69f547d2e74c9b384a7a5dbaf6b1
+      - uses: boomdrivedev/sluice-action@b82aaa5baf80ff032b1fff0ff209e8b90b35089d
         id: sluice
       # sluice: your own steps, after the checks, in $SLUICE_CHECKOUT
       # Pushes the builds' cache entries to timber's store, so a publish builds
@@ -63,4 +63,4 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: boomdrivedev/sluice-action/sign@ff54019730dd69f547d2e74c9b384a7a5dbaf6b1
+      - uses: boomdrivedev/sluice-action/sign@b82aaa5baf80ff032b1fff0ff209e8b90b35089d
