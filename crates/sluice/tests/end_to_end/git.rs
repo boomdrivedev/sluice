@@ -2187,6 +2187,64 @@ fn a_hook_asks_its_own_service_and_no_other() {
     });
 }
 
+/// The case itself: two installs with two state folders on one computer, the
+/// second newer. The second's `sluice host` writes the hook in its clone, and
+/// a branch is deleted there from a shell with the first's folders. The first
+/// is a sluice from before the hook had a socket of its own. Its service is
+/// the same process with the same start as before, and its `newest` names the
+/// same sluice; the second judged the deletion.
+#[test]
+fn a_branch_deleted_from_another_installs_shell_leaves_that_install_as_it_was() {
+    support::in_kit(|kit| {
+        let (two, older) = Two::new(&kit, "case");
+        let repo = guarded(&kit, "case-clone");
+        repo.git(&["switch", "-q", "main"]);
+        repo.git(&["branch", "gone", "main"]);
+        let plain = support::folder(&kit, "case-plain");
+        let first = Two::command(&kit, &older, &two.first.0, &plain);
+        let second = Two::command(&kit, &two.newer, &two.second.0, &plain);
+        let _first = support::daemon_like(&kit, &first);
+        let _second = support::daemon_like(&kit, &second);
+
+        let mut protect = Two::command(&kit, &two.newer, &two.second.0, repo.dir());
+        protect.arg("protect");
+        let out = repo.programs().output("sluice", protect).unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let hook = repo.dir().join(".git/hooks/reference-transaction");
+        let written = std::fs::read_to_string(&hook).unwrap();
+        for its in [&two.newer, &two.second.0[1].1] {
+            let its = format!("'{}'", its.display());
+            assert!(written.contains(&its), "{its} in {written}");
+        }
+
+        let env = support::env_of(&first);
+        let client = sluice::host_process::client::Client::new(&older, env).unwrap();
+        std::fs::remove_file(&client.paths().hook).unwrap();
+        let named = || {
+            client
+                .answering()
+                .unwrap()
+                .expect("the first answers")
+                .named
+        };
+        let newest = || std::fs::read_to_string(client.paths().newest()).unwrap();
+        let (process, ran) = (named(), newest());
+        let judged = Two::judged(&two.second.1);
+
+        let out = two.git(&repo, repo.dir(), &["branch", "-D", "gone"]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(Two::judged(&two.second.1) > judged, "the second judged it");
+
+        let after = named();
+        assert_eq!(after.pid, process.pid, "the same process");
+        assert_eq!(after.since, process.since, "the same start");
+        assert_eq!(after.version, "1.0.0");
+        assert_eq!(newest(), ran);
+        assert_eq!(Two::judged(&two.first.1), 0, "the first judged nothing");
+        two.stop(&repo, &older);
+    });
+}
+
 /// A hook that a sluice wrote before a hook named its service is written anew
 /// as its service starts, naming it: git run with another service's
 /// environment is then judged by the hook's own.

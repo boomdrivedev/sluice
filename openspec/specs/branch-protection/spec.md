@@ -365,12 +365,22 @@ chains SHALL get git's own environment.
   nothing (`a_hook_asks_its_own_service_and_no_other` in
   `crates/sluice/tests/end_to_end/git.rs`)
 
+#### Scenario: A branch deleted from another install's shell
+
+- **WHEN** two installs have two state folders on one computer, the second
+  newer, and a branch is deleted in the second's clone from a shell with the
+  first's folders
+- **THEN** the first's service is the same process with the same start, and
+  its `newest` is as it was
+  (`a_branch_deleted_from_another_installs_shell_leaves_that_install_as_it_was`
+  in `crates/sluice/tests/end_to_end/git.rs`)
+
 ### Requirement: The hook has no service hand over
 
 The hook SHALL ask the host process that answers as it is, older or newer,
 and SHALL ask none to hand over. Where none answers, it SHALL start its own
-service's, as a command does, and SHALL say so in one line. Where it gets no
-judgment, it SHALL refuse the write.
+service's, as a command does, and SHALL say so in one line. With no answer
+within ten seconds, it SHALL refuse the write.
 
 #### Scenario: An older host process answers
 
