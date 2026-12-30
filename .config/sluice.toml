@@ -28,7 +28,7 @@ github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 # `sluice init actions --force` writes it there. sluice refuses a comment at a
 # step, so the version stands here alone.
 [pools.forge]
-github = { workflow = ".github/workflows/sluice.yml", action = "ff54019730dd69f547d2e74c9b384a7a5dbaf6b1" } # v2.1.1-pre.3
+github = { workflow = ".github/workflows/sluice.yml", action = "b82aaa5baf80ff032b1fff0ff209e8b90b35089d" } # sluice-03e7f72
 signer = "forge"
 # proto installs no Nix, so the nix checks run on the hosts alone.
 setup = "proto"
@@ -90,7 +90,8 @@ reviews = 0
 
 # The slow tiers drive worktrunk and a container engine, which the pool's machines
 # lack.
-[runs_on]
+# The table by its old name: the sluice in the pool's jobs knows no other yet.
+[place]
 "#check-static" = ["hosts"]
 "#check-fast" = ["hosts"]
 "nix:*" = ["hosts"]
