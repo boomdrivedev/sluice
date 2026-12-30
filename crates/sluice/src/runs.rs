@@ -1757,8 +1757,9 @@ pub(crate) trait Supervising {
     /// Whether any process has the group `id`.
     fn is_there(&mut self, id: i32) -> bool;
     /// The groups of the processes descended from `leader`, its own among
-    /// them, but for sluice's host process and what it started.
-    fn groups_under(&mut self, leader: i32) -> Vec<i32>;
+    /// them, but for sluice's host process and what it started, as `hosts`
+    /// remembers it from the looks before.
+    fn groups_under(&mut self, leader: i32, hosts: &mut groups::Hosts) -> Vec<i32>;
     /// The groups of the processes whose environment holds `word`, a
     /// variable and its value.
     fn groups_marked(&mut self, word: &str) -> Vec<i32>;
@@ -1829,8 +1830,8 @@ impl Supervising for Direct {
         groups::is_there(id)
     }
 
-    fn groups_under(&mut self, leader: i32) -> Vec<i32> {
-        groups::under(leader).into_iter().collect()
+    fn groups_under(&mut self, leader: i32, hosts: &mut groups::Hosts) -> Vec<i32> {
+        groups::under(leader, hosts).into_iter().collect()
     }
 
     fn groups_marked(&mut self, word: &str) -> Vec<i32> {
@@ -2755,7 +2756,7 @@ pub(crate) mod fake {
             self.ended.get(&id).is_none_or(|at| self.at.get() < *at)
         }
 
-        fn groups_under(&mut self, _leader: i32) -> Vec<i32> {
+        fn groups_under(&mut self, _: i32, _: &mut groups::Hosts) -> Vec<i32> {
             (self.under)(self.at.get())
         }
 

@@ -157,6 +157,23 @@ on.
   (`a_group_that_ended_under_its_command_is_let_go` in
   `crates/sluice/src/runs.rs`)
 
+### Requirement: A run's supervisor reads a process's arguments twice at most
+
+While a run's command goes on, its supervisor SHALL look for the process
+groups that the command made. To pass over sluice's own host process it reads
+a process's arguments. It SHALL remember what they said by the process's
+number, start and program, and SHALL NOT read them at more than two looks. A
+release SHALL read them afresh.
+
+#### Scenario: A process that goes on over many looks
+
+- **WHEN** five looks find the same process, and then another process that was
+  given its number
+- **THEN** the arguments of the first are read at two looks, and those of the
+  other are read anew
+  (`a_processs_arguments_are_read_twice_at_most` in
+  `crates/sluice/src/runs/groups.rs`)
+
 ### Requirement: A failed release holds its checkout, named with what failed
 
 When the release of a combination's checkout fails, sluice SHALL keep

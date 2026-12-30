@@ -17,7 +17,7 @@
 //! supervisor reads them once a second while the first runs. A file of an
 //! earlier sluice holds the number alone, and names no process.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -209,19 +209,81 @@ pub(crate) fn is_there(id: i32) -> bool {
 /// The groups of the processes descended from `leader`, the leader's own
 /// among them, but for sluice's host process in a group of its own and what
 /// descends from it ([`is_host`]): a git write of `leader`'s may have started
-/// it, and it runs the checks of every repository. The arguments are read
-/// only of a process that leads its group, since this look is taken ten times
-/// a second; a host process in another's group is left at the release.
-pub(crate) fn under(leader: i32) -> BTreeSet<i32> {
+/// it, and it runs the checks of every repository. This look is taken ten
+/// times a second, so the arguments are read only of a process that leads its
+/// group, and only where `hosts` does not remember them; a host process in
+/// another's group is left at the release.
+pub(crate) fn under(leader: i32, hosts: &mut Hosts) -> BTreeSet<i32> {
     let of = BTreeSet::from([leader]);
-    let found = descended(&of, |pid| group_of(pid) == Some(pid) && is_host(pid));
+    hosts.next_look();
+    let found = descended(&of, |pid| {
+        group_of(pid) == Some(pid)
+            && hosts.is_host(pid, crate::protect::running(pid), || is_host(pid))
+    });
     found.into_iter().chain(of).filter_map(group_of).collect()
+}
+
+/// Which of the processes that a supervisor's looks found are a host process
+/// of sluice's, remembered from one look to the next, so that each one's
+/// arguments are read twice at most. A release reads them afresh
+/// ([`super::left`]), so one that is taken here for another's costs a file and
+/// is never ended.
+#[derive(Debug, Default)]
+pub(crate) struct Hosts {
+    /// What this look and the one before it read, by the process's number.
+    now: BTreeMap<i32, Told>,
+    before: BTreeMap<i32, Told>,
+}
+
+/// What the arguments of a process said.
+#[derive(Clone, Debug)]
+struct Told {
+    /// When it started and its program: another process, or another program of
+    /// the same one, is read anew.
+    process: (u64, String),
+    host: bool,
+    /// How many looks read them. A process has its parent's arguments until it
+    /// takes on its own program, so that it is no host stands once two did.
+    reads: u8,
+}
+
+impl Hosts {
+    /// A look begins: what the last one did not ask of is forgotten.
+    fn next_look(&mut self) {
+        self.before = std::mem::take(&mut self.now);
+    }
+
+    /// Whether the process `pid`, which started and runs as `process` says, is
+    /// a host process, as `read` tells where it is not remembered. One that
+    /// has ended is none.
+    fn is_host(
+        &mut self,
+        pid: i32,
+        process: Option<(u64, String)>,
+        read: impl FnOnce() -> bool,
+    ) -> bool {
+        let Some(process) = process else {
+            return false;
+        };
+        let known = self.before.remove(&pid).filter(|t| t.process == process);
+        let told = match known {
+            Some(told) if told.host || told.reads >= 2 => told,
+            known => Told {
+                process,
+                host: read(),
+                reads: known.map_or(0, |t| t.reads) + 1,
+            },
+        };
+        let host = told.host;
+        self.now.insert(pid, told);
+        host
+    }
 }
 
 /// The processes that descend from those of `of`, none of `of` among them,
 /// but for each that `spares` and what descends from it. The process table is
 /// read once on Linux, and on macOS each process's children.
-pub(crate) fn descended(of: &BTreeSet<i32>, spares: impl Fn(i32) -> bool) -> BTreeSet<i32> {
+pub(crate) fn descended(of: &BTreeSet<i32>, mut spares: impl FnMut(i32) -> bool) -> BTreeSet<i32> {
     let children = children();
     let mut look: Vec<i32> = of.iter().copied().collect();
     let mut found = BTreeSet::new();
@@ -356,6 +418,43 @@ pub(crate) fn pids(id: i32) -> Vec<i32> {
 mod tests {
     use super::*;
 
+    /// The arguments of a process are read at two looks at most, and of a host
+    /// process at one; a later process of its number, another program of the
+    /// same one, and one that a look did not find are each read anew.
+    #[test]
+    fn a_processs_arguments_are_read_twice_at_most() {
+        let mut hosts = Hosts::default();
+        let mut reads = Vec::new();
+        let mut look = |looks: &[(i32, u64, &str, bool)]| -> Vec<bool> {
+            hosts.next_look();
+            looks
+                .iter()
+                .map(|(pid, start, program, host)| {
+                    hosts.is_host(*pid, Some((*start, program.to_string())), || {
+                        reads.push((*pid, *start));
+                        *host
+                    })
+                })
+                .collect()
+        };
+        for _ in 0..5 {
+            assert_eq!(
+                look(&[(1, 7, "sh", false), (2, 7, "sluice", true)]),
+                [false, true]
+            );
+        }
+        assert_eq!(look(&[(1, 8, "sh", false)]), [false], "a later process");
+        assert_eq!(look(&[(1, 8, "sluice", true)]), [true], "another program");
+        assert_eq!(look(&[]), [false; 0]);
+        assert_eq!(
+            look(&[(1, 8, "sluice", true)]),
+            [true],
+            "not found meanwhile"
+        );
+        assert_eq!(reads, [(1, 7), (2, 7), (1, 7), (1, 8), (1, 8), (1, 8)]);
+        assert!(!hosts.is_host(3, None, || panic!("it has ended")));
+    }
+
     /// A group reads back as it was written, facts that could not be read
     /// among them; a file of an earlier sluice names no process, and one
     /// that names no group does not read.
@@ -435,7 +534,7 @@ mod tests {
             .unwrap();
         let id = host.id() as i32;
         let told = is_host(id);
-        let found = under(std::process::id() as i32);
+        let found = under(std::process::id() as i32, &mut Hosts::default());
         drop(host.stdin.take());
         host.wait().unwrap();
         assert!(told);
@@ -453,7 +552,7 @@ mod tests {
             .spawn()
             .unwrap();
         let id = child.id() as i32;
-        let found = under(std::process::id() as i32);
+        let found = under(std::process::id() as i32, &mut Hosts::default());
         let now = Group::standing(id);
         let _ = child.kill();
         let _ = child.wait();

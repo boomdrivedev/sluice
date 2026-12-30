@@ -44,7 +44,7 @@ use anyhow::{bail, Context, Result};
 use nix::errno::Errno;
 use nix::sys::signal::Signal;
 
-use super::groups::{Group, Process, Written};
+use super::groups::{Group, Hosts, Process, Written};
 use super::{Processes, Supervising};
 
 /// The variable that marks each process that a preview's command starts,
@@ -161,6 +161,8 @@ pub(super) struct Kept {
     /// The command's own group, which its supervisor ends.
     own: i32,
     groups: BTreeMap<i32, Written>,
+    /// The host processes of sluice's among what its looks found.
+    hosts: Hosts,
 }
 
 impl Kept {
@@ -172,6 +174,7 @@ impl Kept {
             mark: Mark::of(env),
             own,
             groups: BTreeMap::new(),
+            hosts: Hosts::default(),
         }
     }
 
@@ -182,7 +185,7 @@ impl Kept {
         if self.mark.is_none() {
             return;
         }
-        for id in system.groups_under(self.own) {
+        for id in system.groups_under(self.own, &mut self.hosts) {
             if !self.groups.contains_key(&id) {
                 self.keep(id, system);
             }
