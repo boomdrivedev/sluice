@@ -68,6 +68,45 @@ it. Only a submit SHALL offer it, and its approvals SHALL still count toward
 - **WHEN** `sluice submit main --head bolt/x` then runs
 - **THEN** the next round submits it
 
+### Requirement: GitHub's timeline says whether a person took a request out
+Where a pull request's submission left the queue with no verdict, sluice SHALL
+read from GitHub's timeline whether anybody but its app turned the pull
+request into a draft, or closed it, after it was submitted and before the
+submission left. One turned into a draft SHALL come back on a ready mark by
+somebody who may push. One closed SHALL keep its word. Any other, and one
+whose timeline does not say, SHALL be taken as withdrawn.
+
+#### Scenario: Turned into a draft
+- **WHEN** a person turns a queued pull request into a draft, its submission is withdrawn, and somebody who may push marks it ready again at the same head
+- **THEN** the next round submits it once its conditions hold
+
+#### Scenario: Closed and opened again
+- **WHEN** a person closes a queued pull request that a submit offered, its submission is withdrawn, and the person opens it again at the same head, ready for review
+- **THEN** the next round submits it once its conditions hold
+
+#### Scenario: The timeline cannot be read
+- **WHEN** a person turns a queued pull request into a draft and marks it ready again, and GitHub refuses its timeline
+- **THEN** no round submits it until a submit offers it, or somebody who may push approves it
+
+### Requirement: What a submit posts names no computer
+Sluice's record of a submit SHALL name the submitter as its requests do, and
+SHALL hold no host's name. Where the submitter's only name is an e-mail
+address, a path or a computer's name, the record SHALL name nobody and say
+`submitted on one of the team's computers`, and sluice's mark in the
+description SHALL name no agent.
+
+#### Scenario: A submitter with a name
+- **WHEN** `crw-1` submits a head from host `box-7`
+- **THEN** the check's title, text and hidden block name `crw-1` and hold `box-7` nowhere
+
+#### Scenario: A submitter named by an address
+- **WHEN** a head is submitted under the name `ann@example.com`
+- **THEN** the check is titled `submitted on one of the team's computers`, its block's `by` is `null`, neither it nor the description's marks hold the address, and the head is offered
+
+#### Scenario: A submitter named by its branch
+- **WHEN** a head is submitted from `unit/review` with no agent named
+- **THEN** the check names the submitter as sluice names it on its requests today
+
 ## MODIFIED Requirements
 
 ### Requirement: A pull request is submitted when it is ready
@@ -173,12 +212,11 @@ that its app opened.
 - **THEN** its submission is withdrawn
 
 ### Requirement: A pull request sent back is not resubmitted unchanged
-A pull request that sluice's app did not open, once blamed or removed for a
-conflict, SHALL be submitted again at that head only on a submit or an
-approval after it left, or once somebody who may push marked it ready after
-it left. Once the operator, a planner or another agent withdrew it, only the
-submit or the approval SHALL bring it back
-(`sluice-submits-in-a-submitters-name-only-on-that-submitters-act@b495bd37f45c`).
+A pull request whose submission was withdrawn SHALL be submitted again at that
+head only on a submit or an approval after it left, whoever withdrew it and
+whoever opened the pull request. One blamed, timed out, removed for a conflict
+or turned into a draft SHALL also come back once somebody who may push marks
+it ready after it left (`sluice-submits-in-a-submitters-name-only-on-that-submitters-act@b495bd37f45c`).
 
 #### Scenario: Blamed, then retried
 - **WHEN** a hand-opened pull request's submission is blamed, and somebody who may push marks it draft and then ready again without new commits
@@ -208,13 +246,17 @@ submit or the approval SHALL bring it back
 - **WHEN** the operator withdrew a hand-opened pull request's submission, and its author pushes a new commit
 - **THEN** no round submits the new head until a submit offers it or somebody who may push approves it
 
+#### Scenario: Withdrawn by its own agent
+- **WHEN** the agent that submitted a pull request runs `sluice withdraw` on its submission, and the pull request stays ready for review, or a person marks it ready again
+- **THEN** no round submits that head until a submit offers it again or somebody who may push approves it after the withdrawal
+
 ### Requirement: A pull request a submit opened comes back only on its submitter's act
 A pull request a submit opened is one whose author is sluice's app. When its
-submission is withdrawn, blamed, timed out or removed for a conflict, sluice
-SHALL mark it a draft. No round SHALL submit it again until it is ready for
-review and a submit offered its head, or somebody who may push approved it,
-after the submission left. Unless another than its agent withdrew it, a ready
-mark at that head by somebody who may push SHALL do as well.
+submission leaves the queue without landing, sluice SHALL mark it a draft,
+unless a person closed it. No round SHALL submit a drafted one again until it
+is ready for review and a submit offered its head, or somebody who may push
+approved it, after the submission left. Unless it was withdrawn, a ready mark
+at that head by somebody who may push SHALL do as well.
 
 #### Scenario: Refused, then its branch moves
 - **WHEN** a pull request `wt submit` opened is removed for a conflict, and another submission lands a fix on its branch so its head moves

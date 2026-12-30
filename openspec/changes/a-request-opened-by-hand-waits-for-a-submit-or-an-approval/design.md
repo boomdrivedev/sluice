@@ -48,12 +48,23 @@ A submit posts a check run on the head, named `sluice / submit into
 <branch>`, ended neutral, titled `submitted by <who>`. Its summary ends
 with one hidden block:
 
-`<!-- sluice:submit {"head":"…","into":"main","by":"crw-1","host":"a","priority":0,"group":null,"offers":true} -->`
+`<!-- sluice:submit {"head":"…","into":"main","by":"crw-1","priority":0,"group":null,"offers":true} -->`
 
 `group` is `{"id":"…","place":1,"of":3}` for one of a group. The host that
 takes the requests in reads it with the reads it makes already, and only
 from a run that sluice's app posted. A word counts where its `head` and
 `into` are the request's.
+
+Everybody who can read the repository reads this check. `by` is the name
+that the submitter has on requests today, and never an e-mail address, a path
+or a computer's name. A name is one of these where it holds an `@` between
+two parts, where it begins as a path does (`/`, `~`, `.` before a slash, a
+drive's letter, `file:`), or where it is the host's name, with its domain or
+without. A slash alone makes no path, since a submitter with no name of its
+own goes by its branch. Then `by` is null, the title and the text say
+`submitted on one of the team's computers`, sluice's mark in the description
+names no agent either, and the submission names the request's author, as one
+with no agent does today. The record names no host, since nothing reads it.
 
 Reasons for this over a signed offer:
 
@@ -130,15 +141,23 @@ Where the request's latest submission left the queue at this head:
 
 | It left because | What brings it back |
 |---|---|
-| the operator, a planner or another agent withdrew it | a submit, or an approval, after it left |
+| it was withdrawn, whoever withdrew it and whoever opened the request | a submit, or an approval, after it left |
 | it was blamed, timed out or in conflict | the same, or a ready mark after it left, by somebody who may push |
-| its own agent withdrew it, or it was turned into a draft | the same as blamed |
-| it was closed, and sluice did not open it | nothing more: its word stands once it is open again |
+| somebody turned the request into a draft | the same as blamed |
+| somebody closed the request | nothing more: its word stands once it is open again |
 
-For a branch that sluice lands on, a submit alone. The records do not say
-which of the last two rows a withdrawal is, since intake withdraws as the
-agent. So a request that sluice opened follows the third row, and any other
-the fourth, as each does today.
+For a branch that sluice lands on, a submit takes the place of the approval
+and of the ready mark.
+
+Intake withdraws as the request's own agent when a request is drafted or
+closed, so sluice's records read alike for the first row and the last two.
+GitHub's timeline tells them apart, and no record is needed: the last
+`converted_to_draft` or `closed` event by anybody but sluice's app, after the
+submission was made and not after it left, says which row holds. Where there
+is none, it was withdrawn. The first row, the strictest, also holds where the
+timeline cannot be read, names no actor, or goes back less far than the
+submission. sluice's own draft mark is the app's, so it never reads as a
+person's.
 
 Time is GitHub's for each act, as it is today. A submit's act is the ready
 mark that sluice's app made after the submission left: only a submit makes
@@ -156,7 +175,8 @@ moves, as now.
 
 Today a mark in the description says that a submit opened a request. The
 author now says it: GitHub names sluice's app. sluice marks such a request a
-draft when it is sent back or its head moves with no word. The draft shows
+draft when it is sent back or withdrawn, or its head moves with no word, and
+not when a person closed it and opened it again. The draft shows
 the wait and is not what holds it. One that a person opened stays as it is
 and waits by its check, also where a submit updated it.
 
@@ -170,10 +190,21 @@ carries the request's head as its lease (`push`'s `lease`), so a commit that
 arrives between the read and the push refuses the push. A branch that sluice
 lands on is submitted as its remote holds it, so it is not asked.
 
-An agent that rebased or amended a submitted branch is refused too, since
-its head no longer holds the request's. It merges the request's head and
-submits again. No option passes this by: that would be the overwrite that
-the refusal ends.
+The refusal protects commits that somebody else pushed. So a submitter may
+rebase or amend its own work: where the head submitted does not hold the
+request's, the submit still goes on if all of these hold.
+
+1. The request's present head carries a submit's record that offers it into
+   this branch.
+2. That record's `by` is the submitter's name now; null is nobody's.
+3. The worktree's own branch held that head, as its reflog says.
+
+The push then has that head as its lease. The third is there because a
+submitter with no name of its own goes by its branch: two people on one
+branch would have one name, and the first two alone would let one overwrite
+what the other submitted. A commit pushed past sluice has no record, so it is
+never overwritten. Where any of the three cannot be read, the submit is
+refused.
 
 ### 7. A description that a person wrote
 
@@ -190,13 +221,15 @@ marks becomes the last editor.
 The one query reads each ready request at each asking while it waits. A
 request with no word is now one of these, a bot's too, since a check or an
 approval on it moves what it lacks. Where GitHub refuses that query, its
-reviews and sluice's checks are read alone; the kept copy of sluice's checks
+reviews, its timeline and sluice's checks are read alone; the kept copy of sluice's checks
 is then not enough, since another host may have posted since.
 
 ## Risks / Trade-offs
 
 - [Requests that are open and ready when a host takes this version wait] →
-  The notes and the guide say to submit or approve them once.
+  The release's notes say it first, with the act that offers each: a submit
+  from its branch, or an approval of its head by somebody who may push; for a
+  branch that sluice lands on, a submit. The guide says it too.
 - [A host with an older sluice submits and writes no word] → The request
   waits, its check says for what, and a submit from a newer host offers it.
   The notes say to update each host that submits.
@@ -206,8 +239,12 @@ is then not enough, since another host may have posted since.
   submitted, and counts as no pass.
 - [GitHub's query may lag behind a post of a moment before] → The request
   reads as waiting for one interval and is taken at the next asking.
-- [An agent's rebased branch is refused] → The refusal names the commits and
-  the way on.
+- [A submitter that rebased its own work in another worktree, or whose name
+  the record does not hold, is refused] → The refusal names the commits and
+  the way on. The stricter answer overwrites nothing.
+- [GitHub's timeline and the host's log keep two clocks] → A draft or a close
+  that does not read as before the submission left counts as a withdrawal,
+  which asks for one more submit or approval.
 
 ## Migration Plan
 

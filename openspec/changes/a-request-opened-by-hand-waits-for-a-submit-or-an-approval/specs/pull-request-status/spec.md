@@ -21,8 +21,8 @@ to the pull request's report.
 The `sluice` check on a pull request a submit opened, held after its
 submission left the queue, SHALL be queued and say it waits for the next
 submit from its branch. Its summary SHALL name each act that brings it back:
-a submit, an approval by somebody who may push, and, unless another than its
-agent withdrew it, a ready mark at that head by somebody who may push.
+a submit, an approval by somebody who may push, and, unless it was withdrawn,
+a ready mark at that head by somebody who may push.
 
 #### Scenario: A draft sluice made
 - **WHEN** sluice marked a pull request `wt submit` opened a draft after it was blamed
@@ -37,8 +37,8 @@ agent withdrew it, a ready mark at that head by somebody who may push.
 - **THEN** its `sluice` check reads "waiting: a draft", as it does today
 
 ### Requirement: A pull request withdrawn by the operator says so
-The `sluice` check on a pull request opened by hand, whose submission the
-operator or a planner withdrew and whose head has had no new word since,
+The `sluice` check on a pull request opened by hand, whose submission was
+withdrawn, by its own agent too, and whose head has had no new word since,
 SHALL be queued, name who withdrew it, and say that a submit from its branch,
 or an approval by somebody who may push, submits it again.
 

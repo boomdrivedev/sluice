@@ -22,15 +22,19 @@ somebody who may says so.
   nothing: not who submitted, not the priority and not the group.
 - A new head, or another base, has no word. A request that waits for a
   review or another system's check keeps the word it has.
-- **BREAKING** A request that the operator, a planner or another agent
-  withdrew comes back only on a new submit or a new approval. One blamed or
-  in conflict also comes back once somebody who may push marks it ready.
+- **BREAKING** A withdrawn request comes back only on a new submit or a new
+  approval, whoever withdrew it and whoever opened it. One blamed, timed out,
+  in conflict or turned into a draft also comes back once somebody who may
+  push marks it ready.
 - A request from a branch that sluice lands on, such as a bolt's, is
   offered only by a submit.
 - **BREAKING** A submit whose worktree does not hold the request's current
-  head is refused, names the commits that it lacks, and pushes nothing.
+  head is refused, names the commits that it lacks, and pushes nothing. A
+  submitter may still rebase or amend the work that it submitted itself.
 - A submit keeps a description that a person wrote, and adds its marks.
 - A group act that is refused offers none of its requests.
+- What a submit posts for the public names no computer, no path and no e-mail
+  address.
 - The guide and the setting-up skill say all of this.
 
 Out of scope: `sluice submit --draft` and a bolt's request that opens as a
@@ -65,8 +69,8 @@ None.
 - `crates/sluice/src/profiles/github/`: `pulls.rs`, `rest.rs`,
   `request_refs.rs`; `crates/sluice/src/profiles/pushed_refs.rs`.
 - `crates/sluice-forge` and `crates/sluice-forge-fake`: when a review was
-  given, who marked a request ready, and whether a person wrote a
-  description.
+  given, who marked a request ready, made it a draft or closed it, and
+  whether a person wrote a description.
 - `crates/sluice-core/src/ops.rs`: one more refusal of a submit.
 - The guide `pull-requests.md`, the setting-up skill and its reference page.
 - GitHub shows one more check on a submitted head, ended neutral.
