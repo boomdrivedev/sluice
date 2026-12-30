@@ -62,6 +62,22 @@ sluice SHALL end them too, name each that stays and free the place
   (`a_worktrees_release_ends_what_each_of_its_runs_left` in
   `crates/sluice/src/runs.rs`)
 
+### Requirement: A worktree has one release at a time
+
+While a release of a worktree's place is under way, sluice SHALL refuse
+another of it at once, one that accepts its failure among them, saying that
+one is under way. The refused one SHALL end nothing, SHALL hold nothing and
+SHALL write no failure. A place whose worktree has gone meanwhile SHALL wait
+for a later pass (`a-release-ends-everything-started-in-its-place@982f76710ebc`).
+
+#### Scenario: Two releases at once
+
+- **WHEN** `sluice release` is asked of a worktree whose release command
+  still runs for an earlier `sluice release`
+- **THEN** the second is refused, and the release command of the first ends
+  whole (`a_second_release_of_a_worktree_ends_nothing_of_the_first` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
+
 ### Requirement: A worktree's release names what a person still runs there
 
 On macOS, once `sluice release` has released a worktree or found nothing

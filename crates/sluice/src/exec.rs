@@ -1568,6 +1568,11 @@ pub fn release(
         Ok(r) => r,
         Err(e) => {
             let words = format!("{e:#}");
+            // The one under way says how it went, and holds the place where
+            // it fails.
+            if sluice_seams::release_under_way(&e) {
+                return failed(out, worktree, words);
+            }
             let then = match adopted {
                 Some(_) => "it keeps its ports until `sluice release` runs again, or `sluice release --accept-failure` frees it without",
                 None => "sluice holds nothing for it: `sluice release` runs its release command again",

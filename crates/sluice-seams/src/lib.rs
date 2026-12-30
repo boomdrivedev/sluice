@@ -119,6 +119,25 @@ pub fn stopped(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<Stopped>())
 }
 
+/// A release of a session's place refused because another release of it is
+/// under way: two would each end what the other started. Nothing of the
+/// place was changed, so it is no failure to hold the place with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseUnderWay;
+
+impl fmt::Display for ReleaseUnderWay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("another release of it is under way; ask again once that one has ended")
+    }
+}
+
+impl std::error::Error for ReleaseUnderWay {}
+
+/// Whether `e`, or anything that caused it, is a [`ReleaseUnderWay`].
+pub fn release_under_way(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<ReleaseUnderWay>())
+}
+
 /// A read of a branch's remote that could not be made: a fetch that
 /// failed for any reason but the remote having no such ref.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -876,6 +895,10 @@ pub trait Checkout {
     /// let go once it ends, whether it passed or failed, so nothing is
     /// kept for the worktree. Given no policy, or a folder that is no
     /// worktree of the repository, such a name has nothing to release.
+    ///
+    /// One release of a session's place at a time, a [`Checkout::free`] and a
+    /// [`Checkout::release_gone`] of it among them: another is refused at
+    /// once with a [`ReleaseUnderWay`], and changes nothing.
     fn release_session(&self, name: &str, policy: Option<&ReleasePolicy>) -> Result<Released>;
 
     /// Every session's place the repository holds, each with whether its

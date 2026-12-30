@@ -246,6 +246,10 @@ A process that still runs after it was killed, or that sluice may not end,
 holds the checkout or the worktree, and the release names it.
 `--accept-failure` frees it all the same and names what still runs.
 
+A worktree has one release at a time. Another `sluice release` of it while
+one runs is refused at once and changes nothing: ask again once the first has
+ended.
+
 What nobody started through sluice goes on. Where such a process still has
 the worktree as its working folder, the release says so:
 

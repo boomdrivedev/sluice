@@ -639,6 +639,49 @@ fn a_worktrees_release_ends_what_its_agents_commands_left_and_no_persons() {
     });
 }
 
+/// Two releases of one worktree at once: the second is refused while the
+/// first one's release command runs, which ends whole.
+#[test]
+fn a_second_release_of_a_worktree_ends_nothing_of_the_first() {
+    use sluice::profiles::places::{GitWorktrees, Places};
+    use sluice_seams::{Checkout as _, Released};
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-two-releases");
+        let place = dir.join("place");
+        std::fs::create_dir_all(&place).unwrap();
+        let r = runs(&kit, &dir);
+        let user = dir.join("user");
+        let places = std::sync::Arc::new(
+            Places::new(
+                &dir,
+                std::sync::Arc::new(GitWorktrees::new(&dir, support::programs(&kit))),
+                std::sync::Arc::new(r.clone()),
+            )
+            .with_scratch_root(user),
+        );
+        let name = places
+            .adopt(place.to_str().unwrap(), "main", &Default::default(), "now")
+            .unwrap()
+            .name;
+        let run = r.next_run(&name).unwrap();
+        let mut req = request(&place, "true", Some(60));
+        let whole = "echo > begun; until [ -e go ]; do sleep 0.1; done; echo > whole";
+        req.release = Some(vec!["/bin/sh".into(), "-c".into(), whole.into()]);
+        r.start(&run, &req, unroomed()).unwrap();
+        assert!(finished(&r, &run).passed());
+
+        let (first, of) = (places.clone(), name.clone());
+        let first = std::thread::spawn(move || first.release_session(&of, None));
+        support::until_path(&kit, &place.join("begun"), true);
+        let second = places.release_session(&name, None);
+        std::fs::write(place.join("go"), "").unwrap();
+        assert_eq!(first.join().unwrap().unwrap(), Released::LastRun);
+        let refused = second.expect_err("a second release went on");
+        assert!(sluice_seams::release_under_way(&refused), "{refused:#}");
+        assert!(place.join("whole").exists(), "the first was cut short");
+    });
+}
+
 /// The `command` runner's `[tests]` running `command`, with the toolchain
 /// `toolchain` where it is given.
 fn command_tests(command: &str, toolchain: Option<&Path>) -> sluice_seams::Settings {
