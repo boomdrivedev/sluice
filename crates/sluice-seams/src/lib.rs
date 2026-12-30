@@ -67,6 +67,38 @@ pub fn unanswered(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<Unanswered>())
 }
 
+/// A push that got no answer, of a remote that was not read to hold what the
+/// push set: the remote may hold it all the same, or come to. A push that the
+/// remote refused is never one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushUnanswered {
+    /// What was pushed where, git's words and what the remote was read to
+    /// hold.
+    pub said: String,
+    pub remote: String,
+    /// The ref pushed to, by its whole name.
+    pub name: String,
+    /// The commit that the remote may hold there.
+    pub head: Rev,
+}
+
+impl fmt::Display for PushUnanswered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}; {} may hold {} at {} all the same",
+            self.said, self.remote, self.name, self.head
+        )
+    }
+}
+
+impl std::error::Error for PushUnanswered {}
+
+/// The push with no answer that `e` is, or that caused it.
+pub fn push_unanswered(e: &anyhow::Error) -> Option<&PushUnanswered> {
+    e.chain().find_map(|c| c.downcast_ref::<PushUnanswered>())
+}
+
 /// The process stopped part way through an act, as a host that stops
 /// does: whatever the core does with a seam's error, it reads nothing of
 /// this one, and the round ends with what came after the act unwritten. A

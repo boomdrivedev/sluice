@@ -112,7 +112,9 @@ tests names no test, and its task's fail counts.
   itself sets `MOON_BUILTIN_REGISTRY_NAMESPACE=titon`, where moon's plugins
   come from, and, where the checkout holds a `.prototools`,
   `PROTO_BUILTIN_REGISTRY_NAMESPACE=titon`, where proto's come from, unless
-  the host or the toolchain names another.
+  the host or the toolchain names another. A plugin that
+  `.moon/toolchains.yml` names at a registry, such as ghcr.io, is fetched
+  in the run too.
 
 ## Verify
 

@@ -84,6 +84,8 @@ struct FakeRefs {
     /// The branches GitHub holds at another commit than the head of the
     /// pull request from them, with that commit.
     moved: Mutex<BTreeMap<String, Rev>>,
+    /// The next push of a branch reaches GitHub and gets no answer.
+    unanswered: Mutex<bool>,
 }
 
 impl FakeRefs {
@@ -193,7 +195,17 @@ impl ForgeRefs for FakeRemote<'_> {
 
     fn push_branch(&self, rev: &Rev, branch: &str) -> Result<()> {
         self.0.pushed.locked().push((branch.into(), rev.clone()));
-        self.0.forge.pushed(branch, &rev.0)
+        self.0.forge.pushed(branch, &rev.0)?;
+        if std::mem::take(&mut *self.0.unanswered.locked()) {
+            return Err(sluice_seams::PushUnanswered {
+                said: format!("pushing {branch} to origin failed: the push went unanswered"),
+                remote: "origin".into(),
+                name: format!("refs/heads/{branch}"),
+                head: rev.clone(),
+            }
+            .into());
+        }
+        Ok(())
     }
 }
 
@@ -537,6 +549,7 @@ impl OnGitHub {
             headless: Mutex::default(),
             lagging: Mutex::default(),
             moved: Mutex::default(),
+            unanswered: Mutex::default(),
         });
         let pulls = Pulls::new(
             refs.clone(),
@@ -1963,6 +1976,29 @@ fn a_bolt_submitted_with_no_subject_is_titled_by_its_branch() {
             "{said}"
         );
     });
+}
+
+/// A submit whose push of its branch got no answer ends with sluice's own
+/// exit, naming the ref and the head that GitHub may hold, and opens nothing.
+/// The same submit again opens the one pull request.
+#[test]
+fn a_submit_again_after_a_push_with_no_answer_opens_one_pull_request() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("review", &[("r.txt", "r\n")]);
+        *g.host().refs.unanswered.locked() = true;
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, 3, "{said}");
+        let head = g.pushed("unit/review").expect("the branch was pushed");
+        let may = format!("origin may hold refs/heads/unit/review at {head}");
+        assert!(said.contains(&may), "{said}");
+        assert!(g.forge.held().unwrap().pulls.is_empty());
+
+        g.submitted(&w, &["--no-wait"]);
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.forge.held().unwrap().pulls.len(), 1);
+        assert_eq!(g.pull_from("unit/review").head, head.0);
+    })
 }
 
 /// The pull request of a session submitted with a subject is titled by

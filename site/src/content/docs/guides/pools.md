@@ -234,7 +234,7 @@ $ sluice init actions
 .github/workflows/sluice.yml: written
 .github/workflows/sluice-pr.yml: written
 .config/sluice.toml: [signers.github] and [pools.github] appended; a branch's `systems` names the systems its runs need, and `trust` names github
-.config/sluice.toml: [pools.github] names setup = "proto", for the tools .prototools pins
+.config/sluice.toml: [pools.github] names setup = ["proto"], for the tools .prototools pins
 
 Then, on GitHub:
   - give sluice's app the permission to run workflows: Actions, read and write
@@ -274,7 +274,7 @@ A policy that already names a pool on GitHub, under any name, keeps it,
 and `sluice init actions` writes only the workflows. Where that pool
 names no setup and the root holds `.prototools`, it says that the pool's
 checks run in the job's own environment until the pool names
-`setup = "proto"`.
+`setup = ["proto"]`.
 
 Then do what it printed on GitHub. In the app's settings, give it
 **Actions: Read and write**, so sluice can start the workflow, and land
@@ -528,11 +528,40 @@ system:
 
 Each run holds only the required checks that may run in the pool and
 that the gate asks of its system: one that `systems_for` keeps to
-`linux-arm64` is not in the run on `linux-x64`.
+`linux-arm64` is not in the run on `linux-x64`. Where the branch asks
+nothing of the pool on that system, the job says so in one line and ends
+green. Nothing ran, so nothing counts as passed, and there is no checkout:
+a step of your own there needs `if: ${{ env.SLUICE_CHECKOUT != '' }}`.
+
+```console
+sluice job run: main asks nothing of the pool github on linux-x64, so no check ran
+```
 
 Nothing of a pull request's own run is signed or recorded: the job shows
 the result of each check. A combination that holds the head runs each
 required check itself.
+
+### When a job is red
+
+Open the job and read the end of sluice's step. It names each check that
+failed, with the last lines that the check printed:
+
+```console
+Why the run is red, by what each failed check printed last:
+failed: web:test. The last 2 lines that it printed:
+expected 3 items, found 2
+1 test failed
+```
+
+You see up to 80 lines of each check. When many fail, they share 400 lines
+evenly, and every one is named. On a claimed run a failed check doesn't turn
+the job red, but its log ends the same way.
+
+Anyone who can read the repository's jobs can read this log. sluice takes out
+the secrets it knows and whatever looks like one, as it does in a pull
+request's report. A path or a name that a check prints stays.
+
+### Checks from other systems
 
 A `pull_requests.checks` entry names checks other systems post. One
 that names `sluice`, or one of sluice's own checks of a task, is

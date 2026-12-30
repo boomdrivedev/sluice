@@ -19,13 +19,13 @@ use crate::profiles::github::workflows::{self, Pool};
 use crate::FAILED;
 
 /// The file at a repository's root that pins its tools with proto: where
-/// it stands, the pool `sluice init actions` appends names `setup = "proto"`
+/// it stands, the pool `sluice init actions` appends names `setup = ["proto"]`
 /// (`a-pool-names-the-setup-of-its-machines`).
 const PROTOTOOLS: &str = ".prototools";
 
 /// The tables `sluice init actions` appends for the `github` signer and
 /// pool to a policy that names no pool on GitHub: the signer's workflow at
-/// `git_ref`, the pool's `runners`, `setup = "proto"` where the repository's
+/// `git_ref`, the pool's `runners`, `setup = ["proto"]` where the repository's
 /// root holds `.prototools` (`pinned`), and, where the policy names no
 /// `systems`, a `linux-x64` system with them, since a run's result is its
 /// system's (`a-result-belongs-to-its-key-and-its-system`).
@@ -51,7 +51,7 @@ fn appended(
         listed.join(", ")
     ));
     if pinned {
-        text.push_str("setup = \"proto\"\n");
+        text.push_str("setup = [\"proto\"]\n");
     }
     text
 }
@@ -172,7 +172,7 @@ pub fn actions(dir: &Path, force: bool, out: &mut dyn Write) -> Result<i32> {
                 writeln!(
                     out,
                     "{POLICY_PATH}: [pools.{name}] names no setup, so its checks run in the \
-                     job's own environment until it names setup = \"proto\", for the tools \
+                     job's own environment until it names setup = [\"proto\"], for the tools \
                      {PROTOTOOLS} pins"
                 )?;
             }
@@ -203,7 +203,7 @@ pub fn actions(dir: &Path, force: bool, out: &mut dyn Write) -> Result<i32> {
             if pinned {
                 writeln!(
                     out,
-                    "{POLICY_PATH}: [pools.github] names setup = \"proto\", for the tools \
+                    "{POLICY_PATH}: [pools.github] names setup = [\"proto\"], for the tools \
                      {PROTOTOOLS} pins"
                 )?;
             }

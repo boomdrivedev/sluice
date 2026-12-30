@@ -39,10 +39,10 @@ use sluice_seams::{
     Driver, Ending, Enforced, Equip, EquipStep, Equipped, Formed, GoesLast, GoneRelease, Guard,
     Hand, Holder, HostCopy, HostRun, KeptHere, KeptOutTask, Landed, LandingCommit, LastResult,
     Listed, Listing, Looked, Merges, Moved, Network, NextNumber, NotRun, Notification, OpenAct,
-    Outcome, Over, Own, Part, Place, PreviewEnd, PreviewPlace, Progress, Proof, Pushing,
-    ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy, Released, RemoteSaid, RemoteWaits,
-    ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Session,
-    SessionPlace, Setting, Settings, SettingsRefusal, Signed, SignedRun, Snapshot, Source,
+    Outcome, Over, Own, Part, Place, PreviewEnd, PreviewPlace, Progress, Proof, PushUnanswered,
+    Pushing, ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy, Released, RemoteSaid,
+    RemoteWaits, ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running,
+    Session, SessionPlace, Setting, Settings, SettingsRefusal, Signed, SignedRun, Snapshot, Source,
     StartFailed, State, Stopped, StoreCommit, StoreEvent, Submitter, Taken, TaskLog, TaskProgress,
     TaskResult, TaskState, Tests, Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written,
 };
@@ -112,6 +112,15 @@ pub enum Unread {
     Lost,
     /// The remote took it.
     Made,
+}
+
+/// How a push of a submitted head that is sent fails.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeadPush {
+    /// Its host reads no answer, nor what the remote holds after it.
+    Unread(Unread),
+    /// The remote refuses it, in these words.
+    Refused(String),
 }
 
 #[derive(Clone, Debug)]
@@ -311,6 +320,8 @@ struct Inner {
     pushes: Vec<PushRecord>,
     /// The next such push has no answer that its host reads.
     unread: Option<Unread>,
+    /// How the next push of a submitted head that is sent fails.
+    head_push_fails: Option<HeadPush>,
     /// Each host that is a pool's machine whose checkout holds nothing of
     /// the remote yet ([`World::holds_nothing_yet`]).
     holding_nothing: BTreeSet<String>,
@@ -1465,6 +1476,11 @@ impl World {
     /// reads, and what became of it is `unread`.
     pub fn next_push_unread(&self, unread: Unread) {
         self.0.locked().unread = Some(unread);
+    }
+
+    /// The next push of a submitted head that is sent fails as `how` says.
+    pub fn next_head_push(&self, how: HeadPush) {
+        self.0.locked().head_push_fails = Some(how);
     }
 
     pub fn on_remote(&self, branch: &str) {
@@ -7624,10 +7640,28 @@ impl State for FakeState {
                 "pushing the head {head} to origin failed: src refspec {head} does not match any"
             );
         }
+        let fails = inner.head_push_fails.take();
+        let name = format!("refs/sluice/heads/{head}");
+        let said = format!("pushing {name} to origin failed");
+        if let Some(HeadPush::Refused(words)) = &fails {
+            bail!("{said}: {words}");
+        }
+        let unanswered = PushUnanswered {
+            said: format!("{said}: the push went unanswered"),
+            remote: "origin".into(),
+            name,
+            head: head.clone(),
+        };
+        if fails == Some(HeadPush::Unread(Unread::Lost)) {
+            return Err(unanswered.into());
+        }
         inner.remote_heads.insert(head.clone());
         inner.head_pushes += 1;
         inner.published.push(head.clone());
-        Ok(true)
+        match fails {
+            Some(_) => Err(unanswered.into()),
+            None => Ok(true),
+        }
     }
 
     /// Removed where the remote holds it.

@@ -840,7 +840,8 @@ impl Moon {
         input: Option<&[u8]>,
     ) -> std::io::Result<Output> {
         let argv = cx.argv(argv);
-        let mut command = cx.programs.command(&argv[0]);
+        let programs = cx.programs.for_tools();
+        let mut command = programs.command(&argv[0]);
         command
             .args(&argv[1..])
             .current_dir(&cx.request.place.path)
@@ -848,8 +849,8 @@ impl Moon {
             .envs(cx.env)
             .envs(env.iter().copied());
         match input {
-            None => cx.programs.output("equip", command),
-            Some(input) => cx.programs.output_with("equip", command, input.to_vec()),
+            None => programs.output("equip", command),
+            Some(input) => programs.output_with("equip", command, input.to_vec()),
         }
     }
 

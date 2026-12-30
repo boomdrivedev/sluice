@@ -2457,14 +2457,14 @@ release of the action names the sluice it installs.
 Where the policy names no pool on GitHub, it appends `[signers.github]`,
 whose workflow runs from the remote's default branch, and
 `[pools.github]`, with a runner for each system `[systems]` names that
-GitHub hosts and `setup = "proto"` where the repository's root holds
+GitHub hosts and `setup = ["proto"]` where the repository's root holds
 `.prototools`, leaving the file's own lines as they were. It names each
 system GitHub hosts no runner for, and a policy with no `[systems]`
 gains `linux-x64`. It refuses a policy that names `[signers.github]` and
 no pool on GitHub, or a `[pools.github]` of another kind. A policy that
 names a pool on GitHub under any name keeps it; where that pool names no
 setup and the root holds `.prototools`, it says that the pool's checks
-run in the job's own environment until it names `setup = "proto"`.
+run in the job's own environment until it names `setup = ["proto"]`.
 
 A workflow that differs from what it writes is left as it is, naming the
 first line that differs, and it exits `1`; `--force` writes it. Either
@@ -2478,7 +2478,7 @@ $ sluice init actions
 .github/workflows/sluice.yml: written
 .github/workflows/sluice-pr.yml: written
 .config/sluice.toml: [signers.github] and [pools.github] appended; a branch's `systems` names the systems its runs need, and `trust` names github
-.config/sluice.toml: [pools.github] names setup = "proto", for the tools .prototools pins
+.config/sluice.toml: [pools.github] names setup = ["proto"], for the tools .prototools pins
 
 Then, on GitHub:
   - give sluice's app the permission to run workflows: Actions, read and write
@@ -2617,7 +2617,17 @@ the fetch fails the command, with exit `3`.
   how the run ended, a failed check and a run that could not start among
   the ends, and `3` where the run was lost and left none. With `--head` it
   exits `1` where a check did not pass and `3` where the run could not
-  start. A run that could not start names the step that failed: `equip`,
+  start. Where the branch asks nothing of the pool on that system, it says
+  so in one line, runs nothing and exits `0`. Where a check failed, the
+  output ends with each failed check's name and the last lines that it
+  printed: 80 at most for each, and 400 in all, the names among them, shared
+  evenly. A check that the time limit ended is among them, and one that
+  failed because of a task it depends on is named with that task. Checks
+  with no output of their own stand together over the end of the run's. The
+  words are cleaned of secrets as those in a pull request's report are.
+  Where sluice can't tell which secrets to take out, it leaves the output out
+  and says so. A line that GitHub's runner would obey, such as `::error::`,
+  gets a space: `: :error::`. A run that could not start names the step that failed: `equip`,
   `runner`, `executor`, `checkout`, `room`, `setup` or `start`. The run
   enters the setup that the tree under test names for the pool, in place
   of `[tests] toolchain`. It enters `devenv` by `devenv print-dev-env`,
@@ -3653,9 +3663,30 @@ JSON on stdout, one document in place of the one it would have printed:
 {"error":{"kind":"refused","message":"no branch feature/none","next":["sluice branch create feature/none --from main","sluice overview"]}}
 ```
 
-`kind` is `refused` (exit `2`), `not_found` (exit `1`) or `internal`
-(exit `3`, with the cause on stderr as well). `next` holds the commands
+`kind` says why:
+
+| `kind` | exit | meaning |
+|---|---|---|
+| `refused` | `2` | sluice won't do what it was asked |
+| `claimed` | `7` | only the submitter of a claimed worktree or branch submits it |
+| `not_found` | `1` | what it was asked about doesn't exist |
+| `unanswered` | `3` | a push that the command made got no answer, and the remote may hold it all the same |
+| `internal` | `3` | sluice itself failed, a push that the remote refused among it |
+
+The cause of an exit `3` is on stderr as well. `next` holds the commands
 that move it on, and is empty when there are none.
+
+An `unanswered` error also names the `ref` that was pushed to and the
+`head` that the remote may hold there:
+
+```json
+{"error":{"head":"4f1c2aa…","kind":"unanswered","message":"pushing refs/sluice/heads/4f1c2aa… to origin failed: error: RPC failed; HTTP 502; the push went unanswered, and origin has no refs/sluice/heads/4f1c2aa…; origin may hold refs/sluice/heads/4f1c2aa… at 4f1c2aa… all the same","next":[],"ref":"refs/sluice/heads/4f1c2aa…"}}
+```
+
+A `sluice submit` that ends so hasn't submitted its work. Run the same
+submit again: it makes nothing twice, whether or not the first push
+reached the remote. Where the remote holds what was pushed when sluice
+reads it back, the push was made, and the submit goes on with no error.
 
 The smaller commands print one line each under `--json`, and anything
 else they say goes to stderr:

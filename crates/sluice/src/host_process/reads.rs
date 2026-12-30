@@ -115,15 +115,19 @@ pub fn resolve(folder: &Path) -> Result<PathBuf, String> {
 /// standard error, and as a JSON document on standard output where the
 /// client asked for JSON, as `main` gave them.
 pub fn failed(words: &str, json: bool) -> Output {
-    let stdout = match json {
-        true => format!(
-            "{}\n",
-            crate::told::document(crate::told::Kind::Internal, words, &[])
-        ),
-        false => String::new(),
-    };
+    let doc = crate::told::document(crate::told::Kind::Internal, words, &[]);
+    failed_with(words, json.then_some(doc))
+}
+
+/// [`failed`] of the error `e` that ended a command, its document as
+/// [`crate::told::failure`] tells it.
+pub fn failed_by(e: &anyhow::Error, json: bool) -> Output {
+    failed_with(&format!("{e:#}"), json.then(|| crate::told::failure(e)))
+}
+
+fn failed_with(words: &str, doc: Option<serde_json::Value>) -> Output {
     Output {
-        stdout,
+        stdout: doc.map(|doc| format!("{doc}\n")).unwrap_or_default(),
         stderr: vec![format!("sluice: {words}")],
         code: crate::INTERNAL,
         pass: None,
