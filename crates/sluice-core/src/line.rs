@@ -659,14 +659,32 @@ impl Line {
         &self,
         mut pick: impl FnMut(Event) -> Option<T>,
     ) -> Result<Option<T>> {
+        self.logged(true, |line| pick(line.event))
+    }
+
+    /// What `pick` gives of the first of the log's lines, as read, that it
+    /// gives anything of: the newest first where `newest`, and the oldest
+    /// first otherwise.
+    pub(crate) fn logged<T>(
+        &self,
+        newest: bool,
+        mut pick: impl FnMut(LogLine) -> Option<T>,
+    ) -> Result<Option<T>> {
         let Some(bytes) = self.original.get(LOG_FILE) else {
             return Ok(None);
         };
-        let text = std::str::from_utf8(bytes)?;
-        for l in text.lines().rev().filter(|l| !l.trim().is_empty()) {
+        let mut lines = std::str::from_utf8(bytes)?.lines();
+        while let Some(l) = if newest {
+            lines.next_back()
+        } else {
+            lines.next()
+        } {
+            if l.trim().is_empty() {
+                continue;
+            }
             let line: LogLine = serde_json::from_str(l)
                 .with_context(|| format!("reading {}'s {LOG_FILE}", self.branch))?;
-            if let Some(picked) = pick(line.event) {
+            if let Some(picked) = pick(line) {
                 return Ok(Some(picked));
             }
         }

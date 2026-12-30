@@ -261,15 +261,15 @@ pub enum SubmitRefusal {
         behind: bool,
     },
     /// The head's work is a branch that follows the branch submitted to and
-    /// holds a take of it open: the branch's own submission to its base is
+    /// holds a take of it under test: the branch's own submission to its base is
     /// taken once the take is decided
-    /// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+    /// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`).
     TakeOpen {
         /// The branch whose work the head is.
         branch: String,
         /// The branch submitted to, which it follows.
         base: String,
-        /// Its open takes of `base`, in its order of submission.
+        /// Its takes of `base` under test, in its order of submission.
         takes: Vec<OpenTake>,
     },
     /// The head is the base that the branch submitted to follows, and that
@@ -1165,11 +1165,11 @@ impl Sluice<'_> {
         Ok(Some(Ok(accepted)))
     }
 
-    /// Read which takes of `base` the work of each of `heads` holds open
-    /// ([`Sluice::takes_open`]).
+    /// Read which takes of `base` the work of each of `heads` holds under test
+    /// ([`Sluice::takes_under_test`]).
     fn read_takes(&self, base: &str, heads: &mut [queue::Head]) -> Result<()> {
         for head in heads {
-            head.takes = self.takes_open(&head.session.from.worktree, base)?;
+            head.takes = self.takes_under_test(&head.session.from.worktree, base)?;
         }
         Ok(())
     }
@@ -3327,6 +3327,15 @@ mod tests {
             &self,
             _: sluice_seams::RunKind,
             _: &str,
+            _: &sluice_seams::DeclaredCost,
+        ) -> Result<Option<sluice_seams::Part>> {
+            unreachable!("a submit runs nothing")
+        }
+
+        fn hold_take(
+            &self,
+            _: &str,
+            _: &sluice_seams::GoesLast,
             _: &sluice_seams::DeclaredCost,
         ) -> Result<Option<sluice_seams::Part>> {
             unreachable!("a submit runs nothing")

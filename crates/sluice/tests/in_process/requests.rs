@@ -7168,7 +7168,7 @@ impl Following {
     }
 }
 
-/// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+/// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`:
 /// `bolt/x`'s pull request is under test on `main`, which landed another
 /// submission. The take of that landing waits, where a check of `bolt/x`
 /// reads it and where none does, so that it would land beside; and where
@@ -7207,7 +7207,7 @@ fn a_take_waits_while_its_branchs_pull_request_is_queued() {
     }
 }
 
-/// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+/// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`:
 /// `bolt/x`'s pull request lands on `main` while its take waits, and the
 /// next round of `bolt/x` withdraws the take for that landing.
 #[test]
@@ -7228,7 +7228,7 @@ fn a_pull_requests_landing_withdraws_the_take_that_waits() {
     });
 }
 
-/// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
+/// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`:
 /// `bolt/x`'s pull request is blamed on `main` while its take waits, and
 /// the next round of `bolt/x` forms the take.
 #[test]

@@ -176,6 +176,24 @@ more, the room that frees goes by turns. After a submission's run takes
 room a waiting agent's run could have taken, the next such room is the
 agent's.
 
+Among submissions' runs, the room that frees goes to the repository with
+the fewest runs under test on the host, and among equals to the one that
+waited longest.
+
+After a landing, sluice makes a take to bring each branch up to date with
+[the branch it follows](/reference/configuration/#follow_base). Nobody
+waits for that take, so its run goes last on the whole host, after
+agents' runs too. It starts at once where the host has room to
+spare. It takes its turn like any other as soon as somebody submits work
+to its branch. A take that you asked for has its turn from the start.
+
+A take doesn't wait for ever. Once an hour has passed since the first
+landing that its branch lacks, each second part of the host's room that
+frees goes to such a take, the one that waited longest first. A newer
+landing doesn't start that hour again. [`sluice
+status`](/reference/commands/#worktrees-sluice-holds) lists the runs that
+wait, in their order, and says why each one waits.
+
 sluice reads nothing of how busy the host is. What runs beside it, the
 agents' sessions among it, is yours to leave room for when you set
 `cores` and `memory`. On a host that gives sluice all its cores and
