@@ -422,6 +422,18 @@ fn until_group_gone(pgid: i32) {
     }
 }
 
+/// The process `pid` has ended, as a release that has returned left it: the
+/// release returns once it reads so, by this same read, and waits for no
+/// parent to reap it. So one that the release passed over fails the test at
+/// once, with no wait.
+fn assert_ended(pid: i32) {
+    assert_eq!(
+        sluice::protect::started(pid),
+        None,
+        "the release left the process {pid} running"
+    );
+}
+
 /// A preview's command that ends well and leaves a server behind in a
 /// session of its own: the server runs until the release, which ends it
 /// (`a-release-ends-everything-started-in-its-place@982f76710ebc`).
@@ -452,7 +464,7 @@ fn a_previews_release_ends_a_server_in_a_session_of_its_own() {
         let server = number(&named);
         assert!(!group_gone(server), "the server ended with its command");
         r.release_keeping("p1").unwrap();
-        until_group_gone(server);
+        assert_ended(server);
         assert!(place.join("released").exists(), "the release command ran");
         // Its number is let go: nothing of the test's is ended by it.
         std::fs::remove_file(&named).unwrap();
@@ -542,7 +554,7 @@ fn a_previews_release_ends_a_later_server_by_its_mark_alone() {
         let r = runs(&kit, &dir);
         let left = leaves_a_later_server(&r, "p1", &dir.join("place"), Some("a-preview"));
         r.release_keeping("p1").unwrap();
-        until_group_gone(number(&left.0));
+        assert_ended(number(&left.0));
         // Its number is let go: nothing of the test's is ended by it.
         std::fs::remove_file(&left.0).unwrap();
         r.remove("p1").unwrap();
@@ -566,10 +578,10 @@ fn a_release_ends_a_later_server_by_its_runs_mark_alone() {
         let of_run = leaves_a_later_server(&r, &run, &worktree, None);
         let of_check = leaves_a_later_server(&r, candidate, &dir.join("place"), None);
         r.remove(candidate).unwrap();
-        until_group_gone(number(&of_check.0));
+        assert_ended(number(&of_check.0));
         assert!(!group_gone(number(&of_run.0)), "the worktree's ended");
         r.remove_all(&session).unwrap();
-        until_group_gone(number(&of_run.0));
+        assert_ended(number(&of_run.0));
         // Their numbers are let go: nothing of the test's is ended by them.
         for left in [&of_check, &of_run] {
             std::fs::remove_file(&left.0).unwrap();
@@ -613,7 +625,7 @@ fn a_candidates_release_ends_the_server_its_check_left_and_no_others() {
         for (at, name) in names.iter().enumerate() {
             let (place, named, _, server) = &started[at];
             r.remove(name).unwrap();
-            until_group_gone(*server);
+            assert_ended(*server);
             assert!(place.join("released").exists(), "the release command ran");
             // Its number is let go: nothing of the test's is ended by it.
             std::fs::remove_file(named).unwrap();
@@ -672,7 +684,7 @@ fn a_worktrees_release_ends_what_its_agents_commands_left_and_no_persons() {
         r.remove_all_with(&name, ReleaseWith::Fresh(Some(fresh)))
             .unwrap();
         for (named, _, server) in &servers {
-            until_group_gone(*server);
+            assert_ended(*server);
             // Its number is let go: nothing of the test's is ended by it.
             std::fs::remove_file(named).unwrap();
         }
