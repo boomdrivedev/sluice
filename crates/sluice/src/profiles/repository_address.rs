@@ -14,7 +14,9 @@
 //! the text as the settings hold it, as git makes them.
 //!
 //! An SSH address that git goes to is named by the host that `ssh -G` prints
-//! for it, which connects to nothing.
+//! for it, which connects to nothing. An IP address and this computer's own
+//! name are the name of no forge, so an SSH address at one is refused
+//! (`an-ssh-address-is-named-by-the-host-that-ssh-says@5447ea4f540e`).
 
 use std::collections::BTreeMap;
 
@@ -505,8 +507,18 @@ impl Named {
                 asked.host
             )
         })?;
-        let alias = !asked.host.eq_ignore_ascii_case(&host);
-        if alias && !is_ip(&asked.host) && names_no_forge(&host) {
+        let written = asked.host.trim_end_matches('.');
+        let alias = !written.eq_ignore_ascii_case(&host);
+        if names_no_forge(&host) && !alias {
+            bail!(
+                "an SSH address of this repository is at `{host}`, which names no forge: \
+                 another computer can have another server there. A signed address cannot be \
+                 changed later, so this computer signs no result of this repository and counts \
+                 none. Write the forge's name in place of `{0}`",
+                asked.host
+            );
+        }
+        if names_no_forge(&host) {
             bail!(
                 "your SSH settings say that `{0}` is `{host}`, which names no forge: another \
                  computer can have another server there. A signed address cannot be changed \
@@ -525,12 +537,16 @@ impl Named {
     }
 
     /// The repository that `url` names by its text alone, with nothing asked
-    /// of ssh; refused where git takes no such host.
+    /// of ssh; refused where git takes no such host, and where the text names
+    /// no forge, since ssh alone can say its name then.
     fn written(url: &str) -> Result<Named> {
         let Some((asked, path)) = SshHost::of(url) else {
             return Ok(Named::of_text(url));
         };
         asked.checked()?;
+        if names_no_forge(&asked.host) {
+            bail!("`{}` names no forge", asked.host);
+        }
         let port = asked.port.as_deref().map_or(Ok(22), str::parse)?;
         Ok(Named::at(asked.host.to_ascii_lowercase(), port, &path))
     }
@@ -568,17 +584,11 @@ impl Named {
     }
 }
 
-/// Whether `host`, as a remote writes it, is an IP address.
-fn is_ip(host: &str) -> bool {
-    let unzoned = host.split('%').next().unwrap_or(host);
-    unzoned.parse::<std::net::IpAddr>().is_ok()
-}
-
-/// Whether `host`, as ssh says it, is an IP address or this computer's own
-/// name, as the address that is signed would read it: `127.1` is an IP address
-/// there too.
+/// Whether `host`, as ssh says it or as a remote writes it, is an IP address or
+/// this computer's own name, as the address that is signed would read it:
+/// `127.1` is an IP address there too.
 fn names_no_forge(host: &str) -> bool {
-    match url::Host::parse(host) {
+    match url::Host::parse(host.trim_end_matches('.')) {
         Ok(url::Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
         Ok(_) => true,
         // An IPv6 address has no brackets here, and no name has a colon.
