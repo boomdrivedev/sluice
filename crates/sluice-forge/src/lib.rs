@@ -66,10 +66,6 @@ pub struct Pull {
     pub body: String,
     /// Who opened it.
     pub author: String,
-    /// Whether a person opened it: not a bot, nor an author GitHub no
-    /// longer names.
-    #[serde(default)]
-    pub by_person: bool,
     pub draft: bool,
     pub open: bool,
     /// The revision of its head.
@@ -196,6 +192,13 @@ impl Timeline {
     pub fn readied(&self) -> Vec<DateTime<Utc>> {
         let ready = self.acts.iter().filter(|a| a.did == Did::Ready);
         ready.map(|a| a.at).collect()
+    }
+
+    /// When sluice's app marked it ready for review, oldest first: only a
+    /// submit does.
+    pub fn readied_by_app(&self) -> Vec<DateTime<Utc>> {
+        let ready = |a: &&TimelineAct| a.did == Did::Ready && a.by == By::App;
+        self.acts.iter().filter(ready).map(|a| a.at).collect()
     }
 
     /// Whether it holds every act made since `at`.

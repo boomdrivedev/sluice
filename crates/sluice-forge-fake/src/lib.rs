@@ -63,12 +63,6 @@ pub const PERSON: &str = "person";
 /// How a bot's login ends, as GitHub's REST API gives it.
 const BOT_SUFFIX: &str = "[bot]";
 
-/// Whether `author` is a person's login: neither sluice's nor another
-/// bot's, nor the empty one of an author GitHub no longer names.
-fn is_person(author: &str) -> bool {
-    !author.is_empty() && author != LOGIN && !author.ends_with(BOT_SUFFIX)
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Held {
     pub next: u64,
@@ -209,6 +203,8 @@ struct Failing {
     query: bool,
     /// Each post of a check run or a comment, and each edit of one.
     posts: bool,
+    /// Each post of a check run whose name begins so.
+    named: Option<String>,
     /// The pull requests whose head moves while the query reads them.
     moving: std::collections::BTreeSet<u64>,
 }
@@ -335,6 +331,12 @@ impl FileForge {
         self.failing.lock().unwrap().posts = refuse;
     }
 
+    /// Refuse each post of a check run whose name begins with `name`, or,
+    /// with `None`, take them again.
+    pub fn refuse_posts_named(&self, name: Option<&str>) {
+        self.failing.lock().unwrap().named = name.map(str::to_string);
+    }
+
     /// The head of pull request `n` moves while the query of every pull
     /// request reads its lists, or stands again.
     pub fn moves_while_read(&self, n: u64, moves: bool) {
@@ -449,7 +451,6 @@ impl FileForge {
                 title: head_ref.into(),
                 body: String::new(),
                 author: author.into(),
-                by_person: is_person(author),
                 draft,
                 open: true,
                 head: head.into(),
@@ -799,6 +800,10 @@ impl Forge for FileForge {
         posting: &Posting,
     ) -> Result<u64> {
         self.posting()?;
+        let refused = self.failing.lock().unwrap().named.clone();
+        if refused.is_some_and(|r| name.starts_with(&r)) {
+            bail!("GitHub answered 422 Unprocessable Entity");
+        }
         self.change(|h| {
             let id = match existing {
                 Some(id) => id,

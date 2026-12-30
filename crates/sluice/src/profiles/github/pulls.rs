@@ -58,8 +58,8 @@ use sluice_seams::{
 use super::acts::Acting;
 use super::app::Repo;
 use super::forge::{
-    approvals, Check, Forge, Lists, Posted, Posting, Pull, Request, Review, Standing, Status,
-    SLUICE_CHECK,
+    approvals, approving, By, Check, Did, Forge, Lists, Posted, Posting, Pull, Request, Review,
+    Standing, Status, Timeline, SLUICE_CHECK,
 };
 use super::kept::{Follow, Kept, Reading, Readings};
 use super::render;
@@ -79,13 +79,138 @@ pub fn number(worktree: &str) -> Option<u64> {
     worktree.strip_prefix("pull/")?.parse().ok()
 }
 
+/// How the name of the check that holds a submit's word begins, before the
+/// branch it offers its head into.
+const SUBMIT_CHECK: &str = "sluice / submit into ";
+
+/// Where the block that carries a submit's word opens in its check's
+/// summary, an HTML comment GitHub's Markdown hides.
+const SUBMIT_BLOCK: &str = "<!-- sluice:submit ";
+
+/// What a submit's check and its text say of a submitter whose only name
+/// the public may not read.
+const BY_NOBODY: &str = "submitted on one of the team's computers";
+
+/// A submit's word, as sluice's check on the head submitted holds it: what
+/// each host that takes the branch's pull requests in reads it by, and
+/// nothing else
+/// (`a-ready-pull-request-is-its-persons-standing-offer@5b5666c28e93`).
+/// Everybody who can read the repository reads it, so it names no host.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct SubmitRecord {
+    head: String,
+    into: String,
+    /// Who submitted, by [`public_name`].
+    by: Option<String>,
+    priority: i64,
+    /// Its place in the group act that submitted it.
+    group: Option<GroupPlace>,
+    /// Whether it offers the head: `false` for one of a group act that was
+    /// not taken, whose record binds its group alone.
+    offers: bool,
+}
+
+/// A place in a group act: the act's token, and place `place` of `of`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct GroupPlace {
+    id: String,
+    place: usize,
+    of: usize,
+}
+
+impl SubmitRecord {
+    /// The check that holds a submit's word for a head into `branch`.
+    fn check(branch: &str) -> String {
+        format!("{SUBMIT_CHECK}{branch}")
+    }
+
+    /// The record as its check: ended neutral, so it counts as a pass of
+    /// nothing, its `>` escaped so that no field ends the comment.
+    fn posting(&self) -> Posting {
+        let title = match &self.by {
+            Some(by) => format!("submitted by {by}"),
+            None => BY_NOBODY.to_string(),
+        };
+        let who = match &self.by {
+            Some(by) => format!("Submitted by {by}"),
+            None => "Submitted on one of the team's computers".to_string(),
+        };
+        let what = match self.offers {
+            true => format!("{who}, which offers this commit into {}.", self.into),
+            false => format!(
+                "{who} as one of a group that was not taken, so it offers this commit to \
+                 nobody: submit the group again, or have each of its pull requests approved."
+            ),
+        };
+        let fields = serde_json::to_string(self)
+            .unwrap_or_default()
+            .replace('>', "\\u003e");
+        Posting {
+            status: Status::Neutral,
+            title,
+            summary: format!(
+                "{what} It counts as a pass of nothing.\n\n{SUBMIT_BLOCK}{fields} -->"
+            ),
+            text: None,
+        }
+    }
+
+    /// The record of a submit of `head` into `branch` among `posted`, the
+    /// check runs of sluice's app on that head by name. One of another head
+    /// or branch, one that does not parse, and one whose priority or place
+    /// no submit can name, is none.
+    fn of(posted: &BTreeMap<String, Posted>, head: &str, branch: &str) -> Option<SubmitRecord> {
+        let posting = &posted.get(&SubmitRecord::check(branch))?.posting;
+        let summary = &posting.summary;
+        let rest = &summary[summary.rfind(SUBMIT_BLOCK)? + SUBMIT_BLOCK.len()..];
+        let record: SubmitRecord = serde_json::from_str(&rest[..rest.find(" -->")?]).ok()?;
+        let placed = record
+            .group
+            .as_ref()
+            .is_none_or(|g| (1..=g.of).contains(&g.place));
+        (posting.status == Status::Neutral
+            && record.head == head
+            && record.into == branch
+            && record.priority.unsigned_abs() <= sluice_core::told::MOST.unsigned_abs()
+            && placed)
+            .then_some(record)
+    }
+}
+
+/// `agent` as what everybody reads may name it: nothing where it is an
+/// e-mail address, a path, or the name of one of `hosts`, with its domain
+/// or without. A slash alone makes no path, since a submitter with no name
+/// of its own goes by its branch.
+fn public_name(agent: &str, hosts: &[&str]) -> Option<String> {
+    let agent = agent.trim();
+    let part = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace());
+    let address = agent.char_indices().any(|(i, c)| {
+        c == '@' && part(agent[..i].chars().next_back()) && part(agent[i + 1..].chars().next())
+    });
+    let mut chars = agent.chars();
+    let (first, second) = (chars.next(), chars.next());
+    let path = matches!(first, Some('/' | '~' | '\\'))
+        || first == Some('.') && agent.contains(['/', '\\'])
+        || first.is_some_and(|c| c.is_ascii_alphabetic()) && second == Some(':')
+        || agent.to_ascii_lowercase().starts_with("file:");
+    let short = |name: &str| {
+        let name = name.trim().to_lowercase();
+        name.split('.').next().unwrap_or_default().to_string()
+    };
+    let computer = hosts
+        .iter()
+        .any(|h| !short(h).is_empty() && short(h) == short(agent));
+    (!agent.is_empty() && !address && !path && !computer).then(|| agent.to_string())
+}
+
 /// The line `submit` writes in the body of a pull request it opens,
-/// naming the agent whose work it is.
+/// naming the agent whose work it is, for a reader: nothing decides by it.
 fn marker(agent: &str) -> String {
     format!("<!-- sluice: agent={agent} -->")
 }
 
-/// The agent a pull request's body names, if any.
+/// The agent a pull request's body names, if any, as a reader finds it.
+#[cfg(test)]
 fn marked_agent(body: &str) -> Option<String> {
     body.lines().find_map(|l| {
         l.trim()
@@ -104,9 +229,9 @@ fn priority_marker(priority: i64) -> Option<String> {
     (priority != 0).then(|| format!("{PRIORITY_MARK}{priority} -->"))
 }
 
-/// The priority a pull request's body names, which its submission takes in
-/// the queue; 0 where it names none, as one a person opened by hand, or one
-/// that no submit can name.
+/// The priority a pull request's body names, as a reader finds it; 0 where
+/// it names none, or one that no submit can name.
+#[cfg(test)]
 fn marked_priority(body: &str) -> i64 {
     body.lines()
         .find_map(|l| {
@@ -132,22 +257,21 @@ fn unmarked(text: &str) -> String {
 }
 
 /// `body` naming `agent` and `priority` and, with `group`, marked one of
-/// that group, in place of any agent, priority and group it named.
-fn with_marks(body: &str, agent: &str, priority: i64, group: Option<&Group>) -> String {
+/// that group, in place of any agent, priority and group it named. An agent
+/// the public may not read is named nowhere.
+fn with_marks(body: &str, agent: Option<&str>, priority: i64, group: Option<&Group>) -> String {
     let kept = unmarked(body);
-    let mut marks = marker(agent);
-    if let Some(p) = priority_marker(priority) {
-        marks.push('\n');
-        marks.push_str(&p);
-    }
-    if let Some(g) = group {
-        marks.push('\n');
-        marks.push_str(&g.marker());
-    }
-    if kept.is_empty() {
-        marks
-    } else {
-        format!("{kept}\n\n{marks}")
+    let marks: Vec<String> = agent
+        .map(marker)
+        .into_iter()
+        .chain(priority_marker(priority))
+        .chain(group.map(Group::marker))
+        .collect();
+    let marks = marks.join("\n");
+    match (kept.is_empty(), marks.is_empty()) {
+        (true, _) => marks,
+        (false, true) => kept,
+        (false, false) => format!("{kept}\n\n{marks}"),
     }
 }
 
@@ -173,7 +297,7 @@ fn compare_address(repo: &Repo, branch: &str, head_ref: &str) -> String {
 /// in order as many as fit, the others counted.
 fn description(
     messages: &[String],
-    agent: &str,
+    agent: Option<&str>,
     priority: i64,
     group: Option<&Group>,
     compare: &str,
@@ -255,7 +379,9 @@ impl Group {
         )
     }
 
-    /// The group a pull request's body marks it one of, if any.
+    /// The group a pull request's body marks it one of, if any, as a
+    /// reader finds it.
+    #[cfg(test)]
     fn of(body: &str) -> Option<Group> {
         body.lines().find_map(|l| {
             let rest = l.trim().strip_prefix(GROUP_MARK)?.strip_suffix("-->")?;
@@ -299,11 +425,278 @@ fn delivered_marker(id: &str) -> String {
     format!("<!-- sluice: told={id} -->")
 }
 
+/// Who offered a pull request's head into its branch, and the priority it
+/// is queued at: a submit, or an approval by somebody who may push
+/// (`a-ready-pull-request-is-its-persons-standing-offer@5b5666c28e93`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Word {
+    /// `None` for a submit whose submitter the public may not read.
+    by: Option<String>,
+    priority: i64,
+}
+
+/// Why a pull request's latest submission left the queue at its head,
+/// without landing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// Somebody withdrew it, its own agent too; or nothing says otherwise.
+    Withdrawn,
+    /// It was blamed, timed out, or in conflict.
+    SentBack,
+    /// A person turned the request into a draft.
+    Drafted,
+    /// A person closed the request.
+    Closed,
+}
+
+/// A pull request's latest submission, once it left the queue at the
+/// request's head, and what was done to the request since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Left {
+    why: Why,
+    /// When it left: an approval after this second is one given since.
+    at: DateTime<Utc>,
+    /// Whether a submit marked the request ready since: only a submit
+    /// makes a ready mark of sluice's app.
+    submitted: bool,
+    /// Whether somebody who may push marked it ready since, where such a
+    /// mark brings it back.
+    readied: bool,
+}
+
+impl Left {
+    /// Whether what offered the head before the submission left offers it
+    /// still.
+    fn offered_still(&self) -> bool {
+        match self.why {
+            Why::Closed => true,
+            Why::Withdrawn => self.submitted,
+            Why::SentBack | Why::Drafted => self.submitted || self.readied,
+        }
+    }
+}
+
+/// The word a submit's `record` on the head gives, where it offers it and
+/// the request's latest submission, if it `left` at that head, did not end
+/// it.
+fn submitted_word(record: Option<&SubmitRecord>, left: Option<&Left>) -> Option<Word> {
+    record
+        .filter(|r| r.offers && left.is_none_or(Left::offered_still))
+        .map(|r| Word {
+            by: r.by.clone(),
+            priority: r.priority,
+        })
+}
+
+/// The approvals of `p`'s head that serve as its word: by those who may
+/// push, as many as the policy's `reviews` and one at least. An approval
+/// after the submission `left` is one more act of its reviewer; without
+/// one, none counts that the leaving ended.
+fn approvals_as_word<'a>(
+    p: &Pull,
+    reviews: &'a [Review],
+    needed: u32,
+    left: Option<&Left>,
+) -> Vec<&'a Review> {
+    let given = approving(reviews, &p.head);
+    let since = |l: &Left| {
+        let last = given.iter().filter_map(|r| r.submitted_at).max();
+        last.is_some_and(|t| t.trunc_subsecs(0) > l.at)
+    };
+    let stand = left.is_none_or(|l| l.offered_still() || since(l));
+    match stand && given.len() >= needed.max(1) as usize {
+        true => given,
+        false => Vec::new(),
+    }
+}
+
+/// The word of those who gave `given`, in the name of the last of them:
+/// `None` where the request's base changed, at `based`, after too many of
+/// them, since GitHub keeps a review through a new base. One of a group
+/// act that was not taken keeps the priority its act named, by `record`.
+fn approved_word(
+    given: &[&Review],
+    needed: u32,
+    based: Option<DateTime<Utc>>,
+    record: Option<&SubmitRecord>,
+) -> Option<Word> {
+    let mut given: Vec<&Review> = given
+        .iter()
+        .filter(|r| based.is_none_or(|b| r.submitted_at.is_some_and(|t| t > b)))
+        .copied()
+        .collect();
+    given.sort_by_key(|r| r.submitted_at);
+    let last = given
+        .last()
+        .filter(|_| given.len() >= needed.max(1) as usize)?;
+    Some(Word {
+        by: Some(last.user.clone()),
+        priority: record
+            .filter(|r| r.group.is_some() && !r.offers)
+            .map_or(0, |r| r.priority),
+    })
+}
+
+/// Why `e`, a submission of a pull request that left the queue at its head
+/// without landing, left it. Intake withdraws a request's submission as its
+/// own agent, as that agent itself does, so GitHub's timeline says whether a
+/// person drafted or closed the request: the last draft mark or close by
+/// anybody but sluice's app, after the submission was made and not after it
+/// left. A timeline that cannot be read, that names nobody, or that goes
+/// back less far says nothing, and the submission was withdrawn.
+fn why_left(
+    e: &Submission,
+    log: &[sluice_core::records::LogLine],
+    timeline: Option<&Timeline>,
+) -> Why {
+    if e.state != State::Withdrawn {
+        return Why::SentBack;
+    }
+    let made = DateTime::parse_from_rfc3339(&e.submitted).map(|t| t.with_timezone(&Utc));
+    let (Some(t), None, Ok(made), Some(left)) =
+        (timeline, withdrawn_by_another(e), made, removal(log, e.id))
+    else {
+        return Why::Withdrawn;
+    };
+    if !t.reaches(made) {
+        return Why::Withdrawn;
+    }
+    let taken_out = t.acts.iter().rev().find(|a| {
+        let at = a.at.trunc_subsecs(0);
+        a.did != Did::Ready && a.by != By::App && at >= made && at <= left
+    });
+    match taken_out {
+        Some(a) if a.by == By::Unnamed => Why::Withdrawn,
+        Some(a) if a.did == Did::Closed => Why::Closed,
+        Some(_) => Why::Drafted,
+        None => Why::Withdrawn,
+    }
+}
+
+/// What a pass makes of an open pull request that no submission of the
+/// queue holds at its head.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Judged {
+    /// What it lacks before sluice takes it, a word first; nothing once it
+    /// is ready to take.
+    missing: Vec<String>,
+    /// The word sluice takes it on, where it has one.
+    word: Option<Word>,
+    /// Whether sluice opened it and holds it as a draft for its next word,
+    /// whether or not GitHub shows it one yet.
+    held: bool,
+    /// Why its latest submission left at its head, where one did.
+    left: Option<Why>,
+    /// Whether an act after that leaving brought it back.
+    back: bool,
+}
+
+/// How the words on a pull request into `branch` name the ways to offer
+/// its head: `from` is the branch it is from, and `ours` whether sluice's
+/// app opened it. From a branch that sluice lands on, `landed_on`, a submit
+/// alone offers it.
+#[derive(Clone, Copy, Debug)]
+struct Way<'a> {
+    branch: &'a str,
+    from: &'a str,
+    ours: bool,
+    landed_on: bool,
+    /// Why its latest submission left at its head, where one did.
+    left: Option<Why>,
+}
+
+impl Way<'_> {
+    /// The submit that offers it, in the user's words.
+    fn submit(&self) -> String {
+        match self.landed_on {
+            true => format!("`sluice submit {} --head {}`", self.branch, self.from),
+            false => format!("`sluice submit {}` from `{}`", self.branch, self.from),
+        }
+    }
+
+    /// What brings back a request that sluice holds as a draft.
+    fn back(&self) -> String {
+        let submit = self.submit();
+        if self.landed_on {
+            return format!("Only the next {submit} submits it again.");
+        }
+        match self.left {
+            Some(Why::Withdrawn) => format!(
+                "The next {submit} submits it again. So does a new approval by somebody who may \
+                 push, once it is marked ready for review. {MARK_ALONE}"
+            ),
+            Some(_) => format!(
+                "The next {submit} submits it again. So does marking it ready for review, by \
+                 somebody who may push, or by anybody once somebody who may push approved it \
+                 again."
+            ),
+            None => format!(
+                "The next {submit} offers it. So does an approval of this commit by somebody who \
+                 may push, once the pull request is marked ready for review. A ready mark alone \
+                 does not offer the new head."
+            ),
+        }
+    }
+}
+
+/// What the words of a request held after a withdrawal end with, which a
+/// later pass knows them by.
+const MARK_ALONE: &str = "A ready mark alone does not.";
+
 /// What sluice knows of a pull request it read this round.
 #[derive(Clone)]
 struct Known {
     remote: String,
     pull: Pull,
+    /// Who offered its head, by the word sluice takes it on; `None` where
+    /// that word names nobody, and before it is read.
+    by: Option<String>,
+    /// Whether sluice lands on the branch it is from, once read.
+    landed_on: Option<bool>,
+}
+
+/// A pull request as a submit's act leaves it: at the head the act pushed,
+/// with the act's record on that head, the check that holds it, and the
+/// second from which a ready mark is the act's, where the request's last
+/// submission left the queue.
+#[derive(Clone)]
+struct Acted {
+    pull: Pull,
+    left: Option<DateTime<Utc>>,
+    record: SubmitRecord,
+    check: u64,
+}
+
+impl Acted {
+    /// Post the act's record again, as offering its head or not.
+    fn post(&self, forge: &dyn Forge, repo: &Repo, offers: bool) -> Result<()> {
+        let record = SubmitRecord {
+            offers,
+            ..self.record.clone()
+        };
+        let name = SubmitRecord::check(&record.into);
+        forge.post_named(
+            repo,
+            &record.head,
+            &name,
+            Some(self.check),
+            &record.posting(),
+        )?;
+        Ok(())
+    }
+
+    fn not_offered(&self) -> String {
+        not_offered(&self.pull.head_ref, &self.record.head)
+    }
+}
+
+/// What a submit says whose word GitHub refused after its head was pushed.
+fn not_offered(head_ref: &str, head: &str) -> String {
+    format!(
+        "{head_ref} was pushed at {} and is not offered, since GitHub refused sluice's record of \
+         the submit on it; the same submit again offers it",
+        Rev::new(head).short()
+    )
 }
 
 /// A pull request's entry, for posting its outcome on its head.
@@ -367,6 +760,9 @@ pub struct Pulls {
     /// them, by repository: one list that every branch reads its own from
     /// (`one-forge-read-per-repository-per-interval@b3b6757cea2d`).
     listings: Mutex<BTreeMap<String, Listing>>,
+    /// The login of sluice's app on each repository, once asked: who a
+    /// request that a submit opened is by.
+    login: Mutex<BTreeMap<String, String>>,
     /// The repositories listed this pass: a pass lists each once at most.
     listed_this_pass: Mutex<std::collections::BTreeSet<String>>,
     /// The branches taken in this pass. A branch taken in again starts a
@@ -449,7 +845,9 @@ impl Pulls {
 struct Seen {
     at: DateTime<Utc>,
     pull: Option<Pull>,
-    readied: Option<Vec<DateTime<Utc>>>,
+    /// Whether an act after its submission was sent back brings it back,
+    /// once asked.
+    again: Option<bool>,
     entry: Held,
 }
 
@@ -550,6 +948,7 @@ impl Pulls {
             away: Mutex::default(),
             kept_across: Mutex::default(),
             listings: Mutex::default(),
+            login: Mutex::default(),
             listed_this_pass: Mutex::default(),
             taken_this_pass: Mutex::default(),
         }
@@ -924,11 +1323,18 @@ impl Pulls {
         let mut latest = self.latest_of(s, branch, &open)?;
         let ours: Vec<&Pull> = pulls.iter().filter(|p| p.from_repo(&t.repo)).collect();
         for p in &ours {
-            self.known.locked().insert(
+            let mut known = self.known.locked();
+            let landed_on = known
+                .get(&place(p.number))
+                .filter(|k| k.pull.head == p.head)
+                .and_then(|k| k.landed_on);
+            known.insert(
                 place(p.number),
                 Known {
                     remote: t.remote.clone(),
                     pull: (*p).clone(),
+                    by: None,
+                    landed_on,
                 },
             );
         }
@@ -943,12 +1349,11 @@ impl Pulls {
                 .collect(),
         );
         // One query reads every open pull request whole, when their list
-        // changed, while one out of draft waits on its conditions, or when
-        // one has nothing kept; a draft, and one that waits for a submit, is
-        // read by the list alone.
+        // changed, while one out of draft waits on its conditions or for a
+        // word, or when one has nothing kept; a draft is read by the list
+        // alone.
         let asks = ours.iter().any(|p| {
             !p.draft
-                && !unsubmitted(p)
                 && (changed
                     || !kept.requests.contains_key(&p.number)
                     || waits(p, latest.get(&place(p.number)), &work.borrow()[&p.number]))
@@ -959,9 +1364,7 @@ impl Pulls {
                     let mut work = work.borrow_mut();
                     for q in &read {
                         if let Some(r) = work.get_mut(&q.pull.number) {
-                            read_whole(r, q, &t.conditions, |known| {
-                                self.drafted(forge, &t.repo, &q.pull, known)
-                            });
+                            read_whole(r, q);
                             if let Lists::Refused(why) = &q.lists {
                                 self.met(
                                     &place(q.pull.number),
@@ -1122,7 +1525,7 @@ impl Pulls {
                 continue;
             }
             let pull = self.known.locked().get(&place(*n)).map(|k| k.pull.clone());
-            if let Some(p) = pull.filter(|p| p.head == e.head.0 && submits(p).is_some()) {
+            if let Some(p) = pull.filter(|p| p.head == e.head.0) {
                 sent_back.push((p, e.clone()));
             }
         }
@@ -1140,18 +1543,30 @@ impl Pulls {
         let mut read: BTreeMap<u64, Reading> = BTreeMap::new();
         for (p, e) in &sent_back {
             let mut r = kept.requests.get(&p.number).cloned().unwrap_or_default();
-            let held = is_held(p, Some(e), &log, || {
-                timeline(forge, &t.repo, p.number, &mut r)
-            });
-            let held = match held {
-                Ok(held) => held,
+            // A request opened by hand is no draft of sluice's, and one that a
+            // submit marked ready since is offered again.
+            let mut taken_again = || -> Result<bool> {
+                if !self.opened_by_sluice(forge, &t.repo, p)? {
+                    return Ok(true);
+                }
+                let readied = match r.readied.take() {
+                    Some(readied) => readied,
+                    None => forge
+                        .timeline(&t.repo, p.number)
+                        .with_context(|| format!("reading {}'s timeline", place(p.number)))?
+                        .readied_by_app(),
+                };
+                let again = readied_since(&readied, acts_from(&log, e));
+                r.readied = Some(readied);
+                Ok(again)
+            };
+            match taken_again() {
+                Ok(false) => {}
+                Ok(true) => continue,
                 Err(e) => {
                     self.met(&place(p.number), format!("{e:#}"));
                     continue;
                 }
-            };
-            if !held {
-                continue;
             }
             if !p.draft {
                 match forge.set_draft(&t.repo, p.number, true) {
@@ -1166,7 +1581,14 @@ impl Pulls {
                 }
             }
             let queue = queue_at(&self.peer.name, Some(e), &status);
-            let shown = waiting(branch, submits(p), &[NEXT_SUBMIT.to_string()], None, queue);
+            let way = Way {
+                branch,
+                from: &p.head_ref,
+                ours: true,
+                landed_on: self.landed_on(p),
+                left: Some(Why::SentBack),
+            };
+            let shown = waiting(&way, &[NEXT_SUBMIT.to_string()], None, queue);
             let report = s.verdict_of(branch, e.id)?;
             let showed = self.show_report(
                 forge,
@@ -1429,15 +1851,31 @@ impl Pulls {
         // from its submission at that head, if any.
         let at = latest.filter(|e| e.head.0 == p.head);
         let queue = || queue_at(&self.peer.name, at, status);
-        // A submit's pull request whose submission left the queue without
-        // landing waits for its submitter's act, a submit or a person's
-        // ready mark, at or after the second it left: whatever its head, no
-        // round submits it in its agent's name before then.
-        let from = submits(p);
-        let held = is_held(p, latest, log, || timeline(forge, &t.repo, p.number, r))?;
+        match at.map(|e| (e, e.state)) {
+            Some((e, State::Landed)) => {
+                return Ok(outcome_shown(branch, &Outcome::of(e)?, names, queue()).into())
+            }
+            Some((_, State::Withdrawn | State::Failed | State::Conflict)) | None => {}
+            // Its outcome's comment names the ways back, whichever they are.
+            Some((e, _)) => {
+                let _ = self.lands_on(s, pushed, p);
+                return Ok(queue_shown(branch, e, status, names, queue()).into());
+            }
+        }
+        // No round submits it, in anybody's name, before its head has a
+        // word, whoever opened it
+        // (`sluice-submits-in-a-submitters-name-only-on-that-submitters-act@b495bd37f45c`).
+        let judged = self.judge(s, forge, t, pushed, branch, p, latest, log, r)?;
+        let mut way = Way {
+            branch,
+            from: &p.head_ref,
+            ours: judged.held,
+            landed_on: self.landed_on(p),
+            left: judged.left,
+        };
         // Its draft shows the hold, and is not the hold: one GitHub
         // refuses holds it all the same, and the next pass tries again.
-        if held && !p.draft {
+        if judged.held && !p.draft {
             if let Err(e) = forge.set_draft(&t.repo, p.number, true) {
                 self.met(
                     &place(p.number),
@@ -1447,59 +1885,22 @@ impl Pulls {
                 );
             }
         }
-        // Who withdrew a hand-opened pull request, when it was someone other
-        // than its own agent: it rests as one sent back does, and only its
-        // person's act, a new head or a ready mark, offers it again.
-        let mut rests = None;
-        if let Some(e) = at {
-            match e.state {
-                State::Withdrawn => {
-                    if let Some(by) = withdrawn_by_another(e).filter(|_| from.is_none()) {
-                        if !retried_by_hand(p, log, e.id, || timeline(forge, &t.repo, p.number, r))
-                            .with_context(|| format!("reading {here}'s timeline"))?
-                        {
-                            rests = Some(by);
-                        }
-                    }
-                }
-                State::Landed => {
-                    return Ok(outcome_shown(branch, &Outcome::of(e)?, names, queue()).into())
-                }
-                State::Failed | State::Conflict => {
-                    // Sent back: one opened by hand is submitted again only
-                    // once it is marked ready for review after it was sent
-                    // back; a submit's, once it is no longer held.
-                    let retried = match from {
-                        Some(_) => !held,
-                        None => {
-                            retried_by_hand(p, log, e.id, || timeline(forge, &t.repo, p.number, r))
-                                .with_context(|| format!("reading {here}'s timeline"))?
-                        }
-                    };
-                    if !retried {
-                        let outcome = Outcome::of(e)?;
-                        if let Some(body) = comment(branch, &outcome, names, from) {
-                            let id = format!("{}:{}", e.id, e.state.word());
-                            self.comment_once(forge, &t.repo, p.number, &id, &body, r)?;
-                        }
-                        if !held {
-                            return Ok(outcome_shown(branch, &outcome, names, queue()).into());
-                        }
-                    }
-                }
-                _ => return Ok(queue_shown(branch, e, status, names, queue()).into()),
+        if let Some(e) = at.filter(|e| e.state != State::Withdrawn && !judged.back) {
+            let outcome = Outcome::of(e)?;
+            way.ours = judged.held || self.opened_by_sluice(forge, &t.repo, p)?;
+            if let Some(body) = comment(&way, &outcome, names) {
+                let id = format!("{}:{}", e.id, e.state.word());
+                self.comment_once(forge, &t.repo, p.number, &id, &body, r)?;
+            }
+            if !judged.held {
+                return Ok(outcome_shown(branch, &outcome, names, queue()).into());
             }
         }
         // Waiting: what is missing, and where it would land now. One of a
         // group waits for its group whole, and is taken only with it.
-        let missing = if held {
-            vec![NEXT_SUBMIT.to_string()]
-        } else if let Some(by) = rests {
-            vec![format!("{WITHDRAWN_BY}{}", withdrawer(by))]
-        } else if let Some(g) = group {
-            g.missing.clone()
-        } else {
-            self.conditions(forge, t, p, r)?
+        let missing = match group {
+            Some(g) if !judged.held => g.missing.clone(),
+            _ => judged.missing.clone(),
         };
         // A waiting pull request needs its head only for its forecast, and
         // is shown waiting without one; one missing nothing is not
@@ -1507,20 +1908,25 @@ impl Pulls {
         if let Err(e) = self.fetch_head(pushed, p) {
             return Ok(Considered {
                 shown: (p.draft || !missing.is_empty() || group.is_some()).then(|| match group {
-                    Some(g) => waiting_in_group(branch, from, &missing, g, None, queue()),
-                    None => waiting(branch, from, &missing, None, queue()),
+                    Some(g) => waiting_in_group(&way, &missing, g, None, queue()),
+                    None => waiting(&way, &missing, None, queue()),
                 }),
                 failed: Some(e),
             });
         }
         if missing.is_empty() && group.is_none() {
-            // Its landing names the request's work by its title, and its
-            // place in the queue is by the priority its submit named.
+            // Its submission is in the name of who offered it, at the
+            // priority they named; its landing names the request's work by
+            // its title.
+            let word = judged
+                .word
+                .ok_or_else(|| anyhow!("{here} lacks nothing and has no word"))?;
+            self.offered_by(p, &word);
             let accepted = s.submit(&SubmitRequest {
                 head: SubmitHead::Worktree(place(p.number)),
                 branch: branch.into(),
                 after: Vec::new(),
-                priority: marked_priority(&p.body),
+                priority: word.priority,
                 subject: Some(p.title.clone()),
                 trace: None,
                 // A pull request's submission carries no drive, as it carries no
@@ -1574,8 +1980,7 @@ impl Pulls {
                     queued(branch, &named, queue)
                 }
                 Err(refused) => waiting(
-                    branch,
-                    from,
+                    &way,
                     &[format!("refused: {}", refusal_word(&refused))],
                     None,
                     queue(),
@@ -1586,8 +1991,8 @@ impl Pulls {
         // request do.
         if let Some(forecast) = r.forecast.clone() {
             return Ok(match group {
-                Some(g) => waiting_in_group(branch, from, &missing, g, Some(forecast), queue()),
-                None => waiting(branch, from, &missing, Some(forecast), queue()),
+                Some(g) => waiting_in_group(&way, &missing, g, Some(forecast), queue()),
+                None => waiting(&way, &missing, Some(forecast), queue()),
             }
             .into());
         }
@@ -1624,39 +2029,398 @@ impl Pulls {
         };
         r.forecast = Some(forecast.clone());
         Ok(match group {
-            Some(g) => waiting_in_group(branch, from, &missing, g, Some(forecast), queue()),
-            None => waiting(branch, from, &missing, Some(forecast), queue()),
+            Some(g) => waiting_in_group(&way, &missing, g, Some(forecast), queue()),
+            None => waiting(&way, &missing, Some(forecast), queue()),
         }
         .into())
     }
 
-    /// What pull request `p` lacks before sluice takes it, as `r` keeps it
-    /// while it stands and lacks nothing; read again otherwise, since
-    /// another system's check moves nothing GitHub lists. One that waits for
-    /// a submit is read no further, whatever `r` keeps of it.
-    fn conditions(
+    /// Whether sluice's app opened pull request `p`, which says that a
+    /// submit did; nothing in its description says it.
+    fn opened_by_sluice(&self, forge: &dyn Forge, repo: &Repo, p: &Pull) -> Result<bool> {
+        let kept = self.login.locked().get(&repo.to_string()).cloned();
+        let login = match kept {
+            Some(login) => login,
+            None => {
+                let login = forge.login(repo)?;
+                self.login.locked().insert(repo.to_string(), login.clone());
+                login
+            }
+        };
+        Ok(p.author == login)
+    }
+
+    /// Whether `p` is from a branch that sluice lands on, as a bolt's is:
+    /// that branch's policy at the request's head names it. Its head is
+    /// fetched where it is not here.
+    fn lands_on(&self, s: &Sluice<'_>, pushed: &dyn ForgeRefs, p: &Pull) -> Result<bool> {
+        let here = place(p.number);
+        let known = self.known.locked().get(&here).and_then(|k| k.landed_on);
+        if let Some(landed_on) = known {
+            return Ok(landed_on);
+        }
+        let head = self.fetch_head(pushed, p)?;
+        let landed_on = s.rules_in_force(&p.head_ref, &head)?.is_some();
+        if let Some(k) = self.known.locked().get_mut(&here) {
+            k.landed_on = Some(landed_on);
+        }
+        Ok(landed_on)
+    }
+
+    /// [`Pulls::lands_on`] as this process last read it; not, where it did
+    /// not.
+    fn landed_on(&self, p: &Pull) -> bool {
+        let known = self.known.locked();
+        let k = known.get(&place(p.number));
+        k.is_some_and(|k| k.landed_on == Some(true))
+    }
+
+    /// The driver's session of `p` answers in the name of who gave `word`.
+    fn offered_by(&self, p: &Pull, word: &Word) {
+        if let Some(k) = self.known.locked().get_mut(&place(p.number)) {
+            k.by = word.by.clone();
+        }
+    }
+
+    /// Pull request `p`'s timeline, as this pass read it, else read. Where
+    /// it cannot be read, the pass names the cause and it says nothing.
+    fn timeline_of<'r>(
+        &self,
+        forge: &dyn Forge,
+        repo: &Repo,
+        p: &Pull,
+        r: &'r mut Reading,
+    ) -> Option<&'r Timeline> {
+        if r.timeline.is_none() {
+            match forge.timeline(repo, p.number) {
+                Ok(t) => r.timeline = Some(t),
+                Err(e) => {
+                    let here = place(p.number);
+                    self.met(&here, format!("reading {here}'s timeline: {e:#}"));
+                }
+            }
+        }
+        r.timeline.as_ref()
+    }
+
+    /// `r` holding what sluice's app holds on `p`'s head as GitHub has it
+    /// now: another host may have posted since this one read it.
+    fn own_checks(&self, forge: &dyn Forge, repo: &Repo, p: &Pull, r: &mut Reading) -> Result<()> {
+        if r.posted_now {
+            return Ok(());
+        }
+        let posted = forge
+            .posted_all(repo, &p.head)
+            .with_context(|| format!("reading sluice's checks on {}", place(p.number)))?;
+        r.posted = posted.into_iter().map(|p| (p.name.clone(), p)).collect();
+        r.posted_on = Some(p.head.clone());
+        r.posted_now = true;
+        Ok(())
+    }
+
+    /// The submit's record that `r` holds on `p`'s head into `branch`.
+    fn record(&self, branch: &str, p: &Pull, r: &Reading) -> Option<SubmitRecord> {
+        let on = r.posted_on.as_deref() == Some(p.head.as_str());
+        on.then(|| SubmitRecord::of(&r.posted, &p.head, branch))
+            .flatten()
+    }
+
+    /// What was done to `p` since `e`, its submission at its head, left the
+    /// queue. Whether a person who marked it ready may push is asked only
+    /// where such a mark brings it back and no submit did; where GitHub
+    /// does not say, it is an error, and `p` waits.
+    #[allow(clippy::too_many_arguments)]
+    fn since_left(
+        &self,
+        forge: &dyn Forge,
+        repo: &Repo,
+        p: &Pull,
+        e: &Submission,
+        log: &[sluice_core::records::LogLine],
+        landed_on: bool,
+        r: &mut Reading,
+    ) -> Result<Left> {
+        let from = acts_from(log, e);
+        let at = removal(log, e.id).map_or(from, |left| left.max(from - SECOND));
+        let timeline = self.timeline_of(forge, repo, p, r).cloned();
+        let why = why_left(e, log, timeline.as_ref());
+        let timeline = timeline.unwrap_or_default();
+        let mut readied = timeline.readied_by_app();
+        let mut left = Left {
+            why,
+            at,
+            submitted: readied_since(&readied, from),
+            readied: false,
+        };
+        let by_mark = matches!(why, Why::SentBack | Why::Drafted) && !landed_on;
+        if by_mark && !left.submitted {
+            let mut asked: BTreeMap<&str, bool> = BTreeMap::new();
+            for a in &timeline.acts {
+                let By::Login(login) = &a.by else { continue };
+                if a.did != Did::Ready || a.at.trunc_subsecs(0) < from {
+                    continue;
+                }
+                let may = match asked.get(login.as_str()) {
+                    Some(may) => *may,
+                    None => forge.login_may_push(repo, login)?,
+                };
+                asked.insert(login, may);
+                if may {
+                    left.readied = true;
+                    readied.push(a.at);
+                }
+            }
+        }
+        if r.timeline.is_some() {
+            r.readied = Some(readied);
+        }
+        Ok(left)
+    }
+
+    /// What this pass makes of pull request `p`, which no submission of the
+    /// queue holds at its head: whether its head has a word, what else it
+    /// lacks, and whether sluice holds it as a draft. `latest` is its latest
+    /// submission, at that head or an older one. Judged once a pass.
+    #[allow(clippy::too_many_arguments)]
+    fn judge(
+        &self,
+        s: &Sluice<'_>,
+        forge: &dyn Forge,
+        t: &Target,
+        pushed: &dyn ForgeRefs,
+        branch: &str,
+        p: &Pull,
+        latest: Option<&Submission>,
+        log: &[sluice_core::records::LogLine],
+        r: &mut Reading,
+    ) -> Result<Judged> {
+        if let Some(judged) = &r.judged {
+            return Ok(judged.clone());
+        }
+        left_for_the_next(r)?;
+        let left = latest.filter(|e| left_unlanded(e));
+        let judged = match p.draft {
+            true => self.judge_draft(s, forge, t, pushed, branch, p, left, log, r)?,
+            false => self.judge_ready(s, forge, t, pushed, branch, p, left, log, r)?,
+        };
+        r.missing = Some(judged.missing.clone());
+        r.judged = Some(judged.clone());
+        Ok(judged)
+    }
+
+    /// [`Pulls::judge`] of a draft, which nothing offers: read by the list
+    /// alone, but for why its submission left, once for each.
+    #[allow(clippy::too_many_arguments)]
+    fn judge_draft(
+        &self,
+        s: &Sluice<'_>,
+        forge: &dyn Forge,
+        t: &Target,
+        pushed: &dyn ForgeRefs,
+        branch: &str,
+        p: &Pull,
+        left: Option<&Submission>,
+        log: &[sluice_core::records::LogLine],
+        r: &mut Reading,
+    ) -> Result<Judged> {
+        let at = left.filter(|e| e.head.0 == p.head);
+        let shown = r
+            .posted
+            .get(SLUICE_CHECK)
+            .filter(|_| r.posted_on.as_deref() == Some(p.head.as_str()))
+            .map(|c| c.posting.clone());
+        let shown_held = shown.as_ref().is_some_and(|c| c.title == held_title());
+        let mut judged = Judged {
+            missing: vec![A_DRAFT.to_string()],
+            ..Judged::default()
+        };
+        if left.is_none() && !shown_held {
+            return Ok(judged);
+        }
+        let ours = self.opened_by_sluice(forge, &t.repo, p)?;
+        if let Some(e) = at {
+            // What its check says of this very submission stands for a read
+            // of its timeline.
+            let told = shown.filter(|_| shown_held).filter(|c| {
+                queue_of(&c.summary).is_some_and(|q| q.taken_in && q.submission == Some(e.id))
+            });
+            let why = match told {
+                _ if e.state != State::Withdrawn => Why::SentBack,
+                _ if withdrawn_by_another(e).is_some() => Why::Withdrawn,
+                Some(c) if c.summary.contains(MARK_ALONE) => Why::Withdrawn,
+                Some(_) => Why::Drafted,
+                // A draft of a person's own waits as any draft does.
+                None if !ours => Why::Drafted,
+                None => why_left(e, log, self.timeline_of(forge, &t.repo, p, r)),
+            };
+            judged.left = Some(why);
+            if !ours && why == Why::Withdrawn {
+                judged.missing = vec![withdrawn_words(e)];
+            }
+        }
+        // One that a person closed keeps its word, and so does one offered
+        // at a head no submission of it held.
+        let offered = at.is_none() && self.record(branch, p, r).is_some_and(|w| w.offers);
+        judged.held = ours && judged.left != Some(Why::Closed) && !offered;
+        if judged.held {
+            judged.missing = vec![NEXT_SUBMIT.to_string()];
+            // Its words name the ways back, which its branch decides.
+            let _ = self.lands_on(s, pushed, p);
+        }
+        Ok(judged)
+    }
+
+    /// [`Pulls::judge`] of a request out of draft. What the one query did
+    /// not read of it is read alone, and only what decides something: no
+    /// review where the policy asks for none and a submit offered the head,
+    /// and its timeline only where a submission left, where an approval is
+    /// its word, or where sluice would hold it.
+    #[allow(clippy::too_many_arguments)]
+    fn judge_ready(
+        &self,
+        s: &Sluice<'_>,
+        forge: &dyn Forge,
+        t: &Target,
+        pushed: &dyn ForgeRefs,
+        branch: &str,
+        p: &Pull,
+        left: Option<&Submission>,
+        log: &[sluice_core::records::LogLine],
+        r: &mut Reading,
+    ) -> Result<Judged> {
+        let here = place(p.number);
+        // One that lacked nothing when it was last read lacks nothing
+        // while nothing of it moved; who offered it is read again.
+        let met = r.missing.as_ref().is_some_and(Vec::is_empty) && r.lists.is_none();
+        if !met || r.posted_on.as_deref() != Some(p.head.as_str()) {
+            self.own_checks(forge, &t.repo, p, r)?;
+        }
+        let landed_on = self.lands_on(s, pushed, p);
+        let bolt = *landed_on.as_ref().unwrap_or(&false);
+        let at = left.filter(|e| e.head.0 == p.head);
+        let since = match at {
+            Some(e) => Some(self.since_left(forge, &t.repo, p, e, log, bolt, r)?),
+            None => None,
+        };
+        let record = self.record(branch, p, r);
+        let needed = t.conditions.reviews;
+        let mut word = submitted_word(record.as_ref(), since.as_ref());
+        let reads_reviews = needed > 0 && !met || word.is_none() && !bolt;
+        let reviews = match &r.lists {
+            Some(whole) => whole.reviews.clone(),
+            None if !reads_reviews => Vec::new(),
+            None => forge
+                .reviews(&t.repo, p.number)
+                .with_context(|| format!("reading {here}'s reviews"))?,
+        };
+        if word.is_none() && !bolt {
+            let given = approvals_as_word(p, &reviews, needed, since.as_ref());
+            if !given.is_empty() {
+                // An approval is no word on a branch sluice lands on, so
+                // one whose branch's policy cannot be read waits.
+                landed_on?;
+                let based = match self.timeline_of(forge, &t.repo, p, r) {
+                    Some(t) => t.based,
+                    None => bail!(
+                        "whether {here}'s base changed after its approval is not known, so it \
+                         waits"
+                    ),
+                };
+                word = approved_word(&given, needed, based, record.as_ref());
+            }
+        }
+        let offer = match word {
+            Some(_) => Offer::Made,
+            None => Offer::Missing { landed_on: bolt },
+        };
+        let missing = if met && word.is_some() {
+            Vec::new()
+        } else {
+            let checks = match &r.lists {
+                Some(whole) => whole.checks.clone(),
+                None if t.conditions.checks.is_empty() => Vec::new(),
+                None => forge
+                    .checks(&t.repo, &p.head)
+                    .with_context(|| format!("reading {here}'s checks"))?,
+            };
+            let drafted = &mut r.drafted;
+            lacks(&t.conditions, p, offer, &reviews, &checks, || {
+                self.drafted(forge, &t.repo, p, drafted)
+            })
+        };
+        let mut judged = Judged {
+            missing,
+            back: word.is_some() || since.as_ref().is_none_or(Left::offered_still),
+            word,
+            held: false,
+            left: since.map(|l| l.why),
+        };
+        if judged.back && (judged.word.is_some() || at.is_some()) {
+            return Ok(judged);
+        }
+        let ours = self.opened_by_sluice(forge, &t.repo, p)?;
+        judged.held = ours
+            && match since {
+                // What its timeline would say, a submit's ready mark too,
+                // is not known where it cannot be read: it waits, and no
+                // act marks it a draft.
+                Some(_) => r.timeline.is_some(),
+                None => self.moved_with_no_word(forge, t, p, left, log, r),
+            };
+        if judged.held && at.is_none() && r.lists.is_some() {
+            // A submit on another host pushes a head before its word, so
+            // the head is read once more before sluice marks it a draft.
+            r.posted_now = false;
+            self.own_checks(forge, &t.repo, p, r)?;
+            if self.record(branch, p, r).is_some_and(|w| w.offers) {
+                return self.judge_ready(s, forge, t, pushed, branch, p, left, log, r);
+            }
+        }
+        if judged.held {
+            judged.missing = vec![NEXT_SUBMIT.to_string()];
+        } else if let Some(e) = at.filter(|_| judged.left == Some(Why::Withdrawn)) {
+            judged.missing = vec![withdrawn_words(e)];
+        }
+        Ok(judged)
+    }
+
+    /// Whether the head of `p`, a request that a submit opened, moved with
+    /// no word and nobody marked it ready since: it is held as one sent
+    /// back is. `left` is its submission at an older head that left the
+    /// queue, if one did. One that sluice held at this head stays held
+    /// where GitHub would not mark it a draft.
+    fn moved_with_no_word(
         &self,
         forge: &dyn Forge,
         t: &Target,
         p: &Pull,
+        left: Option<&Submission>,
+        log: &[sluice_core::records::LogLine],
         r: &mut Reading,
-    ) -> Result<Vec<String>> {
-        left_for_the_next(r)?;
-        if unsubmitted(p) {
-            return Ok(vec![A_SUBMIT.to_string()]);
+    ) -> bool {
+        if r.head_moved {
+            return true;
         }
-        if let Some(met) = r.missing.as_ref().filter(|m| r.whole || m.is_empty()) {
-            return Ok(met.clone());
+        let held = r
+            .posted
+            .get(SLUICE_CHECK)
+            .is_some_and(|c| c.posting.title == held_title());
+        if !held && left.is_none() {
+            return false;
         }
-        let missing = self.missing(forge, t, p, &mut r.drafted)?;
-        r.missing = Some(missing.clone());
-        Ok(missing)
+        let Some(timeline) = self.timeline_of(forge, &t.repo, p, r) else {
+            return false;
+        };
+        let last = timeline.acts.iter().rev().find(|a| a.did == Did::Ready);
+        let by_a_person = last.is_some_and(|a| a.by != By::App);
+        held && !by_a_person
+            || left.is_some_and(|e| !readied_since(&timeline.readied(), acts_from(log, e)))
     }
 
-    /// What pull request `p` lacks before sluice takes it: out of draft,
-    /// and its reviews and checks on its head, each read only where the
-    /// policy asks for one. `drafted` keeps what GitHub said of its head's
-    /// drafts, where a check that skipped asked.
+    /// What pull request `p`, which a group act offers, lacks before the act
+    /// takes it: its reviews and checks on its head, each read only where
+    /// the policy asks for one. `drafted` keeps what GitHub said of its
+    /// head's drafts, where a check that skipped asked.
     fn missing(
         &self,
         forge: &dyn Forge,
@@ -1666,7 +2430,7 @@ impl Pulls {
     ) -> Result<Vec<String>> {
         let here = place(p.number);
         if p.draft {
-            return Ok(lacks(&t.conditions, p, &[], &[], || false));
+            return Ok(lacks(&t.conditions, p, Offer::Made, &[], &[], || false));
         }
         let reviews = if t.conditions.reviews == 0 {
             Vec::new()
@@ -1682,9 +2446,14 @@ impl Pulls {
                 .checks(&t.repo, &p.head)
                 .with_context(|| format!("reading {here}'s checks"))?
         };
-        Ok(lacks(&t.conditions, p, &reviews, &checks, || {
-            self.drafted(forge, &t.repo, p, drafted)
-        }))
+        Ok(lacks(
+            &t.conditions,
+            p,
+            Offer::Made,
+            &reviews,
+            &checks,
+            || self.drafted(forge, &t.repo, p, drafted),
+        ))
     }
 
     /// Whether a check that skipped counts for nothing on `p`'s head: a
@@ -1706,11 +2475,12 @@ impl Pulls {
 
     /// Each group of bound pull requests submitted whole, through one group
     /// submit in its order, once every one of it is open, out of draft, at
-    /// its marked head and meeting its conditions; whether any was, what
-    /// each request of a group not taken waits for, and what failed for
-    /// each sluice could not read, which its group waits on. A request is
-    /// bound to the group its body marks it one of while its head is the
-    /// marked head and it has had no submission at that head.
+    /// the head of its record, with a word and meeting its conditions;
+    /// whether any was, what each request of a group not taken waits for,
+    /// and what failed for each sluice could not read, which its group waits
+    /// on. A request is bound to the group that sluice's record on its head
+    /// names, and by nothing in its description, while it has had no
+    /// submission at that head.
     #[allow(clippy::too_many_arguments)]
     fn take_groups(
         &self,
@@ -1724,44 +2494,59 @@ impl Pulls {
         log: &[sluice_core::records::LogLine],
         work: &std::cell::RefCell<BTreeMap<u64, Reading>>,
     ) -> Result<Groups> {
-        let mut groups: BTreeMap<String, Vec<(Group, &Pull)>> = BTreeMap::new();
-        for p in pulls {
-            let Some(g) = Group::of(&p.body) else {
-                continue;
-            };
-            let submitted = latest
-                .get(&place(p.number))
-                .is_some_and(|e| e.head.0 == p.head);
-            if g.head == p.head && !submitted {
-                groups.entry(g.token.clone()).or_default().push((g, *p));
-            }
-        }
+        let mut groups: BTreeMap<String, Vec<(SubmitRecord, GroupPlace, &Pull)>> = BTreeMap::new();
         let mut taken = false;
         let mut bound = BTreeMap::new();
         let mut unread = BTreeMap::new();
+        for p in pulls {
+            let submitted = latest
+                .get(&place(p.number))
+                .is_some_and(|e| e.head.0 == p.head);
+            if submitted {
+                continue;
+            }
+            let mut work = work.borrow_mut();
+            let r = work
+                .get_mut(&p.number)
+                .expect("a reading of each open request");
+            // One read this pass, or that stood as it was, says its own; a
+            // draft is known by what is kept of it.
+            let stands = r.missing.as_ref().is_some_and(Vec::is_empty) && r.posted_on.is_some();
+            if !p.draft && !r.moved && !stands {
+                if let Err(e) = self.own_checks(forge, &t.repo, p, r) {
+                    unread.insert(p.number, e);
+                    continue;
+                }
+            }
+            let Some(record) = self.record(branch, p, r) else {
+                continue;
+            };
+            if let Some(g) = record.group.clone() {
+                let id = g.id.clone();
+                groups.entry(id).or_default().push((record, g, *p));
+            }
+        }
         for members in groups.values() {
-            let n = members[0].0.n;
+            let n = members[0].1.of;
             let mut by_k: BTreeMap<usize, &Pull> = BTreeMap::new();
             let mut agree = true;
-            for (g, p) in members {
-                agree &= g.n == n && by_k.insert(g.k, p).is_none();
+            for (_, g, p) in members {
+                agree &= g.of == n && by_k.insert(g.place, p).is_none();
             }
-            // What each lacks: its submitter's act while it is held, else
-            // its conditions.
+            // What each lacks: a word while it is held, else a word and its
+            // conditions; and who offers it.
             let mut missing = BTreeMap::new();
             for p in by_k.values() {
                 let mut work = work.borrow_mut();
                 let r = work
                     .get_mut(&p.number)
                     .expect("a reading of each open request");
-                let held = is_held(p, latest.get(&place(p.number)), log, || {
-                    timeline(forge, &t.repo, p.number, r)
-                });
-                let lacks = match held {
-                    Ok(true) => Ok(vec![NEXT_SUBMIT.to_string()]),
-                    Ok(false) => self.conditions(forge, t, p, r),
-                    Err(e) => Err(e),
-                };
+                let latest = latest.get(&place(p.number));
+                let judged = self.judge(s, forge, t, pushed, branch, p, latest, log, r);
+                if let Some(word) = judged.as_ref().ok().and_then(|j| j.word.as_ref()) {
+                    self.offered_by(p, word);
+                }
+                let lacks = judged.map(|j| j.missing);
                 match lacks {
                     Ok(m) => {
                         missing.insert(p.number, m);
@@ -1792,11 +2577,10 @@ impl Pulls {
                         .map(|p| SubmitHead::Worktree(place(p.number)))
                         .collect(),
                     after: Vec::new(),
-                    // One submit marks each of its group alike; where a
-                    // person edited one, the group goes by its highest.
-                    priority: by_k
-                        .values()
-                        .map(|p| marked_priority(&p.body))
+                    // One act records each of its group alike.
+                    priority: members
+                        .iter()
+                        .map(|(record, _, _)| record.priority)
                         .max()
                         .unwrap_or(0),
                     subjects: by_k.values().map(|p| p.title.clone()).collect(),
@@ -1851,7 +2635,7 @@ impl Pulls {
                         .map(|k| format!("the request marked {k}/{n}, not open")),
                 );
                 if !agree {
-                    on.push("its group's marks, which disagree".into());
+                    on.push("its group's records, which disagree".into());
                 }
                 if let Some(r) = &refused {
                     on.push(format!("the group, refused: {r}"));
@@ -1892,11 +2676,11 @@ impl Pulls {
         branch: &str,
         worktrees: &[String],
         priority: i64,
-        acted: &[(Pull, Option<DateTime<Utc>>)],
+        acted: &[Acted],
         mut opened: Vec<Opened>,
     ) -> Result<Result<Vec<Opened>, GroupRefused>> {
         let mut short = Vec::new();
-        for (w, (p, _)) in worktrees.iter().zip(acted) {
+        for (w, Acted { pull: p, .. }) in worktrees.iter().zip(acted) {
             let ready = Pull {
                 draft: false,
                 ..p.clone()
@@ -1926,13 +2710,58 @@ impl Pulls {
         // Every head is here before any is marked ready, so one GitHub
         // serves none of leaves every request as it was.
         let pushed = self.pushed(&t.remote)?;
-        for (p, _) in acted {
+        for Acted { pull: p, .. } in acted {
             self.fetch_head(&*pushed, p)
                 .with_context(|| format!("fetching #{}'s head", p.number))?;
         }
-        for ((p, left), o) in acted.iter().zip(&mut opened) {
-            if p.draft || left.is_some() {
-                mark_ready(forge, &t.repo, p.number, p.draft, *left)?;
+        // Every condition holds: each head is offered, before any is marked
+        // ready, so no host sees one ready that nobody offered. An act that
+        // ends short of its queue takes each offer back.
+        let taken = self.queue_act(s, forge, t, branch, worktrees, priority, acted, &mut opened);
+        if !matches!(taken, Ok(Ok(()))) {
+            let unoffered: Vec<String> = acted
+                .iter()
+                .filter_map(|a| {
+                    let e = a.post(forge, &t.repo, false).err()?;
+                    Some(format!("#{}: {e:#}", a.pull.number))
+                })
+                .collect();
+            if !unoffered.is_empty() {
+                let still = format!(
+                    "nothing submitted, and GitHub would not take back what the act offered: {}",
+                    unoffered.join("; ")
+                );
+                return Err(match taken {
+                    Err(e) => e.context(still),
+                    _ => anyhow!(still),
+                });
+            }
+        }
+        Ok(taken?.map(|()| opened))
+    }
+
+    /// A group act whose every pull request meets its conditions, offered,
+    /// marked ready and queued in one write, each of `opened` saying so.
+    #[allow(clippy::too_many_arguments)]
+    fn queue_act(
+        &self,
+        s: &Sluice<'_>,
+        forge: &dyn Forge,
+        t: &Target,
+        branch: &str,
+        worktrees: &[String],
+        priority: i64,
+        acted: &[Acted],
+        opened: &mut [Opened],
+    ) -> Result<Result<(), GroupRefused>> {
+        for a in acted {
+            a.post(forge, &t.repo, true)
+                .with_context(|| a.not_offered())?;
+        }
+        for (a, o) in acted.iter().zip(&mut *opened) {
+            let p = &a.pull;
+            if p.draft || a.left.is_some() {
+                mark_ready(forge, &t.repo, p.number, p.draft, a.left)?;
                 o.said.push_str(" · marked ready for review");
             }
             // The driver's session of `pull/<n>` answers from what is known.
@@ -1944,6 +2773,8 @@ impl Pulls {
                         draft: false,
                         ..p.clone()
                     },
+                    by: a.record.by.clone(),
+                    landed_on: None,
                 },
             );
         }
@@ -1951,11 +2782,11 @@ impl Pulls {
             branch: branch.into(),
             heads: acted
                 .iter()
-                .map(|(p, _)| SubmitHead::Worktree(place(p.number)))
+                .map(|a| SubmitHead::Worktree(place(a.pull.number)))
                 .collect(),
             after: Vec::new(),
             priority,
-            subjects: acted.iter().map(|(p, _)| p.title.clone()).collect(),
+            subjects: acted.iter().map(|a| a.pull.title.clone()).collect(),
             trace: None,
             // A pull request's submission carries no drive, as it carries no
             // trace context, and stays on the host's drive `local`.
@@ -1967,19 +2798,17 @@ impl Pulls {
             Err(refused) => {
                 // Refused by the branch since it was read: left drafts, as
                 // any refused act leaves them, each refusal its worktree's.
-                let drafted: Vec<(Pull, Option<DateTime<Utc>>)> = acted
+                let drafted: Vec<Acted> = acted
                     .iter()
-                    .map(|(p, left)| {
-                        (
-                            Pull {
-                                draft: false,
-                                ..p.clone()
-                            },
-                            *left,
-                        )
+                    .map(|a| Acted {
+                        pull: Pull {
+                            draft: false,
+                            ..a.pull.clone()
+                        },
+                        ..a.clone()
                     })
                     .collect();
-                self.leave_drafts(forge, t, &drafted, &mut opened)?;
+                self.leave_drafts(forge, t, &drafted, opened)?;
                 let refused = refused
                     .into_iter()
                     .map(|(at, r)| {
@@ -1994,7 +2823,7 @@ impl Pulls {
                 return Ok(Err(GroupRefused::Worktrees(refused)));
             }
         };
-        for ((a, (p, _)), o) in accepted.into_iter().zip(acted).zip(&mut opened) {
+        for ((a, Acted { pull: p, .. }), o) in accepted.into_iter().zip(acted).zip(opened) {
             self.entries.locked().insert(
                 a.id,
                 Entry {
@@ -2005,7 +2834,7 @@ impl Pulls {
             );
             o.submission = Some(a);
         }
-        Ok(Ok(opened))
+        Ok(Ok(()))
     }
 
     /// Each of a refused act's pull requests left a draft at its head, so
@@ -2015,10 +2844,10 @@ impl Pulls {
         &self,
         forge: &dyn Forge,
         t: &Target,
-        acted: &[(Pull, Option<DateTime<Utc>>)],
+        acted: &[Acted],
         opened: &mut [Opened],
     ) -> Result<()> {
-        for ((p, _), o) in acted.iter().zip(opened) {
+        for (Acted { pull: p, .. }, o) in acted.iter().zip(opened) {
             if !p.draft {
                 forge
                     .set_draft(&t.repo, p.number, true)
@@ -2106,9 +2935,21 @@ fn post_check(
     Ok(())
 }
 
+/// Whether a pull request's head has a word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Offer {
+    Made,
+    /// It has none, and `landed_on` says whether a submit alone gives it.
+    Missing {
+        landed_on: bool,
+    },
+}
+
 /// What pull request `p` lacks of `conditions` before sluice takes it, by
-/// `reviews` and the `checks` on its head: a submit where no person opened
-/// it, out of draft, and its reviews and checks. A check that skipped counts
+/// `reviews` and the `checks` on its head: out of draft, then a word, and
+/// its reviews and checks. A missing review names the approval that is a
+/// word as well, but on a branch that sluice lands on, whose word is a
+/// submit. A check that skipped counts
 /// as passed, but for nothing where `drafted`, asked only of such a one, says
 /// a pull request held the head as a draft: it is then named as one that
 /// skipped
@@ -2116,20 +2957,24 @@ fn post_check(
 fn lacks(
     conditions: &Conditions,
     p: &Pull,
+    offer: Offer,
     reviews: &[Review],
     checks: &[Check],
     drafted: impl FnOnce() -> bool,
 ) -> Vec<String> {
     let mut missing = Vec::new();
-    if unsubmitted(p) {
-        missing.push(A_SUBMIT.to_string());
-        return missing;
-    }
     if p.draft {
-        missing.push("a draft".to_string());
+        missing.push(A_DRAFT.to_string());
         return missing;
     }
     let have = approvals(reviews, &p.head);
+    match offer {
+        Offer::Missing { landed_on: true } => missing.push(A_SUBMIT.to_string()),
+        Offer::Missing { landed_on: false } if have >= conditions.reviews => {
+            missing.push(A_WORD.to_string());
+        }
+        Offer::Missing { .. } | Offer::Made => {}
+    }
     if have < conditions.reviews {
         let need = conditions.reviews - have;
         missing.push(format!("{need} review{}", if need == 1 { "" } else { "s" }));
@@ -2206,12 +3051,14 @@ fn stood_in_draft(forge: &dyn Forge, repo: &Repo, p: &Pull) -> Result<Option<boo
     Ok((!unsaid).then_some(false))
 }
 
-/// Whether pull request `p` waits on its conditions, as `r` read them: it
-/// has no submission at its head, and lacked something when last read, or
-/// was not read. Another system's check moves nothing GitHub lists, so such
-/// a request is read again at each discovery.
+/// Whether pull request `p`, out of draft, waits for a word or on its
+/// conditions, as `r` read them: the queue holds no submission of it at its
+/// head, nor landed one, and it lacked something when last read, or was not
+/// read. Another system's check, and a word another host posts, move
+/// nothing GitHub lists, so such a request is read again at each discovery.
 fn waits(p: &Pull, latest: Option<&Submission>, r: &Reading) -> bool {
-    latest.is_none_or(|e| e.head.0 != p.head) && r.missing.as_ref().is_none_or(|m| !m.is_empty())
+    latest.is_none_or(|e| e.head.0 != p.head || left_unlanded(e))
+        && r.missing.as_ref().is_none_or(|m| !m.is_empty())
 }
 
 /// A request whose head moved while this pass read it is left for the next:
@@ -2224,23 +3071,17 @@ fn left_for_the_next(r: &Reading) -> Result<()> {
 }
 
 /// Fill `r` from `q`, the pull request as the one query read it, when it is
-/// at the head the list gave: its ready marks, and, where each of its lists
-/// was read to its end, what it lacks of `conditions` and sluice's check
-/// runs on its head, so nothing of it is read alone this pass. Of a list not
-/// read to its end nothing is taken: what the host keeps as posted stands,
-/// and a request out of draft is read alone, or left where its head moved.
-/// `drafted` says whether a pull request held its head as a draft, from what
-/// the reading keeps of that.
-fn read_whole(
-    r: &mut Reading,
-    q: &Request,
-    conditions: &Conditions,
-    drafted: impl FnOnce(&mut Option<bool>) -> bool,
-) {
+/// at the head the list gave: its timeline, and, where each of its lists
+/// was read to its end, its reviews, its checks and sluice's check runs on
+/// its head, so nothing of it is read alone this pass. Of a list not read to
+/// its end nothing is taken: what the host keeps as posted stands, and a
+/// request out of draft is read alone, or left where its head moved.
+fn read_whole(r: &mut Reading, q: &Request) {
     if r.head != q.pull.head || r.draft != q.pull.draft {
         return;
     }
-    r.readied = Some(q.timeline.readied());
+    r.readied = Some(q.timeline.readied_by_app());
+    r.timeline = Some(q.timeline.clone());
     let whole = match &q.lists {
         Lists::Whole(whole) => whole,
         Lists::Unread | Lists::Refused(_) => return,
@@ -2250,18 +3091,15 @@ fn read_whole(
             return;
         }
     };
-    let known = &mut r.drafted;
-    let (reviews, checks) = (&whole.reviews, &whole.checks);
-    r.missing = Some(lacks(conditions, &q.pull, reviews, checks, || {
-        drafted(known)
-    }));
+    r.missing = None;
     r.posted = whole
         .posted
         .iter()
         .map(|p| (p.name.clone(), p.clone()))
         .collect();
     r.posted_on = Some(q.pull.head.clone());
-    r.whole = true;
+    r.posted_now = true;
+    r.lists = Some(whole.clone());
 }
 
 /// What a report comment says, kept short: the first 32 hex digits of its
@@ -2325,6 +3163,7 @@ fn standing(
             report: r.report,
             report_said: r.report_said.clone(),
             said: r.said.clone(),
+            head_moved: r.head != p.head && !r.draft,
             ..fresh
         },
         None => fresh,
@@ -2469,16 +3308,18 @@ const RESUBMISSION: &str = "resubmission";
 /// submission left the queue.
 const NEXT_SUBMIT: &str = "the next submit";
 
-/// What a pull request that no person opened waits for until a submit.
+/// What a pull request waits for whose head nobody offered.
+const A_WORD: &str = "a submit or an approval";
+
+/// What one from a branch that sluice lands on waits for: an approval is no
+/// word for it.
 const A_SUBMIT: &str = "a submit";
 
-/// Whether pull request `p` waits for a submit: a ready one is the standing
-/// offer of the person who opened it, no person opened this one, and no
-/// submit has submitted it
-/// (`a-ready-pull-request-is-its-persons-standing-offer`).
-fn unsubmitted(p: &Pull) -> bool {
-    !p.by_person && submits(p).is_none()
-}
+/// What a draft waits for, in its check's title.
+const A_DRAFT: &str = "a draft";
+
+/// The second GitHub and the log both keep time to.
+const SECOND: chrono::TimeDelta = chrono::TimeDelta::seconds(1);
 
 /// The title of sluice's check on a pull request held for [`NEXT_SUBMIT`].
 fn held_title() -> String {
@@ -2490,16 +3331,15 @@ fn held_title() -> String {
 const BLAMED: &str = "failed: ";
 const CONFLICTED: &str = "conflict: ";
 
-/// The branch a submit's pull request is submitted from, `None` for one a
-/// person opened by hand: a submit names its agent in the body, and is
-/// the act that stands for the pull request from then on.
-fn submits(p: &Pull) -> Option<&str> {
-    marked_agent(&p.body).map(|_| p.head_ref.as_str())
-}
-
-/// What a pull request opened by hand waits for once someone other than
-/// its own agent withdrew it, before who that was.
+/// What a pull request opened by hand waits for once its submission was
+/// withdrawn, before who withdrew it.
 const WITHDRAWN_BY: &str = "withdrawn by ";
+
+/// [`WITHDRAWN_BY`] with who withdrew `e`, its own agent too.
+fn withdrawn_words(e: &Submission) -> String {
+    let by = e.withdrawn.as_ref().map_or(&e.from.agent, |w| &w.by);
+    format!("{WITHDRAWN_BY}{}", withdrawer(by))
+}
 
 /// Who withdrew `e`, when it was not its own agent: the operator, a planner
 /// or another agent, never intake, which withdraws a pull request's
@@ -2528,44 +3368,6 @@ fn left_unlanded(e: &Submission) -> bool {
     matches!(e.state, State::Withdrawn | State::Failed | State::Conflict) && !handed_over(e)
 }
 
-/// Whether a submit's pull request `p` waits for its submitter's act: its
-/// latest submission, `latest`, left the queue without landing, and no
-/// ready mark has followed since. `readied` reads when it was marked ready
-/// for review; a draft is held with no read, since only a ready mark, which
-/// ends its draft, lets it go.
-fn is_held(
-    p: &Pull,
-    latest: Option<&Submission>,
-    log: &[sluice_core::records::LogLine],
-    readied: impl FnOnce() -> Result<Vec<DateTime<Utc>>>,
-) -> Result<bool> {
-    match latest.filter(|e| submits(p).is_some() && left_unlanded(e)) {
-        Some(_) if p.draft => Ok(true),
-        Some(e) => {
-            let readied =
-                readied().with_context(|| format!("reading {}'s timeline", place(p.number)))?;
-            Ok(!readied_since(&readied, acts_from(log, e)))
-        }
-        None => Ok(false),
-    }
-}
-
-/// When pull request `number` was marked ready for review, as `r` keeps its
-/// timeline while it stands, else read.
-fn timeline(
-    forge: &dyn Forge,
-    repo: &Repo,
-    number: u64,
-    r: &mut Reading,
-) -> Result<Vec<DateTime<Utc>>> {
-    if let Some(readied) = &r.readied {
-        return Ok(readied.clone());
-    }
-    let readied = forge.readied(repo, number)?;
-    r.readied = Some(readied.clone());
-    Ok(readied)
-}
-
 /// The second from which a ready mark is its submitter's act after `e`
 /// left the queue: the second it left, from the log, as GitHub and the
 /// log both keep whole seconds. Never the second `e` was submitted in,
@@ -2578,7 +3380,7 @@ fn acts_from(log: &[sluice_core::records::LogLine], e: &Submission) -> DateTime<
     if left > submitted {
         left
     } else {
-        submitted + chrono::TimeDelta::seconds(1)
+        submitted + SECOND
     }
 }
 
@@ -2586,20 +3388,6 @@ fn acts_from(log: &[sluice_core::records::LogLine], e: &Submission) -> DateTime<
 /// or after `at`, to the whole second.
 fn readied_since(readied: &[DateTime<Utc>], at: DateTime<Utc>) -> bool {
     readied.iter().any(|r| r.trunc_subsecs(0) >= at)
-}
-
-/// Whether pull request `p`, opened by hand and sent back as submission
-/// `id`, or withdrawn by someone other than its agent, was marked ready
-/// for review after it left, as `readied` reads its timeline: intake then
-/// submits the same head again.
-fn retried_by_hand(
-    p: &Pull,
-    log: &[sluice_core::records::LogLine],
-    id: u64,
-    readied: impl FnOnce() -> Result<Vec<DateTime<Utc>>>,
-) -> Result<bool> {
-    let removed = removal(log, id);
-    Ok(!p.draft && readied()?.iter().any(|at| removed.is_some_and(|r| *at > r)))
 }
 
 /// A submit's ready mark on pull request `number`, a draft first unless
@@ -2627,7 +3415,8 @@ fn mark_ready(
             return Ok(());
         };
         newest = forge
-            .readied(repo, number)?
+            .timeline(repo, number)?
+            .readied_by_app()
             .into_iter()
             .map(|r| r.trunc_subsecs(0))
             .max();
@@ -2655,15 +3444,6 @@ fn mark_ready(
              submit's counts from {left}, when its submission left the queue; submit again"
         ),
     }
-}
-
-/// The way on for a submit's pull request held for its submitter: the next
-/// submit from `from`, or a ready mark.
-fn next_submit(branch: &str, from: &str) -> String {
-    format!(
-        "The next `sluice submit {branch}` from `{from}`, or marking it ready for review, \
-         submits it again."
-    )
 }
 
 /// Where the block that carries a request's queue opens in sluice's check's
@@ -2780,27 +3560,22 @@ fn first_line(queue: &Queue) -> String {
     }
 }
 
-/// What a waiting pull request into `branch` is titled, the words of its
-/// summary before any forecast, and what it waits for in its title's
-/// words: `from` is the branch a submit's pull request is submitted from.
-fn waiting_words(
-    branch: &str,
-    from: Option<&str>,
-    missing: &[String],
-) -> (String, Vec<String>, Vec<String>) {
-    let held = missing.iter().any(|m| m == NEXT_SUBMIT);
+/// What a waiting pull request is titled, the words of its summary before
+/// any forecast, and what it waits for in its title's words: `way` names
+/// the acts that bring it back.
+fn waiting_words(way: &Way<'_>, missing: &[String]) -> (String, Vec<String>, Vec<String>) {
+    let branch = way.branch;
+    let says = |what: &str| missing.iter().any(|m| m == what);
+    let held = says(NEXT_SUBMIT);
     let rests = missing.iter().find_map(|m| m.strip_prefix(WITHDRAWN_BY));
-    let draft = missing.iter().any(|m| m == "a draft");
-    let unsubmitted = missing.iter().any(|m| m == A_SUBMIT);
+    let draft = says(A_DRAFT);
     let (title, waits_for) = if held {
         (held_title(), vec![NEXT_SUBMIT.to_string()])
-    } else if unsubmitted {
-        (format!("waiting: {A_SUBMIT}"), vec![A_SUBMIT.to_string()])
     } else if let Some(who) = rests {
         let w = format!("{WITHDRAWN_BY}{who}");
         (format!("waiting: {w}"), vec![w])
     } else if draft {
-        ("waiting: a draft".to_string(), vec!["a draft".to_string()])
+        (format!("waiting: {A_DRAFT}"), vec![A_DRAFT.to_string()])
     } else {
         (
             format!("waiting: needs {}", missing.join(", ")),
@@ -2808,25 +3583,27 @@ fn waiting_words(
         )
     };
     let words = if held {
-        format!(
-            "Its submission left the queue, and sluice marked it a draft. {}",
-            next_submit(branch, from.unwrap_or("its branch"))
-        )
-    } else if unsubmitted {
-        format!(
-            "No person opened it, so sluice takes it only once it is submitted, by \
-             `sluice submit {branch}` from its branch."
-        )
+        let why = match way.left {
+            Some(Why::Withdrawn) => "Its submission was withdrawn",
+            Some(_) => "Its submission left the queue",
+            None => "Its head moved to a commit that nobody offered",
+        };
+        format!("{why}, and sluice marked it a draft. {}", way.back())
     } else if let Some(who) = rests {
-        format!(
-            "Withdrawn from {branch}'s queue by {who}. New commits, or marking it a draft and \
-             then ready for review, submit it again."
-        )
+        let submit = way.submit();
+        let back = match way.landed_on {
+            true => format!("Only the next {submit} submits it again."),
+            false => format!(
+                "The next {submit}, or a new approval by somebody who may push, submits it again."
+            ),
+        };
+        format!("Withdrawn from {branch}'s queue by {who}. {back}")
     } else if draft {
         "A draft: sluice takes it once it is marked ready for review.".to_string()
     } else {
         let named: Vec<String> = missing
             .iter()
+            .filter(|m| *m != A_WORD && *m != A_SUBMIT)
             .map(|m| {
                 m.strip_suffix(SKIPPED_DRAFT)
                     .map_or(m.clone(), str::to_string)
@@ -2839,28 +3616,39 @@ fn waiting_words(
                 }
             })
             .collect();
-        format!(
-            "Needs {} on this commit before sluice takes it.",
-            named.join(", ")
-        )
+        let submit = way.submit();
+        let offer = if says(A_SUBMIT) {
+            Some(format!(
+                "Nobody submitted this commit into {branch}. It is from a branch that sluice \
+                 lands on, so an approval does not offer it: sluice takes it once {submit} runs."
+            ))
+        } else if says(A_WORD) {
+            Some(format!(
+                "Nobody offered this commit into {branch}. sluice takes it once {submit} runs, or \
+                 once somebody who may push approves it."
+            ))
+        } else {
+            None
+        };
+        let needs = (!named.is_empty()).then(|| {
+            format!(
+                "Needs {} on this commit before sluice takes it.",
+                named.join(", ")
+            )
+        });
+        let parts: Vec<String> = offer.into_iter().chain(needs).collect();
+        parts.join(" ")
     };
     let mut summary = vec![words];
     summary.extend(skips(branch, &waits_for));
     (title, summary, waits_for)
 }
 
-/// What a waiting pull request into `branch` shows: `from` is the branch a
-/// submit's pull request is submitted from, and `queue` its queue on the
-/// host that posts it.
-fn waiting(
-    branch: &str,
-    from: Option<&str>,
-    missing: &[String],
-    forecast: Option<String>,
-    mut queue: Queue,
-) -> Shown {
-    let (title, mut summary, waits_for) = waiting_words(branch, from, missing);
-    let mut lines = skips(branch, &waits_for);
+/// What a waiting pull request shows: `way` names the acts that bring it
+/// back, and `queue` is its queue on the host that posts it.
+fn waiting(way: &Way<'_>, missing: &[String], forecast: Option<String>, mut queue: Queue) -> Shown {
+    let (title, mut summary, waits_for) = waiting_words(way, missing);
+    let mut lines = skips(way.branch, &waits_for);
     if let Some(f) = forecast {
         summary.push(f.replacen("forecast:", "Forecast:", 1));
         lines.push(f);
@@ -2878,11 +3666,10 @@ fn waiting(
 }
 
 /// One of a group intake has not taken, which waits for what it lacks
-/// itself, or else for the rest of its group: `from` is the branch it is
-/// submitted from, and `queue` its queue on the host that posts it.
+/// itself, or else for the rest of its group: `way` names the acts that
+/// offer it, and `queue` is its queue on the host that posts it.
 fn waiting_in_group(
-    branch: &str,
-    from: Option<&str>,
+    way: &Way<'_>,
     missing: &[String],
     g: &Bound,
     forecast: Option<String>,
@@ -2901,11 +3688,11 @@ fn waiting_in_group(
             vec![format!("its group: {on}")],
         )
     } else {
-        let (title, mut summary, waits_for) = waiting_words(branch, from, missing);
+        let (title, mut summary, waits_for) = waiting_words(way, missing);
         summary.push(together);
         (title, summary, waits_for)
     };
-    let mut lines = skips(branch, &waits_for);
+    let mut lines = skips(way.branch, &waits_for);
     if let Some(f) = forecast {
         summary.push(f.replacen("forecast:", "Forecast:", 1));
         lines.push(f);
@@ -3221,21 +4008,34 @@ fn outcome_shown(branch: &str, o: &Outcome, names: &BTreeMap<u64, String>, queue
 }
 
 /// The comment on a pull request sent back; none for a landing, and none
-/// for one that waits on a hold, which asks nothing of it. `from` is
-/// the branch a submit's pull request is submitted from: sluice marks it a
-/// draft, and only its submitter's act brings it back.
-fn comment(
-    branch: &str,
-    o: &Outcome,
-    names: &BTreeMap<u64, String>,
-    from: Option<&str>,
-) -> Option<String> {
-    let drafted = from.map(|f| format!("sluice marked it a draft. {}", next_submit(branch, f)));
+/// for one that waits on a hold, which asks nothing of it. It names each act
+/// that brings the request back, as `way` gives them: sluice marked one that
+/// a submit opened a draft.
+fn comment(way: &Way<'_>, o: &Outcome, names: &BTreeMap<u64, String>) -> Option<String> {
+    let branch = way.branch;
+    let submit = way.submit();
+    let drafted = way.ours.then(|| {
+        let way = Way {
+            left: Some(Why::SentBack),
+            ..*way
+        };
+        format!("sluice marked it a draft. {}", way.back())
+    });
+    // What submits a fix to one opened by hand, and what the same commits.
+    let offered = match way.landed_on {
+        true => format!("submit it by {submit}"),
+        false => format!("submit it by {submit} or have somebody who may push approve it"),
+    };
+    let same = match way.landed_on {
+        true => String::new(),
+        false => " To submit the same commits again, submit them, have them approved again, or \
+                   have somebody who may push mark this pull request a draft and then ready for \
+                   review."
+            .to_string(),
+    };
     let again = match &drafted {
         Some(d) => d.clone(),
-        None => "Push a fix to submit again, or mark this pull request a draft and then ready \
-                 for review to submit the same commits again."
-            .to_string(),
+        None => format!("Push a fix, then {offered}.{same}"),
     };
     match o {
         Outcome::Landed { .. } | Outcome::Held { .. } => None,
@@ -3277,10 +4077,7 @@ fn comment(
         Outcome::Conflict { paths, with } => {
             let way = match &drafted {
                 Some(d) => format!("Merge or rebase onto {branch}. {d}"),
-                None => format!(
-                    "Merge or rebase onto {branch} and push, or mark this pull request a draft \
-                     and then ready for review to submit the same commits again."
-                ),
+                None => format!("Merge or rebase onto {branch} and push, then {offered}.{same}"),
             };
             if paths.is_empty() && with.is_empty() {
                 return Some(format!(
@@ -3768,7 +4565,7 @@ impl crate::PullRequests for Pulls {
         let seen = Seen {
             at: clock.now(),
             pull,
-            readied: None,
+            again: None,
             entry: entry_of(latest.as_ref()),
         };
         self.seen.locked().insert(n, seen);
@@ -3824,35 +4621,32 @@ impl crate::PullRequests for Pulls {
                 let seen = Seen {
                     at: now,
                     pull: pull.clone(),
-                    readied: None,
+                    again: None,
                     entry,
                 };
                 self.seen.locked().insert(n, seen);
                 pull
             }
         };
-        let readied = || -> Result<Vec<DateTime<Utc>>> {
-            if let Some(r) = self.seen.locked().get(&n).and_then(|s| s.readied.clone()) {
-                return Ok(r);
-            }
-            let r = forge.readied(&t.repo, n)?;
-            if let Some(seen) = self.seen.locked().get_mut(&n) {
-                seen.readied = Some(r.clone());
-            }
-            Ok(r)
-        };
         let status = s.status(branch)?;
         if let Some(e) = &latest {
             let current = pull.as_ref().is_none_or(|p| p.head == e.head.0);
             if current && matches!(e.state, State::Landed | State::Failed | State::Conflict) {
-                // Sent back on this head, and marked ready since: intake
-                // takes it again, so that verdict is no longer its outcome.
+                // Sent back on this head, and offered or marked ready since:
+                // intake takes it again, so that verdict is no longer its
+                // outcome.
                 let again = match &pull {
                     Some(p) if p.open && e.state != State::Landed => {
-                        let log = Line::read_log(&s.seams().state.read(branch)?)?;
-                        match submits(p) {
-                            Some(_) => readied_since(&readied()?, acts_from(&log, e)),
-                            None => retried_by_hand(p, &log, e.id, readied)?,
+                        let asked = self.seen.locked().get(&n).and_then(|seen| seen.again);
+                        match asked {
+                            Some(again) => again,
+                            None => {
+                                let again = self.brought_back(&s, forge, &t, branch, p, e)?;
+                                if let Some(seen) = self.seen.locked().get_mut(&n) {
+                                    seen.again = Some(again);
+                                }
+                                again
+                            }
                         }
                     }
                     _ => false,
@@ -4020,17 +4814,60 @@ fn landed_as_it_says(posting: Option<Posting>, head: &str, draft: bool) -> Follo
 }
 
 /// Whether `posting`, sluice's check on an open pull request at `head`,
-/// says it was sent back, blamed or in conflict, or held for the next
-/// submit, draft or not: [`as_its_check_says`] read as of a draft, whose
-/// held row is sent back, so the reading names no host.
-fn sent_back_or_held(posting: Option<Posting>, head: &str) -> bool {
-    matches!(
-        as_its_check_says(posting, head, true, None),
-        Followed::SentBack { .. }
-    )
+/// says its submission left the queue: sent back, blamed or in conflict,
+/// held for the next submit, draft or not, or withdrawn.
+/// [`as_its_check_says`] reads the first three as of a draft, whose held
+/// row is sent back, so the reading names no host.
+fn left_by_its_check(posting: Option<Posting>, head: &str) -> bool {
+    let withdrawn = posting
+        .as_ref()
+        .and_then(|p| queue_of(&p.summary))
+        .is_some_and(|q| q.taken_in && q.state.as_deref() == Some(State::Withdrawn.word()));
+    withdrawn
+        || matches!(
+            as_its_check_says(posting, head, true, None),
+            Followed::SentBack { .. }
+        )
 }
 
 impl Pulls {
+    /// Whether an act since `e`, `p`'s submission at its head, was sent back
+    /// brings `p` back: a submit, a ready mark by somebody who may push, or
+    /// an approval, as [`Pulls::judge`] reads them. Its reviews are read
+    /// only where no mark does.
+    fn brought_back(
+        &self,
+        s: &Sluice<'_>,
+        forge: &dyn Forge,
+        t: &Target,
+        branch: &str,
+        p: &Pull,
+        e: &Submission,
+    ) -> Result<bool> {
+        if p.draft {
+            return Ok(false);
+        }
+        let log = Line::read_log(&s.seams().state.read(branch)?)?;
+        let landed_on = s.rules_in_force(&p.head_ref, &e.head)?.is_some();
+        let mut r = Reading {
+            timeline: Some(
+                forge
+                    .timeline(&t.repo, p.number)
+                    .with_context(|| format!("reading {}'s timeline", place(p.number)))?,
+            ),
+            ..Reading::default()
+        };
+        let since = self.since_left(forge, &t.repo, p, e, &log, landed_on, &mut r)?;
+        if since.offered_still() || landed_on {
+            return Ok(since.offered_still());
+        }
+        let reviews = forge
+            .reviews(&t.repo, p.number)
+            .with_context(|| format!("reading {}'s reviews", place(p.number)))?;
+        let needed = t.conditions.reviews;
+        Ok(!approvals_as_word(p, &reviews, needed, Some(&since)).is_empty())
+    }
+
     /// Where pull request `n` into `branch` stands while `host` takes its
     /// pull requests in: by GitHub's word and sluice's check on its head,
     /// which that host posts, as the host's kept follows hold them, read
@@ -4392,12 +5229,19 @@ impl Pulls {
         // Each request as the act leaves it, and when its last submission
         // left the queue, for the group's taking.
         let mut acted = Vec::new();
+        // What sluice's app holds on each head, its word among it.
+        let mut words = Vec::new();
         for (k, (((_, session, _), submitted), &subject)) in
             read.iter().zip(&submitted).zip(subjects).enumerate()
         {
             let head_ref = session.from.worktree.clone();
             let head = &submitted.head;
-            let agent = &session.from.agent;
+            // Everybody reads what a submit posts, so a name the public may
+            // not read stays off GitHub.
+            let machine = crate::profiles::checks::hostname();
+            let on = session.from.host.as_deref().unwrap_or_default();
+            let agent = public_name(&session.from.agent, &[&self.peer.name, &machine, on]);
+            let agent = agent.as_deref();
             let group = (n > 1).then(|| Group {
                 token: token.clone(),
                 k: k + 1,
@@ -4507,27 +5351,56 @@ impl Pulls {
             let sent_back = match existing {
                 Some(p) if n == 1 && !p.draft && left.is_none() => {
                     let posted = forge.posted(&t.repo, &p.head)?;
-                    sent_back_or_held(posted.map(|p| p.posting), &p.head)
+                    left_by_its_check(posted.map(|p| p.posting), &p.head)
                 }
                 _ => false,
             };
-            if n == 1 && (pull.draft || left.is_some() || sent_back) {
-                mark_ready(forge, &t.repo, number, pull.draft, left)?;
+            // The word stands on the head before the ready mark, so no host
+            // sees the head ready that nobody offered; one of a group is
+            // offered once the whole act is.
+            let record = SubmitRecord {
+                head: head.0.clone(),
+                into: branch.to_string(),
+                by: agent.map(str::to_string),
+                priority,
+                group: group.map(|g| GroupPlace {
+                    id: g.token,
+                    place: g.k,
+                    of: g.n,
+                }),
+                offers: n == 1,
+            };
+            let mut word = Reading::default();
+            let name = SubmitRecord::check(branch);
+            post_check(forge, &t.repo, &head.0, &name, &record.posting(), &mut word)
+                .with_context(|| not_offered(&head_ref, &head.0))?;
+            let check = word.posted[&name].id;
+            // Another host may have seen the head before its word, and
+            // marked the request a draft: read once, it is marked ready.
+            let draft = match n {
+                1 => forge.pull(&t.repo, number)?.map_or(pull.draft, |p| p.draft),
+                _ => pull.draft,
+            };
+            if n == 1 && (draft || left.is_some() || sent_back) {
+                mark_ready(forge, &t.repo, number, draft, left)?;
                 said.push_str(" · marked ready for review");
             }
+            words.push((number, head.0.clone(), word));
             opened.push(Opened {
                 number,
                 said,
                 copy: submitted.copy.clone(),
                 submission: None,
             });
-            acted.push((
-                Pull {
+            acted.push(Acted {
+                pull: Pull {
                     head: head.0.clone(),
                     ..pull
                 },
                 left,
-            ));
+                record,
+                check,
+            });
         }
         // Where another host keeps the branch, as its records name their
         // lead, this host follows each request the act opened, updated or
@@ -4539,7 +5412,7 @@ impl Pulls {
         if away {
             let follows = acted
                 .iter()
-                .map(|(p, _)| {
+                .map(|Acted { pull: p, .. }| {
                     (
                         p.number,
                         known(&p.head, n > 1 && p.draft, &p.title, &p.head_ref),
@@ -4547,6 +5420,21 @@ impl Pulls {
                 })
                 .collect();
             self.follow_known(&t.repo, branch, follows);
+        } else {
+            // This host's next pass knows each head's record, a draft's
+            // too, which it reads by the list alone.
+            let kept = self.kept.change_readings(&t.repo, branch, |kept| {
+                for (number, head, word) in words {
+                    let r = kept.requests.entry(number).or_insert_with(|| Reading {
+                        head,
+                        ..Reading::default()
+                    });
+                    (r.posted_on, r.posted) = (word.posted_on, word.posted);
+                }
+            });
+            if let Err(e) = kept {
+                crate::telemetry::warn(&format!("sluice: warning: {e:#}"));
+            }
         }
         let taken = if n > 1 {
             let names: Vec<String> = heads.iter().map(|h| h.name().to_string()).collect();
@@ -4585,8 +5473,9 @@ impl Pulls {
 
     /// The head of pull request `worktree`, `pull/<n>`, as intake read it
     /// this round, fetched from its remote; never dirty, never detached;
-    /// its agent the one its body names, or its author; and the branch it
-    /// was opened from, for a reader to find its worktree.
+    /// its agent who offered its head, by the word intake took it on, or its
+    /// author where that names nobody; and the branch it was opened from,
+    /// for a reader to find its worktree.
     pub fn session(&self, worktree: &str) -> Result<Session> {
         let k = self.known.locked().get(worktree).cloned().ok_or_else(|| {
             anyhow!(
@@ -4598,7 +5487,7 @@ impl Pulls {
         Ok(Session {
             head,
             from: Submitter {
-                agent: marked_agent(&k.pull.body).unwrap_or_else(|| k.pull.author.clone()),
+                agent: k.by.clone().unwrap_or_else(|| k.pull.author.clone()),
                 worktree: worktree.into(),
                 path: None,
                 head: Some(k.pull.head_ref.clone()),
@@ -4681,7 +5570,7 @@ impl Pulls {
                 confirms: true,
             });
         }
-        // Its body, as intake read it this round, says whether a submit
+        // Its author, as intake read it this round, says whether a submit
         // opened it.
         let known = self
             .known
@@ -4692,8 +5581,17 @@ impl Pulls {
             Some(p) => Some(p),
             None => forge.pull(&e.repo, e.number)?,
         };
-        let from = pull.as_ref().and_then(submits);
-        if let Some(body) = comment(&n.branch, &outcome, &names, from) {
+        let Some(p) = pull else {
+            bail!("GitHub holds no pull request {}", e.number);
+        };
+        let way = Way {
+            branch: &n.branch,
+            from: &p.head_ref,
+            ours: self.opened_by_sluice(forge, &e.repo, &p)?,
+            landed_on: self.landed_on(&p),
+            left: Some(Why::SentBack),
+        };
+        if let Some(body) = comment(&way, &outcome, &names) {
             reading(&mut |r| self.comment_once(forge, &e.repo, e.number, &n.id, &body, r))?;
         }
         Ok(Delivery::Handed {
@@ -4728,7 +5626,6 @@ mod tests {
             title: String::new(),
             body: String::new(),
             author: "person".into(),
-            by_person: true,
             draft: false,
             open: true,
             head: head.into(),
@@ -5546,13 +6443,169 @@ mod tests {
         assert_eq!(number("pull/7"), Some(7));
         assert_eq!(number("unit/x"), None);
         assert_eq!(number("pull/x"), None);
-        let body = with_marks("Adds review cards.", "crw-1", 0, None);
+        let body = with_marks("Adds review cards.", Some("crw-1"), 0, None);
         assert_eq!(marked_agent(&body).as_deref(), Some("crw-1"));
-        let again = with_marks(&body, "crw-2", 0, None);
+        let again = with_marks(&body, Some("crw-2"), 0, None);
         assert_eq!(marked_agent(&again).as_deref(), Some("crw-2"));
         assert_eq!(again.matches("sluice: agent=").count(), 1);
         assert!(again.starts_with("Adds review cards."));
         assert_eq!(marked_agent("by hand"), None);
+    }
+
+    /// `record` as sluice's app holds it on a head, by its check's name.
+    fn held_as(name: &str, posting: Posting) -> BTreeMap<String, Posted> {
+        let name = name.to_string();
+        let posted = Posted {
+            id: 1,
+            name: name.clone(),
+            posting,
+        };
+        BTreeMap::from([(name, posted)])
+    }
+
+    fn a_record(by: Option<&str>) -> SubmitRecord {
+        SubmitRecord {
+            head: "aaa".into(),
+            into: "main".into(),
+            by: by.map(str::to_string),
+            priority: 5,
+            group: Some(GroupPlace {
+                id: "20261230T120000Z-0123456".into(),
+                place: 1,
+                of: 3,
+            }),
+            offers: true,
+        }
+    }
+
+    /// A submit's record reads back whole from its check, whatever its name
+    /// holds, for its own head into its own branch alone, by its exact name
+    /// and as a neutral check; one that does not parse, and one whose
+    /// priority or place no submit can name, is no record.
+    #[test]
+    fn a_submits_record_reads_back_for_its_head_and_branch_alone() {
+        let name = "sluice / submit into main";
+        assert_eq!(SubmitRecord::check("main"), name);
+        for by in [Some("crw-1"), Some("unit/review"), Some("--> x"), None] {
+            let record = a_record(by);
+            let posting = record.posting();
+            assert_eq!(posting.status, Status::Neutral);
+            assert_eq!(
+                posting.summary.matches("-->").count(),
+                1 + usize::from(by == Some("--> x"))
+            );
+            let posted = held_as(name, posting.clone());
+            assert_eq!(SubmitRecord::of(&posted, "aaa", "main"), Some(record));
+            assert_eq!(SubmitRecord::of(&posted, "bbb", "main"), None);
+            assert_eq!(SubmitRecord::of(&posted, "aaa", "bolt/x"), None);
+            let elsewhere = held_as("sluice / submit into bolt/x", posting.clone());
+            assert_eq!(SubmitRecord::of(&elsewhere, "aaa", "bolt/x"), None);
+            assert_eq!(SubmitRecord::of(&elsewhere, "aaa", "main"), None);
+            let passed = Posting {
+                status: Status::Success,
+                ..posting
+            };
+            assert_eq!(
+                SubmitRecord::of(&held_as(name, passed), "aaa", "main"),
+                None
+            );
+        }
+        let past = SubmitRecord {
+            priority: sluice_core::told::MOST + 1,
+            ..a_record(None)
+        };
+        let placed = |place, of| SubmitRecord {
+            group: Some(GroupPlace {
+                id: "g".into(),
+                place,
+                of,
+            }),
+            ..a_record(None)
+        };
+        for none in [past, placed(0, 3), placed(4, 3)] {
+            let posted = held_as(name, none.posting());
+            assert_eq!(SubmitRecord::of(&posted, "aaa", "main"), None, "{none:?}");
+        }
+        for summary in [
+            String::new(),
+            format!("{SUBMIT_BLOCK}{{\"head\":\"aaa\",\"into\":\"main\"}} -->"),
+            format!("{SUBMIT_BLOCK}not json -->"),
+        ] {
+            let posting = Posting {
+                summary,
+                ..a_record(None).posting()
+            };
+            assert_eq!(
+                SubmitRecord::of(&held_as(name, posting), "aaa", "main"),
+                None
+            );
+        }
+    }
+
+    /// What a submit posts from host `box-7`, its check's title, its text
+    /// and its block, and the marks in the description, name the submitter
+    /// and never the host.
+    #[test]
+    fn the_posted_text_holds_no_host() {
+        let hosts = ["box-7", "box-7.example.com", ""];
+        for (agent, by) in [("crw-1", Some("crw-1")), ("box-7", None)] {
+            let by_name = public_name(agent, &hosts);
+            assert_eq!(by_name.as_deref(), by);
+            let posting = a_record(by_name.as_deref()).posting();
+            let marks = with_marks("", by_name.as_deref(), 0, None);
+            for text in [&posting.title, &posting.summary, &marks] {
+                assert!(!text.contains("box-7"), "{text}");
+                assert_eq!(text.contains("crw-1"), by.is_some(), "{text}");
+            }
+            assert_eq!(posting.text, None);
+        }
+    }
+
+    /// An e-mail address, a path and a computer's name are no name the
+    /// public may read: the record then names nobody and says so, and the
+    /// description names no agent. A branch's name, with a slash or a dot,
+    /// stays a name.
+    #[test]
+    fn a_name_the_public_may_not_read_is_left_out() {
+        let hosts = ["box-7", "Studio.example.com"];
+        for agent in [
+            "ann@example.com",
+            "Ann <ann@example.com>",
+            "/Users/ann/work",
+            "~/work",
+            "~ann",
+            "./work",
+            "../work",
+            "C:\\work",
+            "d:/work",
+            "file:///srv/work",
+            "FILE:/srv/work",
+            "\\\\server\\work",
+            "box-7",
+            "BOX-7",
+            "box-7.local",
+            "studio",
+            "studio.example.com",
+            "",
+            " ",
+        ] {
+            assert_eq!(public_name(agent, &hosts), None, "{agent:?}");
+        }
+        for agent in ["crw-1", "unit/review", "bolt/v1.2", "@ann", "ann", "box-70"] {
+            assert_eq!(public_name(agent, &hosts).as_deref(), Some(agent));
+        }
+        let posting = a_record(None).posting();
+        assert_eq!(posting.title, "submitted on one of the team's computers");
+        assert!(
+            posting
+                .summary
+                .starts_with("Submitted on one of the team's computers"),
+            "{}",
+            posting.summary
+        );
+        assert!(posting.summary.contains(r#""by":null"#));
+        assert_eq!(with_marks("Work.", None, 0, None), "Work.");
+        assert_eq!(marked_agent(&with_marks("Work.", None, 5, None)), None);
     }
 
     /// A priority mark reads back as written, below 0 too; a body written
@@ -5560,13 +6613,16 @@ mod tests {
     /// takes, reads 0.
     #[test]
     fn a_priority_mark_reads_back_and_is_dropped() {
-        let body = with_marks("Adds review cards.", "crw-1", 5, None);
+        let body = with_marks("Adds review cards.", Some("crw-1"), 5, None);
         assert_eq!(marked_priority(&body), 5);
-        let again = with_marks(&body, "crw-1", -1, None);
+        let again = with_marks(&body, Some("crw-1"), -1, None);
         assert_eq!(marked_priority(&again), -1);
         assert_eq!(again.matches(PRIORITY_MARK).count(), 1);
-        let none = with_marks(&body, "crw-1", 0, None);
-        assert_eq!(none, with_marks("Adds review cards.", "crw-1", 0, None));
+        let none = with_marks(&body, Some("crw-1"), 0, None);
+        assert_eq!(
+            none,
+            with_marks("Adds review cards.", Some("crw-1"), 0, None)
+        );
         assert_eq!(marked_priority(&none), 0);
         assert_eq!(marked_priority("by hand"), 0);
         assert_eq!(marked_priority("<!-- sluice: priority=high -->"), 0);
@@ -5593,12 +6649,12 @@ mod tests {
             g.marker(),
             "<!-- sluice: group=20261023T120000Z-0123456 2/3 head=0123456789abcdef -->"
         );
-        let body = with_marks("Adds review cards.", "crw-1", 0, Some(&g));
+        let body = with_marks("Adds review cards.", Some("crw-1"), 0, Some(&g));
         assert_eq!(Group::of(&body), Some(g.clone()));
         assert_eq!(marked_agent(&body).as_deref(), Some("crw-1"));
-        let again = with_marks(&body, "crw-1", 0, Some(&g));
+        let again = with_marks(&body, Some("crw-1"), 0, Some(&g));
         assert_eq!(again.matches("sluice: group=").count(), 1);
-        let single = with_marks(&body, "crw-1", 0, None);
+        let single = with_marks(&body, Some("crw-1"), 0, None);
         assert_eq!(Group::of(&single), None);
         assert!(single.starts_with("Adds review cards."));
         assert_eq!(Group::of("<!-- sluice: group=t 4/3 head=x -->"), None);
@@ -5648,8 +6704,11 @@ mod tests {
             "Add the second file\n\nIts body.".to_string(),
         ];
         for g in groups() {
-            let body = description(&ms, "crw-1", 0, g.as_ref(), COMPARE);
-            assert_eq!(body, with_marks(&ms.join("\n\n"), "crw-1", 0, g.as_ref()));
+            let body = description(&ms, Some("crw-1"), 0, g.as_ref(), COMPARE);
+            assert_eq!(
+                body,
+                with_marks(&ms.join("\n\n"), Some("crw-1"), 0, g.as_ref())
+            );
             assert!(!body.contains("more commit"), "{body}");
             reads_back(&body, g.as_ref());
         }
@@ -5663,13 +6722,13 @@ mod tests {
             .map(|k| message(&format!("Commit {k}"), 30_000))
             .collect();
         for g in groups() {
-            let body = description(&ms, "crw-1", 0, g.as_ref(), COMPARE);
+            let body = description(&ms, Some("crw-1"), 0, g.as_ref(), COMPARE);
             let text = format!(
                 "{}\n\n{}\n\n1 more commit, each by its subject; all of them in full: \
                  {COMPARE}\n\n- Commit 3",
                 ms[0], ms[1]
             );
-            assert_eq!(body, with_marks(&text, "crw-1", 0, g.as_ref()));
+            assert_eq!(body, with_marks(&text, Some("crw-1"), 0, g.as_ref()));
             reads_back(&body, g.as_ref());
         }
     }
@@ -5680,12 +6739,12 @@ mod tests {
     fn a_message_longer_than_the_limit_is_named_by_its_subject() {
         let ms = vec![message("One long commit", 70_000)];
         for g in groups() {
-            let body = description(&ms, "crw-1", 0, g.as_ref(), COMPARE);
+            let body = description(&ms, Some("crw-1"), 0, g.as_ref(), COMPARE);
             let text = format!(
                 "1 more commit, each by its subject; all of them in full: \
                  {COMPARE}\n\n- One long commit"
             );
-            assert_eq!(body, with_marks(&text, "crw-1", 0, g.as_ref()));
+            assert_eq!(body, with_marks(&text, Some("crw-1"), 0, g.as_ref()));
             assert!(!body.contains("xx"), "{body}");
             reads_back(&body, g.as_ref());
         }
@@ -5700,7 +6759,7 @@ mod tests {
             .map(|k| format!("{k:02}{}", "s".repeat(998)))
             .collect();
         for g in groups() {
-            let body = description(&ms, "crw-1", 0, g.as_ref(), COMPARE);
+            let body = description(&ms, Some("crw-1"), 0, g.as_ref(), COMPARE);
             let head =
                 format!("70 more commits, each by its subject; all of them in full: {COMPARE}\n\n");
             assert!(body.starts_with(&head), "{}", &body[..200]);
@@ -5728,17 +6787,17 @@ mod tests {
     fn a_description_is_measured_in_characters() {
         let long = |k: usize| format!("Écrit le fichier {k}\n\n{}", "é".repeat(39_000));
         for g in groups() {
-            let one = description(&[long(1)], "crw-1", 0, g.as_ref(), COMPARE);
+            let one = description(&[long(1)], Some("crw-1"), 0, g.as_ref(), COMPARE);
             assert!(one.len() > DESCRIPTION_LIMIT, "{} bytes", one.len());
-            assert_eq!(one, with_marks(&long(1), "crw-1", 0, g.as_ref()));
+            assert_eq!(one, with_marks(&long(1), Some("crw-1"), 0, g.as_ref()));
             reads_back(&one, g.as_ref());
-            let two = description(&[long(1), long(2)], "crw-1", 0, g.as_ref(), COMPARE);
+            let two = description(&[long(1), long(2)], Some("crw-1"), 0, g.as_ref(), COMPARE);
             let text = format!(
                 "{}\n\n1 more commit, each by its subject; all of them in full: \
                  {COMPARE}\n\n- Écrit le fichier 2",
                 long(1)
             );
-            assert_eq!(two, with_marks(&text, "crw-1", 0, g.as_ref()));
+            assert_eq!(two, with_marks(&text, Some("crw-1"), 0, g.as_ref()));
             reads_back(&two, g.as_ref());
         }
     }
@@ -5769,14 +6828,34 @@ mod tests {
         .unwrap()
     }
 
+    /// A request a person opened from `unit/review`, which no submission
+    /// left.
+    fn by_hand() -> Way<'static> {
+        Way {
+            branch: "main",
+            from: "unit/review",
+            ours: false,
+            landed_on: false,
+            left: None,
+        }
+    }
+
+    /// One a submit opened there, whose submission `left`.
+    fn ours(left: Option<Why>) -> Way<'static> {
+        Way {
+            ours: true,
+            left,
+            ..by_hand()
+        }
+    }
+
     /// Waiting for a review: the check names the host that posts it and
     /// that the request waits to be taken in there, and its block what it
     /// waits for, in its title's words.
     #[test]
     fn what_a_waiting_pull_request_shows() {
         let w = waiting(
-            "main",
-            None,
+            &by_hand(),
             &["1 review".into(), "qa/approved".into()],
             Some("forecast: merges onto main without conflict".into()),
             queue_at("b", None, &status_of(&[])),
@@ -5794,8 +6873,7 @@ mod tests {
         );
         assert_eq!(w.lines, ["forecast: merges onto main without conflict"]);
         let draft = waiting(
-            "main",
-            None,
+            &by_hand(),
             &["a draft".into(), "1 review".into()],
             None,
             queue_at("b", None, &status_of(&[])),
@@ -5806,8 +6884,7 @@ mod tests {
             ["a draft"]
         );
         let held = waiting(
-            "main",
-            Some("unit/review"),
+            &ours(Some(Why::SentBack)),
             &[NEXT_SUBMIT.into()],
             None,
             queue_at(
@@ -5829,8 +6906,7 @@ mod tests {
             missing: Vec::new(),
         };
         let grouped = waiting_in_group(
-            "main",
-            None,
+            &by_hand(),
             &[],
             &bound,
             Some("forecast: merges onto main without conflict".into()),
@@ -6104,8 +7180,7 @@ mod tests {
     #[test]
     fn a_draft_with_no_head_shows_no_forecast() {
         let w = waiting(
-            "main",
-            None,
+            &by_hand(),
             &["a draft".into()],
             None,
             queue_at("b", None, &status_of(&[])),
@@ -6124,8 +7199,7 @@ mod tests {
     #[test]
     fn what_a_held_pull_request_shows() {
         let w = waiting(
-            "main",
-            Some("unit/review"),
+            &ours(Some(Why::SentBack)),
             &[NEXT_SUBMIT.into()],
             Some("forecast: merges onto main without conflict".into()),
             queue_at("b", None, &status_of(&[])),
@@ -6136,7 +7210,7 @@ mod tests {
         assert!(
             s.contains("sluice marked it a draft")
                 && s.contains("The next `sluice submit main` from `unit/review`")
-                && s.contains("marking it ready for review"),
+                && s.contains("marking it ready for review, by somebody who may push"),
             "{s}"
         );
         assert!(s.contains("Forecast: merges onto main"), "{s}");
@@ -6196,8 +7270,7 @@ mod tests {
             Open(String),
         }
         let held = waiting(
-            "main",
-            Some("unit/x"),
+            &ours(Some(Why::SentBack)),
             &[NEXT_SUBMIT.into()],
             None,
             on_b(Some("failed")),
@@ -6209,12 +7282,12 @@ mod tests {
                 Read::Open("waiting to be taken in by b".into()),
             ),
             (
-                waiting("main", None, &["1 review".into()], None, on_b(None)),
+                waiting(&by_hand(), &["1 review".into()], None, on_b(None)),
                 Read::Open("waiting: needs 1 review".into()),
                 Read::Open("waiting: needs 1 review".into()),
             ),
             (
-                waiting("main", None, &["a draft".into()], None, on_b(None)),
+                waiting(&by_hand(), &["a draft".into()], None, on_b(None)),
                 Read::Open("waiting: a draft".into()),
                 Read::Open("waiting: a draft".into()),
             ),
@@ -6260,6 +7333,11 @@ mod tests {
                 Read::Landed("landed as l1l1l1l".into()),
             ),
         ];
+        // One withdrawn there left the queue there, so a submit here brings
+        // it back too.
+        let withdrawn = format!("{WITHDRAWN_BY}the operator");
+        let withdrawn = waiting(&by_hand(), &[withdrawn], None, on_b(Some("withdrawn")));
+        assert!(left_by_its_check(Some(withdrawn.posting), "h"));
         let read = |posting: Option<Posting>, draft: bool| match as_its_check_says(
             posting.clone(),
             "h",
@@ -6325,7 +7403,7 @@ mod tests {
                     let block = queue_of(&posting.summary).is_some();
                     // A submit marks ready what reads sent back as a draft.
                     assert_eq!(
-                        sent_back_or_held(Some(posting.clone()), "h"),
+                        left_by_its_check(Some(posting.clone()), "h"),
                         matches!(as_draft, Read::SentBack(..)),
                         "{status:?}, block {block}, a submit's reading"
                     );
@@ -6346,7 +7424,7 @@ mod tests {
         for draft in [true, false] {
             assert_eq!(read(None, draft), Read::Open("waiting".into()));
         }
-        assert!(!sent_back_or_held(None, "h"));
+        assert!(!left_by_its_check(None, "h"));
         // An open request's words beneath its state, as the check says
         // them, the first line naming its submission on b left out, and
         // the queue the check carries.
@@ -6369,13 +7447,12 @@ mod tests {
 
     /// Withdrawn by the operator: a hand-opened pull request someone other
     /// than its agent withdrew is queued, names who withdrew it, and says
-    /// new commits or a ready mark after draft submit it again; intake's
+    /// that a submit or a new approval submits it again; intake's
     /// own withdrawal, as its agent, is no one else's.
     #[test]
     fn what_a_withdrawn_pull_request_shows() {
         let w = waiting(
-            "main",
-            None,
+            &by_hand(),
             &[format!("{WITHDRAWN_BY}{}", withdrawer("operator"))],
             Some("forecast: merges onto main without conflict".into()),
             queue_at("b", None, &status_of(&[])),
@@ -6385,7 +7462,11 @@ mod tests {
         let s = &w.posting.summary;
         assert!(
             s.contains("Withdrawn from main's queue by the operator")
-                && s.contains("New commits, or marking it a draft and then ready for review")
+                && s.contains(
+                    "The next `sluice submit main` from `unit/review`, or a new approval by \
+                     somebody who may push, submits it again."
+                )
+                && !s.contains("ready for review")
                 && !s.contains("sluice marked it a draft"),
             "{s}"
         );
@@ -6408,8 +7489,9 @@ mod tests {
         assert_eq!(withdrawn_by_another(&sub("person")), None);
     }
 
-    /// Blamed: a submit's pull request is told it is a draft until the next
-    /// submit or a ready mark; one opened by hand keeps today's words.
+    /// Blamed or in conflict: a submit's pull request is told it is a draft
+    /// and each act that submits it again; one opened by hand is told to
+    /// submit a fix or have it approved, and how the same commits go again.
     #[test]
     fn the_comment_on_a_pull_request_sent_back() {
         let names = BTreeMap::from([(4, "#4".to_string())]);
@@ -6425,11 +7507,13 @@ mod tests {
             with: vec!["#3".into()],
         };
         for o in [&failed, &conflict] {
-            let mine = comment("main", o, &names, Some("unit/review")).unwrap();
+            let mine = comment(&ours(None), o, &names).unwrap();
             assert!(
                 mine.contains(
                     "sluice marked it a draft. The next `sluice submit main` from \
-                     `unit/review`, or marking it ready for review, submits it again."
+                     `unit/review` submits it again. So does marking it ready for review, by \
+                     somebody who may push, or by anybody once somebody who may push approved \
+                     it again."
                 ),
                 "{mine}"
             );
@@ -6437,24 +7521,243 @@ mod tests {
                 !mine.contains("Push a fix") && !mine.contains("and push"),
                 "{mine}"
             );
-            let by_hand = comment("main", o, &names, None).unwrap();
-            assert!(
-                by_hand.contains("draft and then ready for review to submit the same commits"),
-                "{by_hand}"
-            );
-            assert!(!by_hand.contains("sluice marked it a draft"), "{by_hand}");
+            let hand = comment(&by_hand(), o, &names).unwrap();
+            for part in [
+                "then submit it by `sluice submit main` from `unit/review` or have somebody who \
+                 may push approve it.",
+                "To submit the same commits again, submit them, have them approved again, or \
+                 have somebody who may push mark this pull request a draft and then ready for \
+                 review.",
+            ] {
+                assert!(hand.contains(part), "{part}: {hand}");
+            }
+            assert!(!hand.contains("sluice marked it a draft"), "{hand}");
         }
-        assert!(comment(
-            "main",
-            &Outcome::Landed {
-                landed_as: Rev::new("l1"),
-                beside: false,
-                covered_by: None,
-            },
-            &names,
-            Some("unit/review")
-        )
-        .is_none());
+        let landed = Outcome::Landed {
+            landed_as: Rev::new("l1"),
+            beside: false,
+            covered_by: None,
+        };
+        assert!(comment(&ours(None), &landed, &names).is_none());
+    }
+
+    /// Each way a request left the queue or waits for a word names the acts
+    /// that bring it back, and no act that does not: an approval alone or a
+    /// ready mark alone brings back no withdrawn one, a ready mark offers no
+    /// new head, and a branch that sluice lands on names the submit alone.
+    #[test]
+    fn the_words_name_each_way_back() {
+        let queue = || queue_at("b", None, &status_of(&[]));
+        let words = |way: &Way<'_>, missing: &str| {
+            waiting(way, &[missing.to_string()], None, queue())
+                .posting
+                .summary
+        };
+        let submit = "`sluice submit main` from `unit/review`";
+        let held = |why| words(&ours(why), NEXT_SUBMIT);
+        for why in [Why::SentBack, Why::Drafted] {
+            let s = held(Some(why));
+            assert!(
+                s.contains(submit)
+                    && s.contains("So does marking it ready for review, by somebody who may push"),
+                "{s}"
+            );
+        }
+        let s = held(Some(Why::Withdrawn));
+        assert!(
+            s.contains(submit)
+                && s.contains("a new approval by somebody who may push, once it is marked ready")
+                && s.contains(MARK_ALONE)
+                && !s.contains("So does marking it"),
+            "{s}"
+        );
+        let s = held(None);
+        assert!(
+            s.contains(submit)
+                && s.contains("an approval of this commit")
+                && s.contains("A ready mark alone does not offer the new head."),
+            "{s}"
+        );
+        let s = words(&by_hand(), &format!("{WITHDRAWN_BY}the operator"));
+        assert!(s.contains(submit) && s.contains("a new approval"), "{s}");
+        let s = words(&by_hand(), A_WORD);
+        assert!(
+            s.contains(submit) && s.contains("once somebody who may push approves it"),
+            "{s}"
+        );
+
+        let bolt = |ours| Way {
+            from: "bolt/x",
+            ours,
+            landed_on: true,
+            left: Some(Why::SentBack),
+            ..by_hand()
+        };
+        let submit = "`sluice submit main --head bolt/x`";
+        let failed = Outcome::Failed {
+            tasks: vec!["sh check.sh".into()],
+            logs: Vec::new(),
+            combination: Rev::new("c1c1c1c1"),
+            ids: vec![4],
+            timed_out: false,
+        };
+        let names = BTreeMap::from([(4, "#4".to_string())]);
+        for s in [
+            words(&bolt(true), NEXT_SUBMIT),
+            words(&bolt(false), &format!("{WITHDRAWN_BY}the operator")),
+            words(&bolt(false), A_SUBMIT),
+            comment(&bolt(true), &failed, &names).unwrap(),
+            comment(&bolt(false), &failed, &names).unwrap(),
+        ] {
+            assert!(s.contains(submit), "{s}");
+            for no in [
+                "have somebody",
+                "approved",
+                "a new approval",
+                "ready for review",
+            ] {
+                assert!(!s.contains(no), "{no}: {s}");
+            }
+        }
+    }
+
+    /// A timeline whose acts are `acts`, each at a minute of 21 o'clock.
+    fn acts(acts: &[(Did, u32, By)]) -> Timeline {
+        Timeline {
+            acts: acts
+                .iter()
+                .map(|(did, m, by)| super::super::forge::TimelineAct {
+                    did: *did,
+                    at: format!("2026-11-06T21:{m:02}:00Z").parse().unwrap(),
+                    by: by.clone(),
+                })
+                .collect(),
+            whole: true,
+            based: None,
+        }
+    }
+
+    /// Intake withdraws as a request's own agent whatever happened to it,
+    /// so its timeline says why it left: a draft or a close by a person
+    /// between the submission and its leaving. What it does not say, or
+    /// says of sluice's app or of nobody, is a withdrawal, as is each by
+    /// anybody else.
+    #[test]
+    fn a_timeline_says_why_a_submission_left() {
+        use sluice_core::records::LogLine;
+        let ann = || By::Login("ann".into());
+        let left = |by: &str| {
+            let at = "2026-11-06T21:17:42Z";
+            let log = vec![LogLine {
+                schema: sluice_core::records::LOG_SCHEMA.into(),
+                at: at.into(),
+                event: Event::Withdrawn {
+                    id: 7,
+                    by: by.into(),
+                    handed_over_to: None,
+                },
+            }];
+            (withdrawn(serde_json::json!({ "by": by, "at": at })), log)
+        };
+        let (own, log) = left("unit/a");
+        let why = |t: &[(Did, u32, By)]| why_left(&own, &log, Some(&acts(t)));
+        assert_eq!(why(&[(Did::Draft, 10, ann())]), Why::Drafted);
+        assert_eq!(why(&[(Did::Closed, 10, ann())]), Why::Closed);
+        assert_eq!(
+            why(&[(Did::Closed, 9, ann()), (Did::Draft, 10, ann())]),
+            Why::Drafted,
+            "the last says it"
+        );
+        for none in [
+            &[][..],
+            &[(Did::Draft, 10, By::App)],
+            &[(Did::Draft, 10, By::Unnamed)],
+            &[(Did::Draft, 18, ann())],
+            &[(Did::Ready, 10, ann())],
+        ] {
+            assert_eq!(why(none), Why::Withdrawn, "{none:?}");
+        }
+        assert_eq!(why_left(&own, &log, None), Why::Withdrawn);
+        let drafted = acts(&[(Did::Draft, 10, ann())]);
+        let short = Timeline {
+            whole: false,
+            ..drafted.clone()
+        };
+        assert_eq!(why_left(&own, &log, Some(&short)), Why::Withdrawn);
+        let (other, log) = left("operator");
+        assert_eq!(why_left(&other, &log, Some(&drafted)), Why::Withdrawn);
+        let mut blamed = own.clone();
+        blamed.state = State::Failed;
+        assert_eq!(why_left(&blamed, &log, None), Why::SentBack);
+    }
+
+    /// An approval is a word from as many as the policy asks, and one at
+    /// least, by the last to give it; given before the base last changed it
+    /// is none, nor is one that a submission's leaving ended.
+    #[test]
+    fn an_approval_is_a_word_for_its_head_and_base() {
+        let at =
+            |m: u32| -> DateTime<Utc> { format!("2026-11-06T21:{m:02}:30.5Z").parse().unwrap() };
+        let by = |user: &str, m: u32| Review {
+            user: user.into(),
+            state: "APPROVED".into(),
+            commit: "h".into(),
+            submitted_at: Some(at(m)),
+            may_push: true,
+        };
+        let p = pull_at("h");
+        let two = [by("bob", 5), by("ann", 3)];
+        let word = |needed, based, left: Option<Left>| {
+            let given = approvals_as_word(&p, &two, needed, left.as_ref());
+            approved_word(&given, needed, based, None).and_then(|w| w.by)
+        };
+        for needed in 0..3 {
+            assert_eq!(word(needed, None, None).as_deref(), Some("bob"));
+        }
+        assert_eq!(word(3, None, None), None);
+        assert_eq!(word(1, Some(at(4)), None).as_deref(), Some("bob"));
+        assert_eq!(word(2, Some(at(4)), None), None);
+        assert_eq!(word(1, Some(at(6)), None), None);
+        let left = |m, why, readied| Left {
+            why,
+            at: at(m).trunc_subsecs(0),
+            submitted: false,
+            readied,
+        };
+        assert!(word(1, None, Some(left(4, Why::Withdrawn, false))).is_some());
+        assert_eq!(word(1, None, Some(left(5, Why::Withdrawn, true))), None);
+        assert_eq!(word(1, None, Some(left(5, Why::SentBack, false))), None);
+        assert!(word(1, None, Some(left(5, Why::SentBack, true))).is_some());
+        assert!(word(1, None, Some(left(5, Why::Closed, false))).is_some());
+        let refused = SubmitRecord {
+            offers: false,
+            ..a_record(None)
+        };
+        let given = approving(&two, "h");
+        let kept = approved_word(&given, 1, None, Some(&refused)).unwrap();
+        assert_eq!(kept.priority, 5, "a refused group act's");
+        assert_eq!(submitted_word(Some(&refused), None), None);
+        let alone = approved_word(&given, 1, None, Some(&a_record(None))).unwrap();
+        assert_eq!(alone.priority, 0);
+    }
+
+    /// Pull request 4 into main from `unit/a`, out of draft at `head`.
+    fn pull_at(head: &str) -> Pull {
+        Pull {
+            number: 4,
+            node_id: "PR_4".into(),
+            title: "unit/a".into(),
+            body: String::new(),
+            author: "sluice".into(),
+            draft: false,
+            open: true,
+            head: head.into(),
+            head_ref: "unit/a".into(),
+            head_repo: "o/r".into(),
+            base: "main".into(),
+            updated_at: None,
+            merged: false,
+        }
     }
 
     /// The `sluice` check of a request landed beside the queue says
@@ -6632,8 +7935,7 @@ mod tests {
 
     /// A withdrawal for a hand-over of intake is told by the host its
     /// record names, whatever its words, and holds no request: it is no
-    /// leaving, no one else's withdrawal, and a submit's pull request whose
-    /// latest submission it is waits for no act and reads no timeline.
+    /// leaving and no one else's withdrawal, so a word stands through it.
     #[test]
     fn a_hand_overs_withdrawal_holds_no_request() {
         let e = withdrawn(serde_json::json!({
@@ -6642,35 +7944,9 @@ mod tests {
         assert!(handed_over(&e));
         assert!(!left_unlanded(&e));
         assert_eq!(withdrawn_by_another(&e), None);
-        let body = description(&[], "unit/a", 0, None, "");
-        let p = Pull {
-            number: 4,
-            node_id: "PR_4".into(),
-            title: "unit/a".into(),
-            body,
-            author: "sluice".into(),
-            by_person: false,
-            draft: false,
-            open: true,
-            head: "h".into(),
-            head_ref: "unit/a".into(),
-            head_repo: "o/r".into(),
-            base: "main".into(),
-            updated_at: None,
-            merged: false,
-        };
-        assert!(submits(&p).is_some());
-        let held = is_held(&p, Some(&e), &[], || panic!("no timeline is read")).unwrap();
-        assert!(!held);
-        // A draft a person made after it is no hold of sluice's either.
-        let draft = Pull {
-            draft: true,
-            ..p.clone()
-        };
-        assert!(!is_held(&draft, Some(&e), &[], || panic!("no timeline is read")).unwrap());
-        // Any other withdrawal holds it as before, whatever its words: the
-        // operator's, its agent's at a close, a resubmission's that a ready
-        // mark preceded, and one in a hand-over's words that names no host.
+        // Any other withdrawal ends the word, whatever its words: the
+        // operator's, its agent's, and one in a hand-over's words that names
+        // no host.
         for by in [
             "operator",
             "planner",
@@ -6680,10 +7956,7 @@ mod tests {
             let e = withdrawn(serde_json::json!({ "by": by, "at": "2026-11-06T21:17:42Z" }));
             assert!(!handed_over(&e), "{by}");
             assert!(left_unlanded(&e), "{by}");
-            assert!(
-                is_held(&p, Some(&e), &[], || Ok(Vec::new())).unwrap(),
-                "{by}"
-            );
+            assert_eq!(why_left(&e, &[], None), Why::Withdrawn, "{by}");
         }
         // A submission blamed is no hand-over whatever it says.
         let mut blamed =
@@ -6706,7 +7979,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
             let f = FileForge::new(&dir.join("github.json"), &repo);
-            let body = description(&[], "unit/a", 0, None, "");
+            let body = description(&[], Some("unit/a"), 0, None, "");
             let n = f
                 .open(&repo, "main", "unit/a", "A", &body, false)
                 .unwrap()
@@ -6739,7 +8012,7 @@ mod tests {
                 },
             ));
             let p = f.pull(&repo, n).unwrap().unwrap();
-            assert!(!p.draft && submits(&p).is_some(), "{p:?}");
+            assert!(!p.draft, "{p:?}");
             let old: Submission = serde_json::from_value(serde_json::json!({
                 "schema": sluice_core::records::SUBMISSION_SCHEMA, "id": 1, "branch": "main",
                 "head": p.head, "from": { "agent": "unit/a", "worktree": place(n) },
@@ -6749,8 +8022,11 @@ mod tests {
             }))
             .unwrap();
             assert_eq!(acts_from(&log, &old), blamed);
-            let held = is_held(&p, Some(&old), &log, || f.readied(&repo, n)).unwrap();
-            assert!(!held, "the submit's ready mark is held back");
+            let marks = f.timeline(&repo, n).unwrap().readied_by_app();
+            assert!(
+                readied_since(&marks, acts_from(&log, &old)),
+                "the submit's ready mark is held back"
+            );
             // One that only a resubmission ever withdrew left then.
             let queued = [line(
                 now,

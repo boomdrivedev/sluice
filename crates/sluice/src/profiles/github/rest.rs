@@ -281,15 +281,6 @@ fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
-/// The account GitHub shows in place of an author it no longer names.
-const NO_LONGER_NAMED: &str = "ghost";
-
-/// Whether an author is a person: `kind`, what GitHub says its account is,
-/// is a user's, and `login` is one GitHub still names.
-fn is_person(kind: &Value, login: &Value) -> bool {
-    kind == "User" && login.as_str().is_some_and(|l| l != NO_LONGER_NAMED)
-}
-
 fn pull(v: &Value) -> Result<Pull> {
     Ok(Pull {
         number: v["number"]
@@ -299,7 +290,6 @@ fn pull(v: &Value) -> Result<Pull> {
         title: text(&v["title"]),
         body: text(&v["body"]),
         author: text(&v["user"]["login"]),
-        by_person: is_person(&v["user"]["type"], &v["user"]["login"]),
         draft: v["draft"].as_bool().unwrap_or(false),
         open: v["state"] == "open",
         head: text(&v["head"]["sha"]),
@@ -652,7 +642,6 @@ fn request(n: &Value, app: u64, bot: &str) -> Result<Request> {
         title: text(&n["title"]),
         body: text(&n["body"]),
         author: actor_login(&n["author"]),
-        by_person: is_person(&n["author"]["__typename"], &n["author"]["login"]),
         draft: n["isDraft"].as_bool().unwrap_or(false),
         open: true,
         head: text(&n["headRefOid"]),
@@ -1090,23 +1079,19 @@ mod tests {
         assert_eq!((open.updated_at, open.merged), (None, false));
     }
 
-    /// A person opened a pull request only where GitHub says its author is
-    /// a user, in the list and in the query alike: not a bot, whatever its
-    /// login, nor an author GitHub no longer names
-    /// (`a-ready-pull-request-is-its-persons-standing-offer`).
+    /// A pull request's author reads alike in the list and in the query: a
+    /// bot by its REST login, so that sluice's own app is known in both, and
+    /// nobody where GitHub no longer names one.
     #[test]
-    fn a_person_opened_only_what_a_user_did() {
-        for (author, person) in [
-            (Some(("User", "ann")), true),
-            (Some(("Bot", "renewer[bot]")), false),
-            (Some(("Bot", "Renewer")), false),
-            (Some(("Mannequin", "ann")), false),
-            (Some(("User", "ghost")), false),
-            (None, false),
+    fn an_author_reads_alike_listed_and_queried() {
+        for (author, reads) in [
+            (Some(("User", "ann")), "ann"),
+            (Some(("Bot", "sluice[bot]")), "sluice[bot]"),
+            (None, ""),
         ] {
             let listed = author.map(|(kind, login)| json!({ "login": login, "type": kind }));
             let p = pull(&json!({ "number": 7, "user": listed })).unwrap();
-            assert_eq!(p.by_person, person, "listed: {author:?}");
+            assert_eq!(p.author, reads, "listed: {author:?}");
             let queried = author.map(|(kind, login)| {
                 let login = login.trim_end_matches("[bot]");
                 json!({ "login": login, "__typename": kind })
@@ -1117,7 +1102,7 @@ mod tests {
                 "sluice[bot]",
             )
             .unwrap();
-            assert_eq!(q.pull.by_person, person, "queried: {author:?}");
+            assert_eq!(q.pull.author, reads, "queried: {author:?}");
         }
     }
 
