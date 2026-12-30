@@ -307,7 +307,8 @@ and have the release command run `docker compose down`, or have the command
 ask the server, or the process manager that keeps it, over its own socket or
 port. A release command that fails on macOS says so after what it printed. One
 that passes over the refusal, as `kill … || true` does, counts as released
-and leaves the server running.
+and leaves the server running. A preview's servers are the exception: sluice
+[ends them itself](/guides/previews/) before the release command runs.
 
 A test that needs an `ssh-agent` starts one of its own at a
 socket in its scratch directory: `ssh-agent -a "$SLUICE_TMP/agent.sock"`.
@@ -2302,6 +2303,7 @@ Don't name an administrator's profile here. It could change the pool itself.
 | `SLUICE_NAME_<NAME>` | sluice, for a preview | The preview's name for each port: one DNS label, unique among the repository's previews, for a proxy to route to the port. |
 | `SLUICE_BRANCH` | sluice, for a preview | The branch the preview was asked for through. |
 | `SLUICE_REVISION` | sluice, for a preview | The full revision the preview holds. |
+| `SLUICE_PREVIEW` | sluice, for a preview | The preview's id. Every process its command starts inherits it, and [the release](/guides/previews/) ends each that still has it. |
 | `SLUICE_JOBS` | sluice, for a run | The cores the run may use: the cores sluice may use, `[runs] cores` where set and else what the host gives it, divided by `[runs] max`, the bound every repository on the host shares, and never less than one. |
 | `NIX_CONFIG` | sluice, for a run | `cores` of the run's cores and `max-jobs = 1`, so the builds the run asks the nix daemon for run one at a time on the run's cores. The daemon takes both from any client, trusted or not, so the host's daemon needs no setting for them. A task that passes `--cores` or `--max-jobs` to nix sets its own. |
 | `DEVENV_CORES`, `DEVENV_MAX_JOBS` | sluice, for a run | The same for devenv, which sets nix's `cores` and `max-jobs` itself over `NIX_CONFIG`: the run's cores, at most 255, and `1`. |

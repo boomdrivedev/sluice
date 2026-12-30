@@ -61,7 +61,10 @@ the person is done. A preview is never a test result and no submission waits
 on it.
 
 However a preview goes (released, its command failed, its checkout removed by
-hand, or its failed release accepted), sluice then removes what its release
+hand, or its failed release accepted), sluice first ends every process that
+its command left running, then runs the release command where one runs. A
+`kill` in that command which finds nothing is a success, so it must not fail
+the release. sluice then removes what the release
 command left in the host's container engine, before its ports go: every
 container that mounts its checkout or `SLUICE_TMP`, publishes one of its
 ports, or carries the label `sluice.place=$SLUICE_PLACE`. Others are left
