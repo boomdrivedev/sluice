@@ -287,7 +287,8 @@ fn of_a_host(pid: i32, processes: &dyn Processes) -> bool {
 
 /// End what the runs `left` of the place `name` left running, each told by
 /// its directory and its mark: each process is asked to end, given `grace`,
-/// then killed. Nothing where there is no such run. Each process is said, by
+/// then killed; one found only after that is asked first too, and killed at
+/// the next look. Nothing where there is no such run. Each process is said, by
 /// its number and its program, before it is asked. An error names what still
 /// runs at the end, and why. However many the runs, each look reads the
 /// host's processes once.
@@ -354,21 +355,26 @@ pub(super) fn end(
             if asked.is_empty() || gone == 2 {
                 return Ok(());
             }
-        } else if processes.now() < deadline {
-            gone = 0;
-            for p in &new {
-                // One that may not be signalled is told by its kill.
-                let _ = processes.signal(p, Signal::SIGTERM);
-            }
-        } else if kills < KILLS {
-            (gone, kills) = (0, kills + 1);
-            refused.clear();
-            for p in &found {
-                if let Err(e) = processes.signal(p, Signal::SIGKILL) {
-                    refused.insert(p.pid, e);
+            processes.pause(BETWEEN);
+            continue;
+        }
+        gone = 0;
+        for p in &new {
+            // One that may not be signalled is told by its kill.
+            let _ = processes.signal(p, Signal::SIGTERM);
+        }
+        if processes.now() >= deadline {
+            if kills < KILLS {
+                kills += 1;
+                refused.clear();
+                for p in found.iter().filter(|p| !new.contains(p)) {
+                    if let Err(e) = processes.signal(p, Signal::SIGKILL) {
+                        refused.insert(p.pid, e);
+                    }
                 }
+                processes.pause(BETWEEN);
+                continue;
             }
-        } else {
             let each: Vec<String> = found
                 .iter()
                 .map(|p| match refused.get(&p.pid) {
@@ -378,6 +384,9 @@ pub(super) fn end(
                         p.program,
                         e.desc()
                     ),
+                    None if new.contains(p) => {
+                        format!("{} {}, which sluice asked to end", p.pid, p.program)
+                    }
                     None => format!("{} {}, though sluice killed it", p.pid, p.program),
                 })
                 .collect();
@@ -655,6 +664,27 @@ mod tests {
         }
     }
 
+    /// One that starts once the grace is over is asked to end all the same,
+    /// and killed only where it goes on.
+    #[test]
+    fn what_starts_late_is_asked_before_it_is_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        for stays in [false, true] {
+            let host = Host::new();
+            host.has(4101, START, 4101);
+            host.marks(4101, "SLUICE_PREVIEW=one");
+            host.outlives(4101, Signal::SIGTERM);
+            host.later(GRACE + BETWEEN, 4102, "SLUICE_PREVIEW=one");
+            let mut log = vec!["SIGTERM 4101", "SIGKILL 4101", "SIGTERM 4102"];
+            if stays {
+                host.outlives(4102, Signal::SIGTERM);
+                log.push("SIGKILL 4102");
+            }
+            end("p", dir.path(), &preview(), GRACE, &*host).unwrap();
+            assert_eq!(host.log(), log);
+        }
+    }
+
     /// One that sluice may not signal is named as such, and never as one
     /// that it killed.
     #[test]
@@ -704,6 +734,22 @@ mod tests {
         wrote(dir.path(), 4201, &format!("4201 {START} {BOOT}\n"));
         end("p", dir.path(), &preview(), GRACE, &*host).unwrap();
         assert!(host.log().is_empty(), "{:?}", host.log());
+    }
+
+    /// A host process that a command starts in a group that was written down
+    /// goes on with its checks, and what shares the group ends.
+    #[test]
+    fn a_host_process_in_anothers_group_goes_on_with_its_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new();
+        for (pid, parent) in [(4201, 1), (4202, 4201), (4203, 4202)] {
+            host.has(pid, START, 4201);
+            host.under(pid, parent);
+        }
+        host.hosts(4202);
+        wrote(dir.path(), 4201, &format!("4201 {START} {BOOT}\n"));
+        end("p", dir.path(), &preview(), GRACE, &*host).unwrap();
+        assert_eq!(host.log(), ["SIGTERM 4201"]);
     }
 
     /// A host process of an earlier sluice carries the mark of the run that

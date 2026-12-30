@@ -33,7 +33,8 @@ nothing to release.
 Whoever started a preview and however long ago, and whichever way it is
 let go, sluice SHALL itself, outside the sandbox, end what the preview's
 command left running before anything else of its release: it SHALL ask each
-process to end, give it a bounded time, then kill it
+process to end, give it a bounded time, then kill it. One found only after
+that time SHALL be asked first too
 (`a-release-ends-everything-started-in-its-place@982f76710ebc`).
 
 #### Scenario: A server in a session of its own
@@ -51,6 +52,13 @@ process to end, give it a bounded time, then kill it
 - **THEN** the server had ended before the command ran, and the release
   passes
   (`a_previews_server_is_ended_before_a_release_command_that_may_not_signal_it`)
+
+#### Scenario: A process that starts late
+
+- **WHEN** a process of the preview starts once the bounded time is over
+- **THEN** it is asked to end, and killed only where it still runs at the
+  next look (`what_starts_late_is_asked_before_it_is_killed` in
+  `crates/sluice/src/runs/left.rs`)
 
 #### Scenario: A release with no release command
 
@@ -99,6 +107,21 @@ run's own command carries its own mark whoever started the host process.
 - **THEN** nothing of it is signalled
   (`a_kept_group_that_is_sluices_host_process_goes_on` in
   `crates/sluice/src/runs/left.rs`)
+
+#### Scenario: A daemon started on purpose
+
+- **WHEN** a preview's command starts `sluice daemon` in a process group
+  that was written down, and the preview is released
+- **THEN** the daemon and its checks go on, and what shares the group ends
+  (`a_host_process_in_anothers_group_goes_on_with_its_checks` in
+  `crates/sluice/src/runs/left.rs`)
+
+#### Scenario: An option before the command
+
+- **WHEN** the host process was started as `sluice --otel daemon`
+- **THEN** it is told as one all the same
+  (`the_host_process_is_told_behind_its_options` in
+  `crates/sluice/src/host_process/environment.rs`)
 
 #### Scenario: A host process of an earlier sluice
 

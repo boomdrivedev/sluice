@@ -44,7 +44,7 @@ fn is_a_mark(name: &OsStr) -> bool {
 /// carries the mark.
 pub fn leave_the_run() {
     let marked = std::env::vars_os().any(|(name, _)| is_a_mark(&name));
-    if !marked || !is_a_host(std::env::args_os().nth(1).as_deref()) {
+    if !marked || !is_a_host(std::env::args_os().skip(1)) {
         return;
     }
     let failed = match std::env::current_exe() {
@@ -64,9 +64,29 @@ pub fn leave_the_run() {
     }
 }
 
-/// Whether sluice's first argument `role` runs it as the host process.
-pub(crate) fn is_a_host(role: Option<&OsStr>) -> bool {
-    role.is_some_and(|r| r == "host" || r == "daemon")
+/// The options that sluice takes before a command, each with its value in the
+/// argument after it. Any other takes none, or takes it after a `=`.
+const VALUED: [&str; 4] = [
+    "--worktree",
+    "--otel-service-name",
+    "--otel-logs",
+    "--otel-logs-limit",
+];
+
+/// Whether sluice's `arguments`, its program's name not among them, run it as
+/// the host process: the first that is no option, nor an option's value, is
+/// `host` or `daemon`.
+pub(crate) fn is_a_host(arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> bool {
+    let mut arguments = arguments.into_iter();
+    while let Some(argument) = arguments.next() {
+        let argument = argument.as_ref();
+        if VALUED.iter().any(|option| argument == *option) {
+            arguments.next();
+        } else if !argument.as_encoded_bytes().starts_with(b"-") {
+            return argument == "host" || argument == "daemon";
+        }
+    }
+    false
 }
 
 /// Of `vars`, the starting command's environment, what the host process
@@ -147,6 +167,35 @@ mod tests {
         }
         let vars: Vec<(&str, &str)> = started_from.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         assert_eq!(of(&vars), Vec::<String>::new());
+    }
+
+    /// The host process is told whatever options stand before its command, and
+    /// each option of sluice's that takes a value apart is one of [`VALUED`].
+    #[test]
+    fn the_host_process_is_told_behind_its_options() {
+        for (arguments, host) in [
+            (&["host"][..], true),
+            (&["daemon", "--otel"], true),
+            (&["--otel", "daemon"], true),
+            (&["--otel=false", "host"], true),
+            (&["--otel-logs", "off", "daemon"], true),
+            (&["--otel-logs-limit=1", "daemon"], true),
+            (&["--otel-service-name", "host", "status"], false),
+            (&["--otel", "status", "host"], false),
+            (&["supervise", "host"], false),
+            (&["--otel-logs"], false),
+            (&[], false),
+        ] {
+            assert_eq!(is_a_host(arguments), host, "{arguments:?}");
+        }
+        use clap::CommandFactory as _;
+        for option in crate::Cli::command().get_arguments() {
+            let valued = option.get_action().takes_values() && !option.is_require_equals_set();
+            if let Some(long) = option.get_long() {
+                let named = VALUED.contains(&format!("--{long}").as_str());
+                assert_eq!(named, valued, "--{long}");
+            }
+        }
     }
 
     /// A folder that git's hook gives as empty is none to the host process that

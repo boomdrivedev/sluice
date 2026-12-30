@@ -207,15 +207,18 @@ pub(crate) fn is_there(id: i32) -> bool {
 }
 
 /// The groups of the processes descended from `leader`, the leader's own
-/// among them, but for sluice's host process and what descends from it
-/// ([`is_host`]): a git write of `leader`'s may have started it, and it runs
-/// the checks of every repository.
+/// among them, but for sluice's host process in a group of its own and what
+/// descends from it ([`is_host`]): a git write of `leader`'s may have started
+/// it, and it runs the checks of every repository. The arguments are read
+/// only of a process that leads its group, since this look is taken ten times
+/// a second; a host process in another's group is left at the release.
 pub(crate) fn under(leader: i32) -> BTreeSet<i32> {
     let children = children();
     let (mut seen, mut look) = (BTreeSet::from([leader]), vec![leader]);
     while let Some(pid) = look.pop() {
         for child in children(pid) {
-            if !is_host(child) && seen.insert(child) {
+            let host = group_of(child) == Some(child) && is_host(child);
+            if !host && seen.insert(child) {
                 look.push(child);
             }
         }
@@ -243,23 +246,23 @@ pub(crate) fn every_pid() -> BTreeSet<i32> {
         .collect()
 }
 
-/// Whether the process `pid` is sluice's host process in a group of its own,
-/// as a command starts it. It is told by its arguments, only ever to leave
-/// it running: nothing is ended by them.
+/// Whether the process `pid` is a host process of sluice's, whatever group it
+/// is in. It is told by its arguments, only ever to leave it running: nothing
+/// is ended by them.
 pub(crate) fn is_host(pid: i32) -> bool {
-    group_of(pid) == Some(pid) && crate::protect::arguments(pid).is_some_and(|a| names_a_host(&a))
+    crate::protect::arguments(pid).is_some_and(|a| names_a_host(&a))
 }
 
 /// Whether `arguments`, a process's own, are of `sluice host` or `sluice
 /// daemon`.
 fn names_a_host(arguments: &[String]) -> bool {
-    let [program, role, ..] = arguments else {
+    let Some((program, rest)) = arguments.split_first() else {
         return false;
     };
     // Nix's wrapper starts it as `.sluice-wrapped`.
     let name = Path::new(program).file_name().and_then(|n| n.to_str());
     matches!(name, Some("sluice" | ".sluice-wrapped"))
-        && crate::host_process::environment::is_a_host(Some(role.as_ref()))
+        && crate::host_process::environment::is_a_host(rest)
 }
 
 /// What gives a process's children, in the process table as it stands.
@@ -387,13 +390,13 @@ mod tests {
         );
     }
 
-    /// The host process is told by its program and its first argument
-    /// alone.
+    /// The host process is told by its program and its command alone.
     #[test]
     fn the_host_process_is_told_by_its_arguments() {
         for (arguments, host) in [
             (vec!["/opt/bin/sluice", "host"], true),
             (vec!["sluice", "daemon"], true),
+            (vec!["sluice", "--otel", "daemon"], true),
             (vec!["/nix/store/x/bin/.sluice-wrapped", "daemon"], true),
             (vec!["sluice", "supervise", "host"], false),
             (vec!["/opt/bin/server", "host"], false),

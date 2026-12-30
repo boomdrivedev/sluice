@@ -285,8 +285,8 @@ pub trait Processes: Send + Sync {
     fn group_of(&self, pid: i32) -> Option<i32>;
     /// This boot of the machine; `None` where it cannot be read.
     fn boot(&self) -> Option<String>;
-    /// Whether the process `pid` is sluice's host process, in a group of its
-    /// own ([`groups::is_host`]).
+    /// Whether the process `pid` is a host process of sluice's
+    /// ([`groups::is_host`]).
     fn is_host(&self, pid: i32) -> bool;
     /// The parent of the process `pid`, where it runs.
     fn parent(&self, pid: i32) -> Option<i32>;
@@ -2768,6 +2768,9 @@ pub(crate) mod fake {
         hosts: BTreeSet<i32>,
         /// The parent of a process, by its pid.
         parents: BTreeMap<i32, i32>,
+        /// The processes that start later: when, the pid, and what the
+        /// environment holds.
+        later: Vec<(Duration, i32, String)>,
         /// The processes whose environments each look read, in order.
         reads: Vec<Vec<i32>>,
         released: Vec<Released>,
@@ -2789,6 +2792,7 @@ pub(crate) mod fake {
                     refuses: BTreeSet::new(),
                     hosts: BTreeSet::new(),
                     parents: BTreeMap::new(),
+                    later: Vec::new(),
                     reads: Vec::new(),
                     released: Vec::new(),
                     next: 4000,
@@ -2836,6 +2840,12 @@ pub(crate) mod fake {
         /// The process `pid` is a child of `parent`.
         pub(crate) fn under(&self, pid: i32, parent: i32) {
             self.state().parents.insert(pid, parent);
+        }
+
+        /// The process `pid`, in a group of its own, starts once [`Runs`] has
+        /// waited `at`, its environment holding `word`.
+        pub(crate) fn later(&self, at: Duration, pid: i32, word: &str) {
+            self.state().later.push((at, pid, word.into()));
         }
 
         /// The processes whose environments each look read, in order.
@@ -3054,7 +3064,17 @@ pub(crate) mod fake {
         }
 
         fn pause(&self, pause: Duration) {
-            self.state().at += pause;
+            let mut state = self.state();
+            state.at += pause;
+            let at = state.at;
+            let later = std::mem::take(&mut state.later);
+            let (starts, waits): (Vec<_>, Vec<_>) =
+                later.into_iter().partition(|(from, ..)| *from <= at);
+            state.later = waits;
+            for (_, pid, word) in starts {
+                state.running.insert(pid, (START, pid));
+                state.marks.insert(pid, word);
+            }
         }
     }
 
