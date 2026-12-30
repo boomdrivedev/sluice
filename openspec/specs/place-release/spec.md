@@ -771,6 +771,33 @@ write for each checkout.
   (`a_round_releases_ended_and_listed_places_in_one_write` in
   `crates/sluice-core/src/step.rs`)
 
+### Requirement: A landing waits for no process that a check left
+
+A round SHALL wait one second at most, in all, for what still runs in the
+checkouts that it releases to end. A checkout where something goes on SHALL
+be left to a later round, as no failure, each process keeping the grace it
+has. It SHALL hold no landing. Until it is released, or its release fails,
+the host SHALL start and claim no run of the branch
+(`a-host-claims-no-run-while-a-place-it-left-stands@f8be9df479a4`).
+
+#### Scenario: A server that ignores its end
+
+- **WHEN** a combination passed, and a server that its check left goes on
+  after `SIGTERM`
+- **THEN** the round lands the combination, no run starts while the server
+  goes on, and the round after it ended releases the checkout and starts the
+  next run (`a_landing_waits_for_no_server_that_a_check_left` in
+  `crates/sluice-core/src/step.rs`)
+
+#### Scenario: A server that no kill ends
+
+- **WHEN** rounds ask what a check left to end, and it goes on after
+  `SIGKILL`
+- **THEN** each round waits no longer than it may, and the release fails
+  naming the process
+  (`what_a_check_left_ends_over_more_than_one_ask` in
+  `crates/sluice/src/runs.rs`)
+
 ### Requirement: A round releases for a bounded time
 
 A round SHALL try releases for ten seconds at most from its first, and

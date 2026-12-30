@@ -245,6 +245,10 @@ worktree. End such a line with `|| true`, or drop it. Work that needs the
 server up, such as saving its data, belongs in the server's own answer to
 `SIGTERM`.
 
+No landing waits for a server that a check left. A round waits one second for
+it, then lands, and later rounds end it; until then no run of the branch
+starts on that host.
+
 A process that still runs after it was killed, or that sluice may not end,
 holds the checkout or the worktree, and the release names it.
 `--accept-failure` frees it all the same and names what still runs.

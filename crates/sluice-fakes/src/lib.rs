@@ -708,6 +708,10 @@ struct Inner {
     /// How long each release of a candidate's place takes, on the world's
     /// clock.
     release_takes: Span,
+    /// The candidates' places where something goes on running, and those of
+    /// them that a round asked to end.
+    ends_slowly: BTreeSet<String>,
+    asked_to_end: BTreeSet<String>,
     /// What each release of a candidate's place does first.
     before_release: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The release of these places fails, each with what it says.
@@ -3794,6 +3798,16 @@ impl World {
         self.0.locked().release_takes = takes;
     }
 
+    /// What a check left in the candidate's place `name` ignores its end from
+    /// now, where `slowly`, and has ended otherwise.
+    pub fn ends_slowly(&self, name: &str, slowly: bool) {
+        let mut inner = self.0.locked();
+        match slowly {
+            true => inner.ends_slowly.insert(name.into()),
+            false => inner.ends_slowly.remove(name),
+        };
+    }
+
     /// Each release of a candidate's place from now calls `first` before
     /// it, with the world free, so a test can hold a release under way.
     pub fn before_each_release(&self, first: Arc<dyn Fn() + Send + Sync>) {
@@ -6655,6 +6669,20 @@ impl Checkout for FakeCheckout {
             .filter(|p| inner.place_clone.get(*p) == Some(&inner.clone))
             .cloned()
             .collect())
+    }
+
+    fn ended_within(&self, name: &str, _: std::time::Duration) -> Result<bool> {
+        let mut inner = self.0 .0.locked();
+        let slowly = inner.ends_slowly.contains(name);
+        match slowly {
+            true => inner.asked_to_end.insert(name.into()),
+            false => inner.asked_to_end.remove(name),
+        };
+        Ok(!slowly)
+    }
+
+    fn ending(&self) -> Result<Vec<String>> {
+        Ok(self.0 .0.locked().asked_to_end.iter().cloned().collect())
     }
 
     fn release_ran(&self, name: &str) -> Result<bool> {

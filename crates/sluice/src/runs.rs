@@ -102,7 +102,7 @@ use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -264,6 +264,10 @@ pub struct Runs {
     /// Whether each run is given a mark of its own, by which what it left
     /// running is found: on macOS. On Linux a run holds what it starts.
     marks: bool,
+    /// What the runs of a place left, by the place's name, while rounds end
+    /// it in parts ([`Runs::ended_within`]). It is this process's alone: one
+    /// that starts anew asks again, with a grace of its own.
+    ending: Arc<Mutex<BTreeMap<String, left::Ending>>>,
 }
 
 /// What sluice does to processes and to time: [`Runs`] starts a run's
@@ -951,6 +955,7 @@ impl Runs {
             processes: Arc::new(System),
             programs,
             marks: cfg!(target_os = "macos"),
+            ending: Arc::default(),
         }
     }
 
@@ -1365,8 +1370,8 @@ impl Runs {
 
     /// End the run of the place `name`, which is no whole session's, and
     /// wait for its supervisor to let go of it; then end what its command
-    /// left running, before anything else of its release ([`left::end`]). Its
-    /// directory.
+    /// left running, before anything else of its release ([`left::Ending`]).
+    /// Its directory.
     fn end_whole(&self, name: &str) -> Result<PathBuf> {
         let dir = self.end_run(name)?;
         self.end_left(name, [dir.as_path()])?;
@@ -1391,15 +1396,72 @@ impl Runs {
         Ok(dir)
     }
 
+    /// End the run of the place `name`, which is no session's, and what its
+    /// command left running, waiting for that `within` at most: whether
+    /// nothing of it runs, so that its release waits for none of it. Asked
+    /// again it goes on where it was, each process with the grace it had. An
+    /// error names what stays though it was killed.
+    pub fn ended_within(&self, name: &str, within: Duration) -> Result<bool> {
+        let kept = self.endings().remove(name);
+        let mut ending = match kept {
+            Some(ending) => ending,
+            None => {
+                let dir = self.end_run(name)?;
+                let (left, grace) = self.left_of(name, [dir.as_path()]);
+                if left.is_empty() {
+                    return Ok(true);
+                }
+                left::Ending::new(name, &left, grace, &*self.processes)?
+            }
+        };
+        let ended = ending.go_on(Some(within), &*self.processes);
+        if !matches!(ended, Ok(true)) {
+            self.endings().insert(name.into(), ending);
+        }
+        ended
+    }
+
+    /// The places whose end [`Runs::ended_within`] began and has not
+    /// finished; one that it gave up on is none of them.
+    pub fn ending(&self) -> Vec<String> {
+        let endings = self.endings();
+        let going = endings.iter().filter(|(_, ending)| !ending.failed);
+        going.map(|(name, _)| name.clone()).collect()
+    }
+
+    fn endings(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, left::Ending>> {
+        self.ending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// End what the commands of the runs in `dirs`, of the place `name`,
-    /// left running, all of them at once ([`left::end`]): nothing for a run
-    /// with no mark, and a request that does not read is said and passed
-    /// over. The mark of the last run that has one.
+    /// left running, all of them at once ([`left::Ending`]), going on where
+    /// [`Runs::ended_within`] was: nothing for a run with no mark. The mark of
+    /// the last run that has one.
     fn end_left<'a>(
         &self,
         name: &str,
         dirs: impl IntoIterator<Item = &'a Path>,
     ) -> Result<Option<left::Mark>> {
+        let kept = self.endings().remove(name);
+        let (mut left, grace) = self.left_of(name, dirs);
+        if !left.is_empty() {
+            let mut ending = match kept {
+                Some(ending) => ending,
+                None => left::Ending::new(name, &left, grace, &*self.processes)?,
+            };
+            ending.go_on(None, &*self.processes)?;
+        }
+        Ok(left.pop().map(|(_, mark)| mark))
+    }
+
+    /// The runs in `dirs`, of the place `name`, that have a mark, each with
+    /// it, and the longest grace of them. A request that does not read is said
+    /// and passed over.
+    fn left_of<'a>(
+        &self,
+        name: &str,
+        dirs: impl IntoIterator<Item = &'a Path>,
+    ) -> (Vec<(PathBuf, left::Mark)>, Duration) {
         let (mut left, mut grace) = (Vec::new(), Duration::ZERO);
         for dir in dirs {
             let request = match request_of(dir) {
@@ -1417,8 +1479,7 @@ impl Runs {
                 left.push((dir.to_path_buf(), mark));
             }
         }
-        left::end(name, &left, grace, &*self.processes)?;
-        Ok(left.pop().map(|(_, mark)| mark))
+        (left, grace)
     }
 
     /// [`Runs::end_left`] of a place that is freed all the same: what still
@@ -4430,6 +4491,55 @@ mod tests {
             assert!(said.contains("4301 program"), "{said}");
             assert_eq!(host.released().len(), 1, "its release command ran");
             assert!(runs.dir(names[1]).exists(), "its place is kept");
+        })
+    }
+
+    /// A round ends what a candidate's check left in parts: it waits no longer
+    /// than it is given, the place reads as ending meanwhile, and once nothing
+    /// is left its release runs with no wait. One that stays is an error, and
+    /// its place ends no more.
+    #[test]
+    fn what_a_check_left_ends_over_more_than_one_ask() {
+        use nix::sys::signal::Signal;
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "left-parts");
+            let place = root.join("place");
+            let name = "sluice/try/main/1";
+            let part = Duration::from_millis(500);
+            for stays in [Signal::SIGTERM, Signal::SIGKILL] {
+                let (runs, host) = faked(&root);
+                let runs = runs.marking();
+                let req = releasing(&place, "scripts/check", "scripts/down");
+                runs.start(name, &req, unroomed()).unwrap();
+                let env = runs.request(name).unwrap().env;
+                host.has(4201, START, 4201);
+                host.marks(4201, &format!("SLUICE_RUN_ID={}", env["SLUICE_RUN_ID"]));
+                host.outlives(4201, stays);
+                assert!(runs.ending().is_empty());
+                assert!(!runs.ended_within(name, part).unwrap());
+                assert_eq!(host.waited(), part);
+                assert_eq!(runs.ending(), [name]);
+                assert!(host.released().is_empty());
+                let ended = loop {
+                    match runs.clone().ended_within(name, part) {
+                        Ok(false) => continue,
+                        ended => break ended,
+                    }
+                };
+                assert!(runs.ending().is_empty());
+                let waited = host.waited();
+                if stays == Signal::SIGTERM {
+                    assert!(ended.unwrap());
+                } else {
+                    let said = format!("{:#}", ended.unwrap_err());
+                    assert!(said.contains("4201 program"), "{said}");
+                    // Given up on, it goes.
+                    host.outlives(4201, Signal::SIGTERM);
+                }
+                runs.remove(name).unwrap();
+                assert!(host.waited() - waited < part, "its release waited");
+                assert_eq!(host.released().len(), 1);
+            }
         })
     }
 

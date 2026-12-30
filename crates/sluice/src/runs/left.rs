@@ -38,7 +38,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use nix::errno::Errno;
@@ -68,8 +68,8 @@ const FOLDER: &str = "left";
 /// How long between two looks at what still runs.
 const BETWEEN: Duration = Duration::from_millis(100);
 
-/// How many looks what is left has to be gone once killed: five seconds.
-const KILLS: usize = 50;
+/// How long what is left has to be gone once killed.
+const KILLING: Duration = Duration::from_secs(5);
 
 /// What each line that names a process which still runs asks of its reader,
 /// an agent as often as a person
@@ -126,7 +126,7 @@ pub struct Running {
 
 /// What the looks at the host's processes read so far: each process's
 /// environment is read once, at the first look that finds its number.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Known {
     pids: BTreeSet<i32>,
     marked: Vec<Running>,
@@ -293,114 +293,190 @@ fn of_a_host(pid: i32, processes: &dyn Processes) -> bool {
     false
 }
 
-/// End what the runs `left` of the place `name` left running, each told by
-/// its directory and its mark: each process is asked to end, given `grace`,
-/// then killed; one found only after that is asked first too, and killed at
-/// the next look. Nothing where there is no such run. Each process is said, by
-/// its number and its program, before it is asked. An error names what still
-/// runs at the end, and why. However many the runs, each look reads the
-/// host's processes once.
+/// The end of what the runs of a place left running, gone on with until
+/// nothing of it runs: each process is asked to end, given a grace, then
+/// killed; one found only after that is asked first too, and killed at the
+/// next look. Each process is said, by its number and its program, before it
+/// is asked. However many the runs, each look reads the host's processes
+/// once.
+///
+/// It can be gone on with in parts, so a round, which holds its branch and
+/// its repository, waits for no server that takes its time
+/// ([`super::Runs::ended_within`]): the grace runs on between them.
 ///
 /// A group is ended only where it is still the one written down
 /// ([`Group::still_stands`]); where another has its number, it is left, and
 /// said. A process is signalled only where the one that was found still has
 /// its pid.
-pub(super) fn end(
-    name: &str,
-    left: &[(PathBuf, Mark)],
-    grace: Duration,
-    processes: &dyn Processes,
-) -> Result<()> {
-    if left.is_empty() {
-        return Ok(());
-    }
-    let marks: BTreeSet<String> = left.iter().map(|(_, mark)| mark.word()).collect();
-    let mut written = Vec::new();
-    for (dir, _) in left {
-        written.extend(read(name, dir)?);
-    }
-    let mut groups = Vec::new();
-    for (path, group) in written {
-        // Written down as it started, before it was told from the run's.
-        if processes.is_host(group.id) {
-            continue;
-        }
-        if group.still_stands(processes) {
-            groups.push(group);
-        } else if processes.is_there(group.id) {
-            crate::telemetry::say(&format!(
-                "sluice: the place {name}: process group {} runs, and nothing tells that it is \
-                 the one that {} names, so it is not ended",
-                group.id,
-                path.display()
-            ));
-        }
-    }
-    let deadline = processes.now() + grace;
-    let (mut asked, mut gone, mut kills) = (BTreeSet::new(), 0, 0);
-    let mut refused: BTreeMap<i32, Errno> = BTreeMap::new();
-    let (mut known, mut under) = (Known::default(), Vec::new());
-    loop {
-        let found = running(&marks, &mut known, &mut groups, &mut under, processes);
-        let new: Vec<Running> = found
-            .iter()
-            .filter(|p| asked.insert((p.pid, p.start)))
-            .cloned()
-            .collect();
-        if !new.is_empty() {
-            crate::telemetry::say(&format!(
-                "sluice: the place {name}: ending what was left running: {}",
-                said(&new)
-            ));
-        }
-        if found.is_empty() {
-            gone += 1;
-            // The look that decides reads each environment again: a process
-            // may have taken on a program that shows its own since.
-            known = Known::default();
-            // Looked at twice where something was ended: a process whose
-            // environment is hidden can start one more as it ends.
-            if asked.is_empty() || gone == 2 {
-                return Ok(());
+#[derive(Debug)]
+pub(super) struct Ending {
+    name: String,
+    marks: BTreeSet<String>,
+    groups: Vec<Group>,
+    known: Known,
+    /// What descends from a process that was found ([`running`]).
+    under: Vec<Running>,
+    /// Each process asked, by its number and its start.
+    asked: BTreeSet<(i32, u64)>,
+    /// When what still runs is killed.
+    deadline: Instant,
+    /// When a kill was first sent, and how many looks sent one since.
+    killing: Option<(Instant, usize)>,
+    /// The kills that the system refused, at the last look that killed.
+    refused: BTreeMap<i32, Errno>,
+    /// How many looks in a row found nothing.
+    gone: usize,
+    /// It gave up before: what stayed then is killed and looked for once
+    /// more, and not waited for as long again.
+    pub(super) failed: bool,
+}
+
+impl Ending {
+    /// That of the runs `left` of the place `name`, each told by its
+    /// directory and its mark, with `grace` from now.
+    pub(super) fn new(
+        name: &str,
+        left: &[(PathBuf, Mark)],
+        grace: Duration,
+        processes: &dyn Processes,
+    ) -> Result<Ending> {
+        let mut groups = Vec::new();
+        for (dir, _) in left {
+            for (path, group) in read(name, dir)? {
+                // Written down as it started, before it was told from the
+                // run's.
+                if processes.is_host(group.id) {
+                    continue;
+                }
+                if group.still_stands(processes) {
+                    groups.push(group);
+                } else if processes.is_there(group.id) {
+                    crate::telemetry::say(&format!(
+                        "sluice: the place {name}: process group {} runs, and nothing tells that \
+                         it is the one that {} names, so it is not ended",
+                        group.id,
+                        path.display()
+                    ));
+                }
             }
-            processes.pause(BETWEEN);
-            continue;
         }
-        gone = 0;
-        for p in &new {
-            // One that may not be signalled is told by its kill.
-            let _ = processes.signal(p, Signal::SIGTERM);
-        }
-        if processes.now() >= deadline {
-            if kills < KILLS {
-                kills += 1;
-                refused.clear();
-                for p in found.iter().filter(|p| !new.contains(p)) {
-                    if let Err(e) = processes.signal(p, Signal::SIGKILL) {
-                        refused.insert(p.pid, e);
-                    }
+        Ok(Ending {
+            name: name.into(),
+            marks: left.iter().map(|(_, mark)| mark.word()).collect(),
+            groups,
+            known: Known::default(),
+            under: Vec::new(),
+            asked: BTreeSet::new(),
+            deadline: processes.now() + grace,
+            killing: None,
+            refused: BTreeMap::new(),
+            gone: 0,
+            failed: false,
+        })
+    }
+
+    /// Go on until nothing of it runs, which is `true`, or, given `within`,
+    /// for that long at most, which is `false` where something still runs. It
+    /// looks once at least. An error names what still runs once it was
+    /// killed, and why.
+    pub(super) fn go_on(
+        &mut self,
+        within: Option<Duration>,
+        processes: &dyn Processes,
+    ) -> Result<bool> {
+        let until = within.map(|within| processes.now() + within);
+        loop {
+            let found = running(
+                &self.marks,
+                &mut self.known,
+                &mut self.groups,
+                &mut self.under,
+                processes,
+            );
+            if found.is_empty() {
+                self.gone += 1;
+                // The look that decides reads each environment again: a
+                // process may have taken on a program that shows its own
+                // since.
+                self.known = Known::default();
+                // Looked at twice where something was ended: a process whose
+                // environment is hidden can start one more as it ends.
+                if self.asked.is_empty() || self.gone >= 2 {
+                    return Ok(true);
                 }
                 processes.pause(BETWEEN);
                 continue;
             }
-            let each: Vec<String> = found
-                .iter()
-                .map(|p| match refused.get(&p.pid) {
-                    Some(e) => format!(
-                        "{} {}, which sluice may not end ({})",
-                        p.pid,
-                        p.program,
-                        e.desc()
-                    ),
-                    None if new.contains(p) => {
-                        format!("{} {}, which sluice asked to end", p.pid, p.program)
-                    }
-                    None => format!("{} {}, though sluice killed it", p.pid, p.program),
-                })
-                .collect();
-            bail!("what {name} started still runs: {}", each.join("; "));
+            self.gone = 0;
+            let new = self.ask(&found, processes);
+            if processes.now() >= self.deadline {
+                self.kill(&found, &new, processes)?;
+            }
+            if until.is_some_and(|until| processes.now() >= until) {
+                return Ok(false);
+            }
+            processes.pause(BETWEEN);
         }
-        processes.pause(BETWEEN);
+    }
+
+    /// Ask each of `found` that was not asked before to end: those.
+    fn ask(&mut self, found: &[Running], processes: &dyn Processes) -> Vec<Running> {
+        let new: Vec<Running> = found
+            .iter()
+            .filter(|p| self.asked.insert((p.pid, p.start)))
+            .cloned()
+            .collect();
+        if !new.is_empty() {
+            crate::telemetry::say(&format!(
+                "sluice: the place {}: ending what was left running: {}",
+                self.name,
+                said(&new)
+            ));
+        }
+        for p in &new {
+            // One that may not be signalled is told by its kill.
+            let _ = processes.signal(p, Signal::SIGTERM);
+        }
+        new
+    }
+
+    /// Kill each of `found` but those of `new`, asked only now. An error once
+    /// they had [`KILLING`] to be gone, and a second look at least.
+    fn kill(
+        &mut self,
+        found: &[Running],
+        new: &[Running],
+        processes: &dyn Processes,
+    ) -> Result<()> {
+        let now = processes.now();
+        let (since, looks) = self.killing.unwrap_or((now, 0));
+        if looks < 2 || !self.failed && now < since + KILLING {
+            self.killing = Some((since, looks + 1));
+            self.refused.clear();
+            for p in found.iter().filter(|p| !new.contains(p)) {
+                if let Err(e) = processes.signal(p, Signal::SIGKILL) {
+                    self.refused.insert(p.pid, e);
+                }
+            }
+            return Ok(());
+        }
+        (self.killing, self.failed) = (None, true);
+        let each: Vec<String> = found
+            .iter()
+            .map(|p| match self.refused.get(&p.pid) {
+                Some(e) => format!(
+                    "{} {}, which sluice may not end ({})",
+                    p.pid,
+                    p.program,
+                    e.desc()
+                ),
+                None if new.contains(p) => {
+                    format!("{} {}, which sluice asked to end", p.pid, p.program)
+                }
+                None => format!("{} {}, though sluice killed it", p.pid, p.program),
+            })
+            .collect();
+        bail!("what {} started still runs: {}", self.name, each.join("; "));
     }
 }
 
@@ -622,7 +698,8 @@ mod tests {
         ])
     }
 
-    /// [`super::end`] of the one run in `dir`, whose command had `env`.
+    /// An [`Ending`] of the one run in `dir`, whose command had `env`, gone on
+    /// with to its end.
     fn end(
         name: &str,
         dir: &Path,
@@ -631,7 +708,10 @@ mod tests {
         processes: &dyn Processes,
     ) -> Result<()> {
         let mark = Mark::of(env).expect("a mark");
-        super::end(name, &[(dir.to_path_buf(), mark)], grace, processes)
+        let left = [(dir.to_path_buf(), mark)];
+        let done = Ending::new(name, &left, grace, processes)?.go_on(None, processes)?;
+        assert!(done, "it waits until nothing runs");
+        Ok(())
     }
 
     /// A run directory whose `left` holds `text` for the group `id`.
@@ -713,6 +793,48 @@ mod tests {
             }
             end("p", dir.path(), &preview(), GRACE, &*host).unwrap();
             assert_eq!(host.log(), log);
+        }
+    }
+
+    /// Gone on with in parts, it waits in each no longer than it is given,
+    /// the grace runs on between them, and one that stays is named once it
+    /// had its time after its kill. Gone on with once more, that one is killed
+    /// again and named with no such wait.
+    #[test]
+    fn an_end_goes_on_in_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = Duration::from_millis(500);
+        for stays in [Signal::SIGTERM, Signal::SIGKILL] {
+            let host = Host::new();
+            host.has(4101, START, 4101);
+            host.marks(4101, "SLUICE_PREVIEW=one");
+            host.outlives(4101, stays);
+            let left = [(dir.path().to_path_buf(), Mark::of(&preview()).unwrap())];
+            let mut ending = Ending::new("p", &left, GRACE, &*host).unwrap();
+            assert!(!ending.go_on(Some(part), &*host).unwrap());
+            assert_eq!(host.waited(), part);
+            assert!(!ending.go_on(Some(Duration::ZERO), &*host).unwrap());
+            assert_eq!(host.waited(), part, "it waited");
+            assert_eq!(host.log(), ["SIGTERM 4101"], "within its grace");
+            host.pause(GRACE);
+            assert!(!ending.go_on(Some(Duration::ZERO), &*host).unwrap());
+            assert_eq!(host.log(), ["SIGTERM 4101", "SIGKILL 4101"]);
+            if stays == Signal::SIGTERM {
+                assert!(ending.go_on(Some(part), &*host).unwrap());
+                continue;
+            }
+            host.pause(KILLING);
+            // Its second kill, however long the first was ago.
+            assert!(!ending.go_on(Some(Duration::ZERO), &*host).unwrap());
+            for _ in 0..2 {
+                let before = host.waited();
+                let said = format!("{:#}", ending.go_on(None, &*host).unwrap_err());
+                assert!(
+                    said.contains("4101 program, though sluice killed"),
+                    "{said}"
+                );
+                assert!(host.waited() - before < part, "it waited as long again");
+            }
         }
     }
 

@@ -819,6 +819,23 @@ pub trait Checkout {
         self.release(name).map(|()| true)
     }
 
+    /// End what still runs of the candidate's place `name`, waiting for it
+    /// `within` at most: whether nothing of it runs, so that the release that
+    /// follows waits for no process to end. Asked again it goes on where it
+    /// was. A process that stays though it was killed is the release's
+    /// failure, and an error. What cannot be ended in parts is ended by the
+    /// release itself.
+    fn ended_within(&self, name: &str, within: std::time::Duration) -> Result<bool> {
+        let _ = (name, within);
+        Ok(true)
+    }
+
+    /// Each place that [`Checkout::ended_within`] began to end and that
+    /// still has something running.
+    fn ending(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     /// Whether the working copy of the place `name` is gone: its record
     /// names one, and that path is no directory, or, for a place sluice
     /// made, a combination's checkout or a preview, a folder git no longer

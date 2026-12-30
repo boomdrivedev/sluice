@@ -179,6 +179,14 @@ pub trait PlaceRuns: Send + Sync {
     fn remove_ran(&self, name: &str) -> Result<bool> {
         self.remove(name).map(|()| true)
     }
+    /// [`Runs::ended_within`].
+    fn ended_within(&self, _name: &str, _within: Duration) -> Result<bool> {
+        Ok(true)
+    }
+    /// [`Runs::ending`].
+    fn ending(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// [`Runs::release_keeping`].
     fn release_keeping(&self, name: &str) -> Result<()>;
     /// [`Runs::remove_all_with`].
@@ -206,6 +214,12 @@ impl PlaceRuns for Runs {
     }
     fn remove_ran(&self, name: &str) -> Result<bool> {
         Runs::remove_ran(self, name)
+    }
+    fn ended_within(&self, name: &str, within: Duration) -> Result<bool> {
+        Runs::ended_within(self, name, within)
+    }
+    fn ending(&self) -> Vec<String> {
+        Runs::ending(self)
     }
     fn release_keeping(&self, name: &str) -> Result<()> {
         Runs::release_keeping(self, name)
@@ -1892,6 +1906,19 @@ impl Checkout for Places {
 
     fn release(&self, name: &str) -> Result<()> {
         self.release_ran(name).map(|_| ())
+    }
+
+    /// A session's place and a preview are ended by their own releases, which
+    /// no round makes under its branch's lock.
+    fn ended_within(&self, name: &str, within: Duration) -> Result<bool> {
+        if crate::runs::is_session(name) || name.starts_with(PREVIEW) {
+            return Ok(true);
+        }
+        self.runs.ended_within(name, within)
+    }
+
+    fn ending(&self) -> Result<Vec<String>> {
+        Ok(self.runs.ending())
     }
 
     fn release_ran(&self, name: &str) -> Result<bool> {
