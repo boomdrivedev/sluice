@@ -347,15 +347,13 @@ whose runner is `command` SHALL be given neither by sluice.
   a `.prototools`
   (`a_run_says_where_moons_and_protos_plugins_come_from`)
 
-### Requirement: A run fetches the plugins from their releases and asks no registry
+### Requirement: A run fetches the built-in plugins from their releases
 
 With each owner that is `titon`, whoever named it, each step and each run
 SHALL be given `MOON_PLUGINS_USE_URL_DIST=true` for moon's plugins and
 `PROTO_PLUGINS_USE_URL_DIST=true` for proto's, by which the tool downloads
 each plugin from its release's address. With another owner, a mirror, sluice
-SHALL give no such variable for that tool. No step SHALL reach more of the
-computer than a check does
-(`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
+SHALL give no such variable for that tool.
 
 #### Scenario: A computer with none of the tools yet
 
@@ -369,6 +367,34 @@ computer than a check does
   `a_real_fetch_with_an_empty_home_starts_in_the_sandbox_or_out_of_it`, by
   hand with the network, both in
   `crates/sluice/tests/end_to_end/processes.rs`)
+
+### Requirement: The steps that fetch the tools reach one service more than a check
+
+On macOS `proto install`, `moon --version`, `moon setup` and each question
+that sluice asks moon SHALL reach `com.apple.SecurityServer`, which macOS's TLS asks as it
+checks a registry's certificate, so a plugin that a repository names at a
+registry is fetched. Each other step and each check SHALL be refused it.
+Those that reach it SHALL be refused all else that a check is, and each
+file of a key store: the person's, the system's, and one named as a key
+store wherever it lies.
+
+#### Scenario: A repository's own plugin at a registry
+
+- **WHEN** `.prototools` names a plugin at ghcr.io and the caches are empty,
+  on a Mac
+- **THEN** `proto install` fetches it and installs its tool
+  (`a_real_fetch_with_an_empty_home_starts_in_the_sandbox_or_out_of_it`, by
+  hand with the network)
+
+#### Scenario: A plugin that asks for a key
+
+- **WHEN** a program that one of these steps starts asks a key store for a
+  password, a signature, all it holds or what git's `osxkeychain` helper
+  asks for, or reads its file by another path
+- **THEN** it gets nothing, where the same program outside the hold gets
+  each
+  (`what_readies_the_tools_gets_nothing_of_a_key_store_in_the_sandbox_or_out_of_it`
+  in `crates/sluice/tests/end_to_end/processes.rs`)
 
 ### Requirement: Another owner of the plugins wins over sluice's
 

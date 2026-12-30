@@ -114,9 +114,9 @@ tests names no test, and its task's fail counts.
   `PROTO_BUILTIN_REGISTRY_NAMESPACE=titon`, where proto's come from, unless
   the host or the toolchain names another. With that owner it also sets
   `MOON_PLUGINS_USE_URL_DIST=true` and `PROTO_PLUGINS_USE_URL_DIST=true`, so
-  each plugin is downloaded from its release and no registry is asked: on
-  macOS the registry's client needs the system's key store, which no run
-  reaches. A toolchain that names a mirror sets both to `false`.
+  each of these plugins is downloaded from its release. A toolchain that
+  names a mirror sets both to `false`. A plugin that `.prototools` names at
+  a registry, such as ghcr.io, is fetched in the run too.
 
 ## Verify
 
