@@ -187,8 +187,7 @@ only the gate's required checks that may run in that pool and that the
 gate requires on any system or on the run's own, as the policy names it
 (`a-pass-on-one-system-never-stands-for-another@d3e870c68add`). Every
 other required check SHALL be left out of the run, and run on a
-combination of the branch as any other check. A run that would hold no
-check SHALL start nothing, and say so with its pool and its system.
+combination of the branch as any other check.
 
 #### Scenario: A host's check on a pull request
 
@@ -207,6 +206,32 @@ check SHALL start nothing, and say so with its pool and its system.
   `cli:dist-aarch64-linux`, and the run on `linux-arm64` the reverse
   (`a_heads_run_holds_only_the_checks_the_gate_asks_of_its_system` in
   `crates/sluice-conformance/tests/conformance/peers.rs`)
+
+### Requirement: A pull request's job that is asked nothing ends green
+
+A run of a pull request's head that would hold no check SHALL start
+nothing, say so in one line with its pool and its system, and end its job
+with success. Nothing SHALL be signed or count as passed by it
+(`a-pull-requests-head-run-counts-for-no-merge@44a73a522223`).
+
+#### Scenario: A branch that asks nothing of the pool
+
+- **WHEN** `main` names `[pools.forge]` and requires nothing, or only
+  checks that `[runs_on]` keeps to the hosts, or none on the run's system,
+  and `sluice-pr`'s run job runs a pull request's head there
+- **THEN** the job says `main asks nothing of the pool forge on
+  macos-arm64, so no check ran`, keeps no checkout and exits 0
+  (`job_run_of_a_head_that_nothing_is_asked_of_ends_green` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+#### Scenario: A green job passes no check that nothing gives
+
+- **WHEN** a pull request's head requires `#ghost` on the hosts alone, no
+  task of its tree has that tag, and the head's job ended green with
+  nothing asked of the pool
+- **THEN** a submit of that head is refused, naming `#ghost`
+  (`a_green_job_that_ran_nothing_passes_no_check_that_nothing_gives` in
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: A policy that writes [place] is read as [runs_on]
 
