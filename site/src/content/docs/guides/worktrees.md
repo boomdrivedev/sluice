@@ -232,11 +232,19 @@ escape, once the process that started it has ended. Where one still has a
 combination's checkout as its working folder, sluice's log names it before the
 checkout goes.
 
-**Whatever a run is first to wake counts as the run's**, and ends for
-everybody at the release: a compiler's cache such as `sccache`, a build
-tool's daemon, a file watcher, a terminal multiplexer's server, or the
-machine a container engine runs in. Start what others share outside the
-tests and outside `sluice exec`.
+**A program that a check is first to wake ends with the check's place**, for
+everybody who uses it: a compiler's cache such as `sccache`, a build tool's
+daemon, a file watcher, a terminal multiplexer's server, or the machine a
+container engine runs in. No setting spares one. There are two ways to keep
+others from losing it:
+
+- Run the program without its daemon in checks, such as
+  `gradle --no-daemon`.
+- Have the computer start it before any check does, for example as a service
+  that starts at login. A check then finds it running, and it stays.
+
+The release names what it ended, by number and program:
+`ending what was left running: 4101 java`.
 
 **A release command finds those processes ended.** `kill` by a pid file,
 `devenv processes down`, or a call that asks a server to stop gets no answer,
