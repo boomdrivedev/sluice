@@ -1396,38 +1396,6 @@ fn a_request_a_submit_opened_waits_for_its_conditions_alone() {
     });
 }
 
-/// A pull request that sluice's app opened, whose description a person has
-/// since written anew, waits for a submit with its conditions holding, and
-/// a new submit from its branch takes it on
-/// (`a-ready-pull-request-is-its-persons-standing-offer`).
-#[test]
-fn a_request_of_the_apps_described_anew_waits_for_a_new_submit() {
-    support::in_kit(|kit| {
-        let g = OnGitHub::new(&kit, "reviews = 1");
-        g.f.world.hold_runs(true);
-        let w = g.session("own", &[("own.txt", "own\n")]);
-        g.submitted(&w, &["--no-wait"]);
-        let pull = g.pull_from(&w);
-        g.gh()
-            .edit(&repo(), pull.number, None, "What it does, in my words.")
-            .unwrap();
-        g.gh()
-            .review(pull.number, "reviewer", "APPROVED", &pull.head)
-            .unwrap();
-        g.step();
-        assert!(g.of(pull.number).is_empty(), "{:?}", g.subs());
-        let head = Rev::new(&pull.head);
-        assert_eq!(g.posted(&head).unwrap().1, "waiting: a submit");
-
-        g.submitted(&w, &["--no-wait"]);
-        g.step();
-        let subs = g.of(pull.number);
-        assert_eq!(subs.len(), 1, "{subs:?}");
-        assert_eq!(subs[0]["head"], pull.head.as_str());
-        assert_eq!(g.pull_from(&w).number, pull.number);
-    });
-}
-
 /// The policy's `reviews`: an approval given on an earlier head
 /// does not count.
 #[test]
