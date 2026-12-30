@@ -840,6 +840,14 @@ the host SHALL start and claim no run of the branch
   next run (`a_landing_waits_for_no_server_that_a_check_left` in
   `crates/sluice-core/src/step.rs`)
 
+#### Scenario: A checkout that is released by name meanwhile
+
+- **WHEN** a round began to end what a check left, and `sluice release <name>`
+  frees the checkout before the next round
+- **THEN** the checkout keeps its branch in play no more
+  (`a_place_that_another_binding_freed_ends_no_more` in
+  `crates/sluice/src/runs.rs`)
+
 #### Scenario: A server that no kill ends
 
 - **WHEN** rounds ask what a check left to end, and it goes on after

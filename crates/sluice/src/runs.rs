@@ -1482,9 +1482,12 @@ impl Runs {
     }
 
     /// The places whose end [`Runs::ended_within`] began and has not
-    /// finished; one that it gave up on is none of them.
+    /// finished; one that it gave up on is none of them. Nor is one whose run
+    /// is gone, which is let go: another binding of this process, as a
+    /// release by name has, freed it.
     pub fn ending(&self) -> Vec<String> {
-        let endings = self.endings();
+        let mut endings = self.endings();
+        endings.retain(|name, _| self.dir(name).exists());
         let going = endings.iter().filter(|(_, ending)| !ending.failed);
         going.map(|(name, _)| name.clone()).collect()
     }
@@ -4606,6 +4609,33 @@ mod tests {
                 assert!(host.waited() - waited < part, "its release waited");
                 assert_eq!(host.released().len(), 1);
             }
+        })
+    }
+
+    /// A place that rounds began to end, and that a release by name freed
+    /// through a binding of its own, ends no more: its branch is not held in
+    /// play by it.
+    #[test]
+    fn a_place_that_another_binding_freed_ends_no_more() {
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "left-freed");
+            let place = root.join("place");
+            let name = "sluice/try/main/1";
+            let (rounds, host) = faked(&root);
+            let rounds = rounds.marking();
+            let by_name = Runs::new(&root, "sluice".into(), host.programs())
+                .with_processes(host.clone())
+                .marking();
+            let req = releasing(&place, "scripts/check", "scripts/down");
+            rounds.start(name, &req, unroomed()).unwrap();
+            let env = rounds.request(name).unwrap().env;
+            host.has(4201, START, 4201);
+            host.marks(4201, &format!("SLUICE_RUN_ID={}", env["SLUICE_RUN_ID"]));
+            host.outlives(4201, nix::sys::signal::Signal::SIGTERM);
+            assert!(!rounds.ended_within(name, SECOND).unwrap());
+            assert_eq!(rounds.ending(), [name]);
+            by_name.remove(name).unwrap();
+            assert!(rounds.ending().is_empty(), "it reads as ending");
         })
     }
 
