@@ -2457,14 +2457,14 @@ release of the action names the sluice it installs.
 Where the policy names no pool on GitHub, it appends `[signers.github]`,
 whose workflow runs from the remote's default branch, and
 `[pools.github]`, with a runner for each system `[systems]` names that
-GitHub hosts and `setup = "proto"` where the repository's root holds
+GitHub hosts and `setup = ["proto"]` where the repository's root holds
 `.prototools`, leaving the file's own lines as they were. It names each
 system GitHub hosts no runner for, and a policy with no `[systems]`
 gains `linux-x64`. It refuses a policy that names `[signers.github]` and
 no pool on GitHub, or a `[pools.github]` of another kind. A policy that
 names a pool on GitHub under any name keeps it; where that pool names no
 setup and the root holds `.prototools`, it says that the pool's checks
-run in the job's own environment until it names `setup = "proto"`.
+run in the job's own environment until it names `setup = ["proto"]`.
 
 A workflow that differs from what it writes is left as it is, naming the
 first line that differs, and it exits `1`; `--force` writes it. Either
@@ -2478,7 +2478,7 @@ $ sluice init actions
 .github/workflows/sluice.yml: written
 .github/workflows/sluice-pr.yml: written
 .config/sluice.toml: [signers.github] and [pools.github] appended; a branch's `systems` names the systems its runs need, and `trust` names github
-.config/sluice.toml: [pools.github] names setup = "proto", for the tools .prototools pins
+.config/sluice.toml: [pools.github] names setup = ["proto"], for the tools .prototools pins
 
 Then, on GitHub:
   - give sluice's app the permission to run workflows: Actions, read and write
@@ -2617,7 +2617,8 @@ the fetch fails the command, with exit `3`.
   how the run ended, a failed check and a run that could not start among
   the ends, and `3` where the run was lost and left none. With `--head` it
   exits `1` where a check did not pass and `3` where the run could not
-  start. A run that could not start names the step that failed: `equip`,
+  start. Where the branch asks nothing of the pool on that system, it says
+  so in one line, runs nothing and exits `0`. A run that could not start names the step that failed: `equip`,
   `runner`, `executor`, `checkout`, `room`, `setup` or `start`. The run
   enters the setup that the tree under test names for the pool, in place
   of `[tests] toolchain`. It enters `devenv` by `devenv print-dev-env`,

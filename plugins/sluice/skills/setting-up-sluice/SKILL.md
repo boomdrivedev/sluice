@@ -721,7 +721,7 @@ the workflow runs from, run `sluice init actions`: it writes
 `.github/workflows/sluice.yml` and `sluice-pr.yml`, each job one step of
 sluice's action, `boomdrivedev/sluice-action@v3` or its `sign`, and
 appends `[signers.github]` and `[pools.github]` where the policy names
-no pool on GitHub. The pool names `setup = "proto"` where the
+no pool on GitHub. The pool names `setup = ["proto"]` where the
 repository's root holds `.prototools`, and no setup where it doesn't, so
 its checks run in the job's own environment. Its signed results are left
 as an artifact of the workflow run, and need no key. Add `github` to each

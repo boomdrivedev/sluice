@@ -2548,7 +2548,7 @@ fn a_heads_run_holds_only_the_checks_its_pool_may_run() {
         .start_head(BRANCH, &head, Some("linux-x64"), "forge")
         .unwrap();
     assert!(
-        matches!(&started, sluice_core::Started::NotRun { why, .. } if why.contains("forge")),
+        matches!(&started, sluice_core::Started::NothingAsked(why) if why.contains("forge")),
         "{started:?}"
     );
     assert!(h.w().requests().is_empty());
@@ -2600,7 +2600,7 @@ fn a_heads_run_holds_only_the_checks_the_gate_asks_of_its_system() {
     }
     let (started, request) = held(archives, Some("macos-arm64"));
     assert!(
-        matches!(&started, sluice_core::Started::NotRun { why, .. } if why.contains("macos-arm64")),
+        matches!(&started, sluice_core::Started::NothingAsked(why) if why.contains("macos-arm64")),
         "{started:?}"
     );
     assert!(request.is_none());

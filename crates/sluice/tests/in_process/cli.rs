@@ -12980,6 +12980,98 @@ fn job_run_of_a_head_holds_only_the_checks_its_pool_may_run() {
     });
 }
 
+/// `sluice job run --head` of `head` onto `main` on `system`, its checkout
+/// named in `kept`.
+fn job_run_head(f: &Fakes, head: &Rev, system: &str, kept: &std::path::Path) -> (i32, String) {
+    let args = [
+        "job",
+        "run",
+        "--head",
+        head.as_str(),
+        "--branch",
+        "main",
+        "--system",
+        system,
+        "--checkout",
+        kept.to_str().unwrap(),
+    ];
+    sluice(f, &args)
+}
+
+/// satisfies: check-places, "A branch that asks nothing of the pool": the
+/// job of a pull request's head says in one line that the branch asks
+/// nothing of the pool, and ends green with no run and no checkout, where
+/// the branch requires nothing, where it requires a check on the hosts
+/// alone, and where it requires none on the job's system.
+#[test]
+fn job_run_of_a_head_that_nothing_is_asked_of_ends_green() {
+    support::in_kit(|kit| {
+        let on_hosts = format!("{POOLED}\n[runs_on]\n\"#gate\" = [\"hosts\"]\n");
+        for (name, policy, system) in [
+            ("nothing", pooled_requiring_none(), "macos-arm64"),
+            ("hosts", on_hosts, "macos-arm64"),
+            ("system", POOLED.to_string(), "linux-x64"),
+        ] {
+            let f = Fakes::new();
+            f.world
+                .init("main", &[(POLICY_PATH, policy.as_str()), ("a/lib", "a1")]);
+            f.world.task("a:test", "a/");
+            let head = f.world.work(&f.world.tip("main"), &[("a/lib", Some("a2"))]);
+            let out = support::folder(&kit, &format!("job-run-head-asks-{name}"));
+            let kept = out.as_path().join("checkout");
+            let (code, said) = job_run_head(&f, &head, system, &kept);
+            assert_eq!(code, 0, "{name}: {said}");
+            assert_eq!(
+                said,
+                format!(
+                    "sluice job run: main asks nothing of the pool forge on {system}, \
+                     so no check ran\n"
+                ),
+                "{name}"
+            );
+            assert!(f.world.requests().is_empty(), "{name}: nothing ran");
+            assert!(!kept.exists(), "{name}: no checkout is kept");
+        }
+    });
+}
+
+/// satisfies: `a-gate-never-passes-on-a-check-that-nothing-gives@a785fedf622d`:
+/// a head whose own policy requires `#ghost` on the hosts alone, a tag no
+/// task of its tree has. Its job in the pool ends green, since nothing is
+/// asked of the pool, and its submit is refused, naming the entry.
+#[test]
+fn a_green_job_that_ran_nothing_passes_no_check_that_nothing_gives() {
+    support::in_kit(|kit| {
+        let f = Fakes::new();
+        let policy = format!("{POOLED}\n[runs_on]\n\"#gate\" = [\"hosts\"]\n");
+        init_pooled(&f, "main", &policy, &[("a/lib", "a1")]);
+        f.world.task("a:test", "a/");
+        let wants = policy.replace("require = [\"#gate\"]", "require = [\"#gate\", \"#ghost\"]")
+            + "\"#ghost\" = [\"hosts\"]\n";
+        let head = f
+            .world
+            .work(&f.world.tip("main"), &[(POLICY_PATH, Some(wants.as_str()))]);
+        let out = support::folder(&kit, "job-run-head-ghost");
+        let kept = out.as_path().join("checkout");
+        let (code, said) = job_run_head(&f, &head, "macos-arm64", &kept);
+        assert_eq!(code, 0, "{said}");
+        assert!(
+            said.contains("main asks nothing of the pool forge"),
+            "{said}"
+        );
+
+        f.world.session("unit/a", "agent", &head);
+        f.world.at_path("unit/a", "/work/unit-a");
+        f.world.worktree_at("/work/unit-a", &head);
+        let (code, said) = sluice(&f, &["submit", "main", "--worktree", "unit/a"]);
+        assert_eq!(code, CONFLICT, "{said}");
+        assert!(
+            said.contains("the gate of main, #ghost: no task of the tree has the tag ghost"),
+            "{said}"
+        );
+    });
+}
+
 /// satisfies: `a-pools-job-releases-its-checkout-before-it-ends`: `sluice
 /// job run` keeps the checkout it made for the job's own steps, with its
 /// ports and scratch, its release not run, and names it in `--checkout`'s
@@ -14254,7 +14346,7 @@ const INIT_POLICY: &str = "[tests]\nrunner = \"moon\"\n\n# The queue's gate.\n\
 /// the policy's pool and signer, both named `github`, says what to set on
 /// GitHub, the app's permission to run workflows and no environment or key
 /// of the app's, and run again changes nothing. Where the repository's
-/// root holds `.prototools`, the pool names `setup = "proto"`
+/// root holds `.prototools`, the pool names `setup = ["proto"]`
 /// (`a-pool-names-the-setup-of-its-machines`).
 #[test]
 fn init_actions_writes_both_workflows_and_the_pool() {
@@ -14341,8 +14433,9 @@ fn init_actions_writes_both_workflows_and_the_pool() {
         );
         let setup: Vec<&str> = p.pools[0].setup.iter().map(|s| s.name).collect();
         assert_eq!(setup, ["proto"]);
+        assert!(policy.contains("\nsetup = [\"proto\"]\n"), "{policy}");
         assert!(
-            said.contains("[pools.github] names setup = \"proto\""),
+            said.contains("[pools.github] names setup = [\"proto\"]"),
             "{said}"
         );
         assert!(
@@ -14695,7 +14788,7 @@ fn pool_check_names_a_branch_whose_queue_no_host_can_run() {
 /// A pool on GitHub the policy names, under any name, is kept, and the
 /// policy left as it is. Where the pool names no setup and the repository's
 /// root holds `.prototools`, `sluice init actions` says that its checks run
-/// in the job's own environment until it names `setup = "proto"`; where it
+/// in the job's own environment until it names `setup = ["proto"]`; where it
 /// names one, or nothing is pinned, it says nothing of a setup
 /// (`a-pool-names-the-setup-of-its-machines`).
 #[test]
@@ -14709,7 +14802,7 @@ fn init_actions_keeps_a_pool_the_policy_names() {
              runners = {{ macos-arm64 = \"macos-15-large\" }}\n"
         );
         let notice = "[pools.ci] names no setup, so its checks run in the job's own environment \
-                      until it names setup = \"proto\"";
+                      until it names setup = [\"proto\"]";
         for (policy, pinned, said_so) in [
             (named.clone(), false, false),
             (named.clone(), true, true),

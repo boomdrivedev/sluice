@@ -192,6 +192,10 @@ pub enum Started {
     /// so it is open again with no outcome, its record saying why, and it
     /// counts toward no runs in a row.
     Unmade(String),
+    /// A pull request's head was given to a pool that the branch's gate asks
+    /// no check of, as these words say: nothing ran, nothing failed, and
+    /// nothing passed. Only [`Sluice::start_head`] answers it.
+    NothingAsked(String),
 }
 
 /// What starting a branch's claimed runs reads of it, once.
@@ -2821,9 +2825,9 @@ impl Sluice<'_> {
     /// `a-pass-on-one-system-never-stands-for-another@d3e870c68add`).
     /// Nothing is written: a head's run is no combination's, and counts for
     /// no merge (`a-pull-requests-head-run-counts-for-no-merge@44a73a522223`). A checkout that
-    /// cannot be made is [`Started::Unmade`], and a start that fails, or
-    /// a gate that has no check for `pool` on `system`,
-    /// [`Started::NotRun`], and keeps no fault of the pool's.
+    /// cannot be made is [`Started::Unmade`], and a start that fails is
+    /// [`Started::NotRun`], and keeps no fault of the pool's. A gate that
+    /// has no check for `pool` on `system` is [`Started::NothingAsked`].
     pub fn start_head(
         &self,
         branch: &str,
@@ -2850,12 +2854,9 @@ impl Sluice<'_> {
             .collect();
         if required.is_empty() {
             let on = system.map(|s| format!(" on {s}")).unwrap_or_default();
-            let why = format!("no required check of {branch} may run in the pool {pool}{on}");
-            let failed = StartFailed {
-                step: StartFailed::START.into(),
-                words: why.clone(),
-            };
-            return Ok(Started::NotRun { why, failed });
+            return Ok(Started::NothingAsked(format!(
+                "{branch} asks nothing of the pool {pool}{on}"
+            )));
         }
         let cost = rules.cost_of(&required);
         let Some(part) = self.seams.tests.hold(RunKind::Queue, branch, &cost)? else {

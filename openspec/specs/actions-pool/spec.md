@@ -39,7 +39,7 @@ SHALL name the job and the right.
 `sluice init actions` SHALL add `[signers.github]`, naming `sluice.yml`
 on the remote's default branch, else `main`, and `[pools.github]`, with
 a runner for each system the policy names that GitHub hosts and `setup =
-"proto"` where the root holds `.prototools`, to `.config/sluice.toml`
+["proto"]` where the root holds `.prototools`, to `.config/sluice.toml`
 where the policy names no pool on GitHub. It SHALL print what the
 operator must still do on GitHub: the app's permission to run workflows.
 
@@ -51,7 +51,7 @@ operator must still do on GitHub: the app's permission to run workflows.
 - **THEN** it writes both workflows, adds `[signers.github]` with
   `github = { workflow = ".github/workflows/sluice.yml", ref =
   "refs/heads/main" }` and `[pools.github]` with a runner for each
-  system and `setup = "proto"`, prints the permission to set, and names
+  system and `setup = ["proto"]`, prints the permission to set, and names
   no environment and no key of the app's
   (`init_actions_writes_both_workflows_and_the_pool` in
   `crates/sluice/tests/in_process/cli.rs`)
@@ -87,7 +87,7 @@ operator must still do on GitHub: the app's permission to run workflows.
 - **THEN** `sluice init actions` changes neither and writes only the
   workflows, and where the pool names no setup and the repository's
   root holds `.prototools`, it says that the pool's checks run in the
-  job's own environment until it names `setup = "proto"`
+  job's own environment until it names `setup = ["proto"]`
   (`init_actions_keeps_a_pool_the_policy_names` in
   `crates/sluice/tests/in_process/cli.rs`)
 

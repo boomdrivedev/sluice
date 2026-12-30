@@ -399,6 +399,7 @@ impl Work {
                 return self.unstarted(&failed.step, &failed.words, out)
             }
             Ok(Started::Unmade(why)) => return self.unstarted(StartFailed::CHECKOUT, &why, out),
+            Ok(Started::NothingAsked(why)) => return self.nothing_asked(&why, out),
             Err(why) => return self.unstarted(StartFailed::START, &why, out),
         };
         let stopped = std::cell::Cell::new(false);
@@ -539,6 +540,20 @@ impl Work {
             Work::Head { .. } => {
                 writeln!(out, "sluice job run: {}", settings_words(&refused))?;
                 Ok(INTERNAL)
+            }
+        }
+    }
+
+    /// The branch asks nothing of its pool, as `why` says. A head's job says
+    /// so and ends with success: nothing ran, and nothing is signed or counts
+    /// as passed (`a-pull-requests-head-run-counts-for-no-merge@44a73a522223`).
+    /// A claimed run holds the checks its claim names, so it could not start.
+    fn nothing_asked(&self, why: &str, out: &mut dyn Write) -> Result<i32> {
+        match self {
+            Work::Given { .. } => self.unstarted(StartFailed::START, why, out),
+            Work::Head { .. } => {
+                writeln!(out, "sluice job run: {why}, so no check ran")?;
+                Ok(0)
             }
         }
     }
