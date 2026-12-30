@@ -1460,6 +1460,19 @@ pub trait PullRequests {
         Ok(None)
     }
 
+    /// Whether pull request `number` into `branch`, whose submission left
+    /// the queue at the head it has now, was brought back since, by this
+    /// host's records. `false` where they hold no such leaving.
+    fn offered_again(
+        &self,
+        _seams: Seams<'_>,
+        _clock: &dyn Clock,
+        _branch: &str,
+        _number: u64,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Where pull request `number` into `branch` stands, as the last
     /// intake read it.
     fn follow(
@@ -7525,6 +7538,39 @@ fn submit_pull(
 /// How the state of a pull request that waits for something begins.
 const WAITING_FOR: &str = "waiting: needs ";
 
+/// How the state of a pull request begins whose submission left the queue,
+/// and which waits for a new submit or approval of its head.
+const LEFT: [&str; 2] = ["waiting: withdrawn by ", "waiting: the next submit"];
+
+/// The state of a pull request that lacks nothing and that `host`, where its
+/// name is known, has not taken in yet.
+fn to_be_taken_in(host: Option<&str>) -> String {
+    match host {
+        Some(host) => format!("waiting to be taken in by {host}"),
+        None => "waiting to be taken in".into(),
+    }
+}
+
+/// `title`, the state of a pull request that waits, with the word its head
+/// lacks as it is now: `act`, or none where somebody offered it, whatever
+/// the title says of it.
+fn with_its_word(title: String, act: Option<&str>, host: Option<&str>) -> String {
+    let Some(needs) = title.strip_prefix(WAITING_FOR) else {
+        return act.map_or(title, |act| format!("{WAITING_FOR}{act}"));
+    };
+    // The longer of the two first, since it begins with the other.
+    let word = ["a submit or an approval", "a submit"]
+        .iter()
+        .find_map(|w| needs.strip_prefix(w));
+    let others = word.map_or(needs, |rest| rest.strip_prefix(", ").unwrap_or(rest));
+    match (act, others) {
+        (Some(act), "") => format!("{WAITING_FOR}{act}"),
+        (Some(act), others) => format!("{WAITING_FOR}{act}, {others}"),
+        (None, "") => to_be_taken_in(host),
+        (None, others) => format!("{WAITING_FOR}{others}"),
+    }
+}
+
 /// How a step of a pull request reads it, beside its state.
 struct PullOnce<'a> {
     /// `--status`: only say where it stands.
@@ -7783,26 +7829,25 @@ fn pull_once(
                     Some(_) => {}
                 }
             }
-            // A review it needs, or a check of sluice's not posted yet, does
-            // not say whether anybody offered its head, which decides
-            // whether a run again submits it or follows it.
-            let title = match title.strip_prefix(WAITING_FOR) {
-                needs if status && json && !draft && submission.is_none() => {
-                    let asks = match needs {
-                        Some(needs) => !needs.starts_with("a submit"),
-                        None => title == "waiting",
-                    };
-                    let act = match asks {
-                        true => pulls.unoffered(seams, clock, branch, number)?,
-                        false => None,
-                    };
-                    match (act, needs) {
-                        (Some(act), Some(needs)) => format!("{WAITING_FOR}{act}, {needs}"),
-                        (Some(act), None) => format!("{WAITING_FOR}{act}"),
-                        (None, _) => title,
-                    }
+            // Sluice's check is as the host that leads the branch last
+            // posted it, or is not posted yet, so whether anybody offered
+            // the head, which decides whether a run again submits it or
+            // follows it, is read now.
+            let title = if status && json && !draft && submission.is_none() {
+                let host = pull.there.as_ref().and_then(|t| t.taken_in_by.as_ref());
+                let host = host.map(|t| t.host.as_str());
+                if title == "waiting" || title.starts_with(WAITING_FOR) {
+                    let act = pulls.unoffered(seams, clock, branch, number)?;
+                    with_its_word(title, act, host)
+                } else if LEFT.iter().any(|w| title.starts_with(w))
+                    && pulls.offered_again(seams, clock, branch, number)?
+                {
+                    to_be_taken_in(host)
+                } else {
+                    title
                 }
-                _ => title,
+            } else {
+                title
             };
             let now = (title, lines);
             if pull.last.as_ref() != Some(&now) {

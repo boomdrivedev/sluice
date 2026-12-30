@@ -4591,7 +4591,9 @@ impl crate::PullRequests for Pulls {
     }
 
     /// By the submit's record on its head as this host keeps it or GitHub
-    /// holds it, else by its reviews; the reads of a submit's own status.
+    /// holds it, else by its reviews, each only as far as a submission that
+    /// left the queue at that head did not end it; the reads of a submit's
+    /// own status.
     fn unoffered(
         &self,
         seams: Seams<'_>,
@@ -4607,32 +4609,74 @@ impl crate::PullRequests for Pulls {
         let Some(p) = forge.pull(&t.repo, n)?.filter(|p| p.open) else {
             return Ok(None);
         };
+        let left = self.left_at_head(&s, branch, &p)?;
         let kept = self.kept.readings(&t.repo, branch).requests.remove(&n);
         let mut r = kept.unwrap_or_default();
         let offers = |r: &Reading| self.record(branch, &p, r).is_some_and(|w| w.offers);
-        if offers(&r) {
+        if left.is_none() && offers(&r) {
             return Ok(None);
         }
         self.own_checks(forge, &t.repo, &p, &mut r)?;
-        if offers(&r) {
+        if left.is_none() && offers(&r) {
             return Ok(None);
         }
-        if s.rules_in_force(&p.head_ref, &Rev::new(&p.head))?.is_some() {
+        // Its policy is read at its head, which somebody else may have
+        // pushed: fetched where this host lacks it.
+        let head = self.fetch_head(&*self.pushed(&t.remote)?, &p)?;
+        let landed_on = s.rules_in_force(&p.head_ref, &head)?.is_some();
+        let timeline = || {
+            forge
+                .timeline(&t.repo, n)
+                .with_context(|| format!("reading {}'s timeline", place(n)))
+        };
+        let since = match &left {
+            Some(e) => {
+                r.timeline = Some(timeline()?);
+                let log = Line::read_log(&s.seams().state.read(branch)?)?;
+                Some(self.since_left(forge, &t.repo, &p, e, &log, landed_on, &mut r)?)
+            }
+            None => None,
+        };
+        if submitted_word(self.record(branch, &p, &r).as_ref(), since.as_ref()).is_some() {
+            return Ok(None);
+        }
+        if landed_on {
             return Ok(Some(A_SUBMIT));
         }
         let reviews = forge
             .reviews(&t.repo, n)
             .with_context(|| format!("reading {}'s reviews", place(n)))?;
-        let given = approvals_as_word(&p, &reviews, t.conditions.reviews, None);
+        let given = approvals_as_word(&p, &reviews, t.conditions.reviews, since.as_ref());
         if given.is_empty() {
             return Ok(Some(A_WORD));
         }
-        let based = forge
-            .timeline(&t.repo, n)
-            .with_context(|| format!("reading {}'s timeline", place(n)))?
-            .based;
+        let based = match &r.timeline {
+            Some(t) => t.based,
+            None => timeline()?.based,
+        };
         let word = approved_word(&given, t.conditions.reviews, based, None);
         Ok(word.is_none().then_some(A_WORD))
+    }
+
+    fn offered_again(
+        &self,
+        seams: Seams<'_>,
+        clock: &dyn Clock,
+        branch: &str,
+        n: u64,
+    ) -> Result<bool> {
+        let s = Sluice::new(seams, clock);
+        let Some(t) = self.target(&s, branch)? else {
+            return Ok(false);
+        };
+        let forge = self.forge(branch)?;
+        let Some(p) = forge.pull(&t.repo, n)?.filter(|p| p.open) else {
+            return Ok(false);
+        };
+        match self.left_at_head(&s, branch, &p)? {
+            Some(e) => self.brought_back(&s, forge, &t, branch, &p, &e),
+            None => Ok(false),
+        }
     }
 
     fn follow(
@@ -4894,6 +4938,16 @@ fn left_by_its_check(posting: Option<Posting>, head: &str) -> bool {
 }
 
 impl Pulls {
+    /// `p`'s latest submission into `branch` by this host's records, where it
+    /// left the queue at the head `p` has now and did not land.
+    fn left_at_head(&self, s: &Sluice<'_>, branch: &str, p: &Pull) -> Result<Option<Submission>> {
+        let here = place(p.number);
+        let latest = self
+            .latest_of(s, branch, std::slice::from_ref(&here))?
+            .remove(&here);
+        Ok(latest.filter(|e| left_unlanded(e) && e.head.0 == p.head))
+    }
+
     /// Whether an act since `e`, `p`'s submission at its head, was sent back
     /// brings `p` back: a submit, a ready mark by somebody who may push, or
     /// an approval, as [`Pulls::judge`] reads them. Its reviews are read

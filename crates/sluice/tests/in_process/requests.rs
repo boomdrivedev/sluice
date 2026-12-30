@@ -3149,6 +3149,12 @@ fn a_request_with_no_word_does_not_stand() {
             let (w, n) = opened("approved");
             g.approve(n);
             assert!(stands(&g, &w), "{case}: approved");
+
+            let (w, n) = opened("approved-late");
+            read_by_the_lead();
+            assert!(!stands(&g, &w), "{case}: read by the lead with no word");
+            g.approve(n);
+            assert!(stands(&g, &w), "{case}: approved since the lead read it");
         })
     }
     support::in_kit(|kit| {
@@ -3165,6 +3171,112 @@ fn a_request_with_no_word_does_not_stand() {
         g.step();
         assert!(!stands(&g, &w));
     });
+}
+
+/// The state `sluice submit --status --json` gives the worktree `w`'s
+/// request.
+fn state_of(g: &OnGitHub, w: &str) -> String {
+    let doc = last_document(&g.submitted(w, &["--status", "--json"]));
+    doc["state"].as_str().unwrap_or_default().to_string()
+}
+
+/// Host B leads main and posted that a request opened by hand has no word,
+/// or that its submission was withdrawn; a submit on A offers the head. Until
+/// B's next pass its check says so still, and the request stands on A, its
+/// state saying who takes it in.
+#[test]
+fn an_offer_the_lead_has_not_read_stands() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        g.f.world.hold_runs(true);
+        g.leads("b");
+        g.be("a");
+        let opened = |name: &str| {
+            let (w, n) = opened_by(&g, "person", name, "By hand", "By hand");
+            g.gh().set_draft(n, false).unwrap();
+            (w, n)
+        };
+        let (waits, n) = opened("waits");
+        let (withdrawn, m) = opened("withdrawn");
+        g.approve(m);
+        g.be("b");
+        g.step();
+        let id = g.of(m)[0]["id"].as_u64().unwrap().to_string();
+        let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
+        assert_eq!(code, 0, "{said}");
+        g.interval_passes();
+        g.step();
+        g.be("a");
+        g.interval_passes();
+        for (w, n, says) in [
+            (waits, n, NEEDS_A_WORD),
+            (withdrawn, m, "waiting: withdrawn by the operator"),
+        ] {
+            assert_eq!(g.shows(n), says);
+            assert_eq!(state_of(&g, &w), says);
+            assert!(!stands(&g, &w), "{says}");
+            g.submitted(&w, &["--no-wait", "--priority", "5"]);
+            g.interval_passes();
+            assert_eq!(g.shows(n), says, "B has not read it since");
+            assert_eq!(state_of(&g, &w), "waiting to be taken in by b", "{says}");
+            assert!(stands(&g, &w), "{says}");
+        }
+    });
+}
+
+/// A request that a submit opened, withdrawn, and which GitHub would not
+/// mark a draft, is held out of draft: it stands nowhere, on the host that
+/// leads the branch either, until somebody offers its head again.
+#[test]
+fn a_request_held_out_of_draft_does_not_stand() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("undrafted", &[("u.txt", "u\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from(&w).number;
+        g.step();
+        let id = g.of(n)[0]["id"].as_u64().unwrap().to_string();
+        g.forge.refuse_drafts(true);
+        let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
+        assert_eq!(code, 0, "{said}");
+        g.round();
+        assert!(!g.is_draft(n));
+        assert_eq!(state_of(&g, &w), "waiting: the next submit");
+        assert!(!stands(&g, &w));
+        g.a_second_passes();
+        g.approve(n);
+        assert!(stands(&g, &w), "approved since");
+    });
+}
+
+/// Another person pushed a commit to the branch of a request, and the
+/// agent's host, which does not lead the branch, lacks it. Whether the
+/// request stands is answered, the commit fetched, and the submit that
+/// follows is refused, naming it.
+#[test]
+fn the_status_of_a_head_this_host_lacks_is_read() {
+    for conditions in ["", "reviews = 1"] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::unled(&kit, conditions, "");
+            let (w, pull) = g.opened_here_held_by_b("behind");
+            let theirs = g.pushed_by_another(pull.number, "Fix the lock");
+            let kept = format!("refs/sluice/origin/pull/{}", pull.number);
+            let host = g.host();
+            let held = || host.refs.own.locked().get(&kept).cloned();
+            assert_ne!(held().as_ref(), Some(&theirs), "A lacks it");
+            g.interval_passes();
+            assert!(!stands(&g, &w), "{conditions}");
+            assert_eq!(held().as_ref(), Some(&theirs), "fetched for its policy");
+            let (code, said) = g.submit(&w, &["--no-wait"]);
+            assert_eq!(code, 2, "{said}");
+            assert!(
+                said.contains(&format!("{} Fix the lock", theirs.short())),
+                "{said}"
+            );
+            assert_eq!(g.pull_from(&w).head, theirs.0);
+        })
+    }
 }
 
 /// Step until pull request `n`'s submission lands; returns it.

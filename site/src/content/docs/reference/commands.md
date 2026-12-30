@@ -3028,7 +3028,11 @@ submit <branch> --status --json` prints a pull request landed or sent
 back as it prints a decided submission's record. It names its `state`,
 `landed`, `failed` or `conflict`, the check's `title` and `summary`, and
 its `head`, `draft` and `sends`. It exits `0`, as `--status` does
-wherever it finds the worktree's pull request.
+wherever it finds the worktree's pull request. While the pull request
+is open and out of draft, the `state` says whether anybody has offered its
+latest commit as of now, though sluice's check may still say otherwise. One
+that lacks nothing else reads `waiting to be taken in by` and that host's
+name.
 
 A submission that landed beside the queue ends with `landed as 4e1a07c
 beside the queue: no required check reads its changes`, exit `0`, and

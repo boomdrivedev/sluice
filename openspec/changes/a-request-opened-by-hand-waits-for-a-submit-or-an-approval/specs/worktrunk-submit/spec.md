@@ -30,6 +30,16 @@ another head, one with no word, or one sent back SHALL be submitted.
 - **WHEN** a `wt submit main --no-wait` on host A marked `<n>` ready after B sent it back, B has not taken it in again, and the agent runs `wt submit main --timeout 2s --json` on A with nothing committed since
 - **THEN** nothing is pushed and `<n>` is not marked again, the command exits 5, and it prints `pull_request` `<n>` with `state` `waiting to be taken in by b`
 
+#### Scenario: Offered since the other host looked
+
+- **WHEN** B's check on `<n>`, a request opened by hand, reads `waiting: needs a submit or an approval`, a `wt submit main --no-wait` on A offers that head, and the agent runs `wt submit main --no-wait --json` on A again before B's next pass
+- **THEN** nothing is offered or pushed again, and it prints `pull_request` `<n>` with `state` `waiting to be taken in by b`
+
+#### Scenario: Withdrawn where GitHub refuses the draft
+
+- **WHEN** the submission of a request that `wt submit` opened was withdrawn, GitHub would not mark the request a draft, its check on the host that leads reads `waiting: the next submit`, and the agent runs `wt submit main --no-wait` there with nothing committed since
+- **THEN** the head is offered again
+
 #### Scenario: Opened by hand, then submitted
 
 - **WHEN** a person opened a ready pull request from the worktree's branch, no submit offered its head, and an agent runs `wt submit main --no-wait` with nothing committed since
