@@ -3153,6 +3153,22 @@ fn an_agent_rebases_its_own_submitted_branch() {
     });
 }
 
+/// A refused group act offers nothing, and its heads are its submitter's own
+/// all the same: each is amended or rebased and submitted again.
+#[test]
+fn a_refused_groups_heads_are_their_submitters_to_amend() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let ws = g.sessions(&["g1", "g2"]);
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let head = g.rebase(&ws[0], &[("g1.txt", Some("amended\n"))]);
+        g.submitted(&ws[0], &["--no-wait"]);
+        assert_eq!(g.pull_from(&ws[0]).head, head.0);
+        assert_eq!(g.word(&head)["offers"], true);
+    });
+}
+
 /// A person's commit on top of an agent's submitted work is not the agent's
 /// to overwrite: its rebase, which lacks the commit, is refused, and the
 /// branch stays where the person put it.

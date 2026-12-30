@@ -5661,7 +5661,7 @@ impl Pulls {
     /// the branch of `p`, a request open from it into any branch: `head`
     /// lacks `p`'s head, and that is no work of the submitter's own, which
     /// they may rebase or amend. It is theirs where a submit's record on
-    /// it offers it in their name and the worktree's own branch stood at it
+    /// it is in their name, taken or not, and the worktree's own branch stood at it
     /// once; a name is not enough, since two people with none share their
     /// branch's. What of that cannot be read says nothing for them.
     #[allow(clippy::too_many_arguments)]
@@ -5685,11 +5685,11 @@ impl Pulls {
             let Some(by) = by else { return Ok(false) };
             // Whichever request it was submitted in: it is the head's.
             let posted = forge.posted_all(&t.repo, &p.head)?;
-            let offered = posted
+            let submitted = posted
                 .iter()
                 .filter_map(SubmitRecord::read)
-                .any(|r| r.offers && r.head == p.head && r.by.as_deref() == Some(by));
-            Ok(offered && self.refs.held_by_branch(&p.head_ref, &at)?)
+                .any(|r| r.head == p.head && r.by.as_deref() == Some(by));
+            Ok(submitted && self.refs.held_by_branch(&p.head_ref, &at)?)
         };
         match own() {
             Ok(true) => return Ok(None),
