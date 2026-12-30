@@ -26,6 +26,9 @@
 //!                  written before it holds `lock`
 //!   pgid           the command's process group, once it is spawned, and
 //!                  what tells its processes from later ones ([`groups`])
+//!   left/<group>   for a preview, each group of its own that a process of
+//!                  the command made, as `pgid` names the command's
+//!                  ([`left`])
 //!   out.log        the command's stdout and stderr
 //!   out.times      when out.log grew: `<length> <time>` a line
 //!   result.json    how it ended, and what its checks measured; written
@@ -72,6 +75,10 @@
 //! [`Runs::discard`] and [`Runs::discard_all`] end and remove a place's
 //! runs, running no release.
 //!
+//! What a preview's command left running in a session or a group of its own
+//! is ended once its run has, before its release command: a release command
+//! signals nothing outside itself, so it could end none of it ([`left`]).
+//!
 //! While the command runs, the supervisor reads its processes about once a
 //! second, and writes what each check measured, its CPU time and its peak
 //! memory, into `result.json` beside how it ended ([`figures`]).
@@ -106,6 +113,7 @@ pub use figures::{Figures, Measured, HIDDEN};
 use figures::{Measures, Seen};
 pub mod groups;
 use groups::{Group, Written};
+pub mod left;
 
 use crate::host_process::doors::{Door, Doors};
 use crate::host_process::room::Holding;
@@ -272,6 +280,17 @@ pub trait Processes: Send + Sync {
     fn group_of(&self, pid: i32) -> Option<i32>;
     /// This boot of the machine; `None` where it cannot be read.
     fn boot(&self) -> Option<String>;
+    /// Whether the process `pid` is sluice's host process, in a group of its
+    /// own ([`groups::is_host`]).
+    fn is_host(&self, pid: i32) -> bool;
+    /// Each process, this one aside, whose environment holds `word`, a
+    /// variable and its value. Only what `known` tells nothing of is read.
+    fn marked(&self, word: &str, known: &mut left::Known) -> Vec<left::Running>;
+    /// Each process that runs in the group `pgid`, this one aside.
+    fn in_group(&self, pgid: i32) -> Vec<left::Running>;
+    /// Send `signal` to `process`, where the one that was found still has
+    /// its pid; the system's refusal, where it refuses it.
+    fn signal(&self, process: &left::Running, signal: nix::sys::signal::Signal) -> nix::Result<()>;
     /// Now, on the clock the waits of this module are timed by.
     fn now(&self) -> Instant;
     /// Wait `pause` before the next look.
@@ -865,6 +884,22 @@ impl Processes for System {
         crate::host_process::drain::boot()
     }
 
+    fn is_host(&self, pid: i32) -> bool {
+        groups::is_host(pid)
+    }
+
+    fn marked(&self, word: &str, known: &mut left::Known) -> Vec<left::Running> {
+        left::marked(word, known)
+    }
+
+    fn in_group(&self, pgid: i32) -> Vec<left::Running> {
+        left::in_group(pgid)
+    }
+
+    fn signal(&self, process: &left::Running, signal: nix::sys::signal::Signal) -> nix::Result<()> {
+        left::signal(process, signal)
+    }
+
     fn now(&self) -> Instant {
         Instant::now()
     }
@@ -1071,7 +1106,7 @@ impl Runs {
         if self.supervised(&dir)? {
             bail!("place {name} already has a run in progress");
         }
-        self.end(name)?;
+        self.end_whole(name)?;
         self.release(&dir)?;
         std::fs::remove_dir_all(&dir)
             .with_context(|| format!("removing the old run {}", dir.display()))
@@ -1222,9 +1257,7 @@ impl Runs {
         if is_session(name) && session_run(name).is_none() {
             return self.remove_all(name).map(|()| true);
         }
-        self.end(name)?;
-        let dir = self.dir(name);
-        self.let_go(&dir, self.processes.now() + Duration::from_secs(30))?;
+        let dir = self.end_whole(name)?;
         let ran = self.release_in(&dir, None)?;
         remove_dir(&dir)?;
         Ok(ran)
@@ -1235,9 +1268,7 @@ impl Runs {
     /// what ends after the release command finds the run as it stood, and
     /// a [`Runs::remove`] after it runs the release command no second time.
     pub fn release_keeping(&self, name: &str) -> Result<()> {
-        self.end(name)?;
-        let dir = self.dir(name);
-        self.let_go(&dir, self.processes.now() + Duration::from_secs(30))?;
+        let dir = self.end_whole(name)?;
         self.release(&dir)
     }
 
@@ -1245,24 +1276,62 @@ impl Runs {
     /// [`Runs::discard`] does, running no release command and keeping its
     /// directory for the [`Runs::discard`] after it.
     pub fn end_keeping(&self, name: &str) -> Result<()> {
+        self.end_freeing(name).map(|_| ())
+    }
+
+    /// End the run of the place `name`, which is no whole session's, and
+    /// wait for its supervisor to let go of it; then end what a preview's
+    /// command left running, before anything else of its release
+    /// ([`left::end`]). Its directory.
+    fn end_whole(&self, name: &str) -> Result<PathBuf> {
+        let dir = self.end_run(name)?;
+        self.end_left(name, &dir)?;
+        Ok(dir)
+    }
+
+    /// [`Runs::end_whole`] of a place that is freed whatever still runs: what
+    /// its command left and sluice cannot end is said, by number and
+    /// program, for a person to end.
+    fn end_freeing(&self, name: &str) -> Result<PathBuf> {
+        let dir = self.end_run(name)?;
+        if let Err(e) = self.end_left(name, &dir) {
+            crate::telemetry::say(&format!(
+                "sluice: the place {name} is freed all the same: {e:#}; end what still runs by \
+                 its number"
+            ));
+        }
+        Ok(dir)
+    }
+
+    /// End the run of the place `name`, which is no whole session's, and
+    /// wait for its supervisor to let go of it. Its directory.
+    fn end_run(&self, name: &str) -> Result<PathBuf> {
         self.end(name)?;
-        self.let_go(
-            &self.dir(name),
-            self.processes.now() + Duration::from_secs(30),
-        )
+        let dir = self.dir(name);
+        self.let_go(&dir, self.processes.now() + Duration::from_secs(30))?;
+        Ok(dir)
+    }
+
+    /// End what the command of a preview, whose run is in `dir`, left
+    /// running ([`left::end`]).
+    fn end_left(&self, name: &str, dir: &Path) -> Result<()> {
+        let Some(request) = request_of(dir)? else {
+            return Ok(());
+        };
+        let grace = Duration::from_secs(request.grace);
+        left::end(name, dir, &request.env, grace, &*self.processes)
     }
 
     /// End the run of the place `name` and remove its directory, as
     /// [`Runs::remove`] does, running no release command: how a place
     /// whose working copy is gone, or whose release's failure was
-    /// accepted, is freed.
+    /// accepted, is freed. What of a preview cannot be ended is said, and
+    /// holds nothing up.
     pub fn discard(&self, name: &str) -> Result<()> {
         if is_session(name) && session_run(name).is_none() {
             return self.discard_all(name);
         }
-        self.end(name)?;
-        let dir = self.dir(name);
-        self.let_go(&dir, self.processes.now() + Duration::from_secs(30))?;
+        let dir = self.end_freeing(name)?;
         remove_dir(&dir)
     }
 
@@ -1276,15 +1345,11 @@ impl Runs {
     /// finished already; an error says how it failed. The runs stay, for
     /// [`Runs::discard`].
     pub fn release_gone(&self, name: &str, cwd: &Path) -> Result<bool> {
-        let until = self.processes.now() + Duration::from_secs(30);
         let dirs = if is_session(name) && session_run(name).is_none() {
             let runs = self.end_all(name)?;
             runs.into_iter().rev().map(|(_, d)| d).collect()
         } else {
-            self.end(name)?;
-            let dir = self.dir(name);
-            self.let_go(&dir, until)?;
-            vec![dir]
+            vec![self.end_freeing(name)?]
         };
         for dir in dirs {
             if stored_release(&dir)?.is_some() {
@@ -1366,9 +1431,10 @@ impl Runs {
         let status = match (ran.status, ran.stopped) {
             (Some(status), None) => status,
             _ => bail!(
-                "the release command of {} did not end within {} s",
+                "the release command of {} did not end within {} s{}",
                 request.cwd.display(),
-                limit.as_secs()
+                limit.as_secs(),
+                self.still_running(&request)
             ),
         };
         if let Some(kill) = cgroup.as_ref().and_then(|c| c.killed().ok().flatten()) {
@@ -1382,17 +1448,29 @@ impl Runs {
             let file = crate::scrub::RELEASE_ENTERED;
             let gave = crate::scrub::toolchain_gave(dir, file, &request.env);
             let tail = log_end(&log, &request.env, gave);
+            // What a preview left has ended by now, so its command is told
+            // of no process that it may not signal.
             let held = request.release.as_deref();
             let how = held
+                .filter(|_| !request.env.contains_key(left::MARK))
                 .and_then(crate::credentials::of_a_release)
                 .map_or_else(String::new, |how| format!("; {how}"));
             bail!(
-                "the release command of {} ended {status}: {tail}{how}",
-                request.cwd.display()
+                "the release command of {} ended {status}: {tail}{how}{}",
+                request.cwd.display(),
+                self.still_running(&request)
             );
         }
         write_atomic(&done, b"")?;
         Ok(true)
+    }
+
+    /// What the refusal of the release command of `request` adds of the
+    /// processes its run left ([`left::still_running`]); nothing where it
+    /// has nothing to say.
+    fn still_running(&self, request: &Request) -> String {
+        left::still_running(&request.env, &*self.processes)
+            .map_or_else(String::new, |words| format!("; {words}"))
     }
 
     /// Whether a supervisor holds the run's lock.
@@ -1496,7 +1574,8 @@ pub(crate) trait Supervising {
     /// host killed does.
     fn owner_ended(&self) -> bool;
     /// The process group `id`, whose first process this started and has
-    /// not seen end, as it stands now.
+    /// not seen end, or which a process that it found is in, as it stands
+    /// now.
     fn standing(&mut self, id: i32) -> Group;
     /// Say to whoever started it that it holds its run, once it does.
     fn held(&mut self);
@@ -1504,6 +1583,12 @@ pub(crate) trait Supervising {
     /// them, as they stand now, each with the check its environment names
     /// in `variable`, where the run names one.
     fn sample(&mut self, leader: u32, variable: Option<&str>) -> Vec<Seen>;
+    /// The groups of the processes descended from `leader`, its own among
+    /// them, but for sluice's host process and what it started.
+    fn groups_under(&mut self, leader: i32) -> Vec<i32>;
+    /// The groups of the processes whose environment holds `word`, a
+    /// variable and its value.
+    fn groups_marked(&mut self, word: &str) -> Vec<i32>;
 }
 
 /// A process a supervisor started: the run's checks or its watch.
@@ -1565,6 +1650,17 @@ impl Supervising for Direct {
 
     fn sample(&mut self, leader: u32, variable: Option<&str>) -> Vec<Seen> {
         figures::sample(leader, variable)
+    }
+
+    fn groups_under(&mut self, leader: i32) -> Vec<i32> {
+        groups::under(leader).into_iter().collect()
+    }
+
+    fn groups_marked(&mut self, word: &str) -> Vec<i32> {
+        left::marked(word, &mut left::Known::default())
+            .into_iter()
+            .filter_map(|p| groups::group_of(p.pid))
+            .collect()
     }
 
     fn standing(&mut self, id: i32) -> Group {
@@ -1751,6 +1847,7 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         };
     let standing = system.standing(child.id() as i32);
     let mut group = Written::new(dir.join("pgid"), standing)?;
+    let mut left = left::Kept::new(dir, &request.env, child.id() as i32);
     let mut times = Times::new(dir);
 
     let deadline = request.limit.map(|s| system.now() + Duration::from_secs(s));
@@ -1765,7 +1862,9 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
             status = Some(s);
             break;
         }
+        left.look(system);
         if system.now() >= reading {
+            left.note(system);
             measures.read(&system.sample(child.id(), variable));
             group.note(system.standing(group.id()));
             // A watch seen to have ended has let its number go.
@@ -1800,6 +1899,9 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         Some(s) => Some(s),
         None => Some(child.end()?),
     };
+    // What a preview's command left in a group of its own is written down
+    // for the preview's release, whichever way the command ended.
+    left.ended(system);
     // What the kernel's memory killer ended of the run, read once its
     // group has ended; the cgroup, and whatever is left in it, goes as the
     // supervisor returns. One whose events cannot be read says no kill.
@@ -1879,6 +1981,8 @@ fn start_watch(
         .current_dir(&request.cwd)
         .env_clear()
         .envs(&request.env)
+        // It is no process of the preview's: it ends with the run.
+        .env_remove(left::MARK)
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err);
@@ -2163,13 +2267,16 @@ fn now() -> String {
 pub(crate) mod fake {
     use super::*;
     use std::cell::{Cell, RefCell};
-    use std::collections::VecDeque;
+    use std::collections::{BTreeSet, VecDeque};
     use std::os::unix::process::ExitStatusExt;
     use std::process::Output;
     use std::rc::Rc;
     use std::sync::Mutex;
 
+    use nix::sys::signal::Signal;
+
     use super::groups::Process;
+    use super::left::{Known, Running};
 
     /// What a process does, once started: something to do, as it is
     /// done to the world.
@@ -2307,6 +2414,10 @@ pub(crate) mod fake {
         readings: Box<dyn FnMut(Duration) -> Vec<Seen>>,
         /// The other processes of a group, at each time.
         others: Box<dyn FnMut(Duration, i32) -> Vec<Process>>,
+        /// The groups under the command at each time, and those that carry
+        /// a mark.
+        under: Box<dyn FnMut(Duration) -> Vec<i32>>,
+        marked: Vec<(String, i32)>,
         scripts: VecDeque<Script>,
         procs: Vec<Rc<RefCell<Proc>>>,
         /// What its processes still have to do, each at its time.
@@ -2322,6 +2433,8 @@ pub(crate) mod fake {
                 at: Rc::new(Cell::new(Duration::ZERO)),
                 readings: Box::new(|_| Vec::new()),
                 others: Box::new(|_, _| Vec::new()),
+                under: Box::new(|_| Vec::new()),
+                marked: Vec::new(),
                 scripts: scripts.into_iter().collect(),
                 procs: Vec::new(),
                 pending: Vec::new(),
@@ -2347,6 +2460,19 @@ pub(crate) mod fake {
             others: impl FnMut(Duration, i32) -> Vec<Process> + 'static,
         ) -> Supervisor {
             self.others = Box::new(others);
+            self
+        }
+
+        /// The same, the groups under its command being what `under` gives
+        /// at each time, and the group of each of `marked` that of a process
+        /// which carries its mark.
+        pub(crate) fn leaving(
+            mut self,
+            under: impl FnMut(Duration) -> Vec<i32> + 'static,
+            marked: &[(&str, i32)],
+        ) -> Supervisor {
+            self.under = Box::new(under);
+            self.marked = marked.iter().map(|(m, id)| (m.to_string(), *id)).collect();
             self
         }
 
@@ -2433,6 +2559,15 @@ pub(crate) mod fake {
 
         fn sample(&mut self, _leader: u32, _variable: Option<&str>) -> Vec<Seen> {
             (self.readings)(self.at.get())
+        }
+
+        fn groups_under(&mut self, _leader: i32) -> Vec<i32> {
+            (self.under)(self.at.get())
+        }
+
+        fn groups_marked(&mut self, word: &str) -> Vec<i32> {
+            let of = self.marked.iter().filter(|(mark, _)| mark == word);
+            of.map(|(_, id)| *id).collect()
         }
 
         /// Each first process started at [`START`].
@@ -2530,6 +2665,16 @@ pub(crate) mod fake {
         /// The processes that run, by pid: when each started, and its
         /// group.
         running: BTreeMap<i32, (u64, i32)>,
+        /// What a process's environment holds, by its pid.
+        marks: BTreeMap<i32, String>,
+        /// The strongest signal that a process outlives, by its pid.
+        outlives: BTreeMap<i32, Signal>,
+        /// The processes that this one may not signal.
+        refuses: BTreeSet<i32>,
+        /// Those that are sluice's host process.
+        hosts: BTreeSet<i32>,
+        /// The processes whose environments each look read, in order.
+        reads: Vec<Vec<i32>>,
         released: Vec<Released>,
         next: i32,
     }
@@ -2544,6 +2689,11 @@ pub(crate) mod fake {
                     answers: VecDeque::new(),
                     held: BTreeMap::new(),
                     running: BTreeMap::new(),
+                    marks: BTreeMap::new(),
+                    outlives: BTreeMap::new(),
+                    refuses: BTreeSet::new(),
+                    hosts: BTreeSet::new(),
+                    reads: Vec::new(),
                     released: Vec::new(),
                     next: 4000,
                 }),
@@ -2564,6 +2714,32 @@ pub(crate) mod fake {
         /// The process `pid`, started at `start`, runs in `group`.
         pub(crate) fn has(&self, pid: i32, start: u64, group: i32) {
             self.state().running.insert(pid, (start, group));
+        }
+
+        /// The environment of the process `pid` holds `word`.
+        pub(crate) fn marks(&self, pid: i32, word: &str) {
+            self.state().marks.insert(pid, word.into());
+        }
+
+        /// The process `pid` outlives `SIGTERM`, or, given `SIGKILL`, every
+        /// signal.
+        pub(crate) fn outlives(&self, pid: i32, signal: Signal) {
+            self.state().outlives.insert(pid, signal);
+        }
+
+        /// The process `pid` may not be signalled.
+        pub(crate) fn refuses(&self, pid: i32) {
+            self.state().refuses.insert(pid);
+        }
+
+        /// The process `pid` is sluice's host process.
+        pub(crate) fn hosts(&self, pid: i32) {
+            self.state().hosts.insert(pid);
+        }
+
+        /// The processes whose environments each look read, in order.
+        pub(crate) fn reads(&self) -> Vec<Vec<i32>> {
+            self.state().reads.clone()
         }
 
         /// The next supervisor started does as `does` says.
@@ -2666,6 +2842,15 @@ pub(crate) mod fake {
         fn ended(&self, _: &Path) {}
     }
 
+    /// The process `pid` of a fake host, started at `start`.
+    fn ran(pid: i32, start: u64) -> Running {
+        Running {
+            pid,
+            start,
+            program: "program".into(),
+        }
+    }
+
     impl Processes for Host {
         fn end_group(&self, pgid: i32, _grace: Duration) {
             self.say(format!("end {pgid}"));
@@ -2704,6 +2889,58 @@ pub(crate) mod fake {
 
         fn boot(&self) -> Option<String> {
             Some(BOOT.into())
+        }
+
+        fn is_host(&self, pid: i32) -> bool {
+            self.state().hosts.contains(&pid)
+        }
+
+        fn marked(&self, word: &str, known: &mut Known) -> Vec<Running> {
+            let mut state = self.state();
+            let State {
+                running,
+                marks,
+                reads,
+                ..
+            } = &mut *state;
+            known.look(
+                running.keys().copied().collect(),
+                |new| {
+                    reads.push(new.to_vec());
+                    new.iter()
+                        .filter(|pid| marks.get(pid).is_some_and(|w| w == word))
+                        .map(|pid| ran(*pid, running[pid].0))
+                        .collect()
+                },
+                |p| {
+                    running
+                        .get(&p.pid)
+                        .is_some_and(|(start, _)| *start == p.start)
+                },
+            )
+        }
+
+        fn in_group(&self, pgid: i32) -> Vec<Running> {
+            let state = self.state();
+            let all = state.running.iter().filter(|(_, (_, g))| *g == pgid);
+            all.map(|(pid, (start, _))| ran(*pid, *start)).collect()
+        }
+
+        fn signal(&self, process: &Running, signal: Signal) -> nix::Result<()> {
+            self.say(format!("{signal} {}", process.pid));
+            let mut state = self.state();
+            if state.refuses.contains(&process.pid) {
+                return Err(nix::errno::Errno::EPERM);
+            }
+            let outlives = match state.outlives.get(&process.pid) {
+                Some(Signal::SIGKILL) => true,
+                Some(most) => *most == signal,
+                None => false,
+            };
+            if !outlives {
+                state.running.remove(&process.pid);
+            }
+            Ok(())
         }
 
         fn now(&self) -> Instant {
@@ -3889,6 +4126,163 @@ mod tests {
                 |group: i32| format!("{group} {START} {BOOT}\n{} {}\n", group + 50, START + 1);
             assert_eq!(*seen.lock().unwrap(), [whole(100), whole(101)]);
             assert!(!dir.join("watch.pgid").exists());
+        })
+    }
+
+    /// A preview's supervisor writes down each group that its command made,
+    /// while a process of it is under the command, and once the command
+    /// ended, by its mark: never the command's own. Any other run's writes
+    /// down none.
+    #[test]
+    fn a_previews_supervisor_writes_down_the_groups_its_command_made() {
+        crate::in_kit(|kit, programs| {
+            let root = scratch(kit.state(), "left");
+            let runs = Runs::new(&root, "sluice".into(), programs.clone());
+            for (name, marked, kept) in [("p1", true, vec!["4201", "4301"]), ("p2", false, vec![])]
+            {
+                let mut req = request(&root.join("place"), "scripts/up", Some(60));
+                if marked {
+                    req.env.insert(super::left::MARK.into(), "one".into());
+                }
+                let dir = laid(&runs, name, &req);
+                let mut supervisor = Supervisor::new([Script::exits(SECOND * 2, 0)]).leaving(
+                    // Its parent ends within the first half second.
+                    |at| match at.as_millis() {
+                        0..500 => vec![100, 4201],
+                        _ => vec![100],
+                    },
+                    &[
+                        ("SLUICE_PREVIEW=one", 4301),
+                        ("SLUICE_PREVIEW=another", 4401),
+                    ],
+                );
+                hold(&dir, &mut supervisor).unwrap();
+                let mut names: Vec<String> = std::fs::read_dir(dir.join("left"))
+                    .into_iter()
+                    .flatten()
+                    .map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .collect();
+                names.sort();
+                assert_eq!(names, kept, "{name}");
+                for id in kept {
+                    let text = std::fs::read_to_string(dir.join("left").join(id)).unwrap();
+                    assert_eq!(text, format!("{id} {START} {BOOT}\n"));
+                }
+            }
+        })
+    }
+
+    /// What a preview's command left ends before the release command runs,
+    /// whether or not the release command follows; one that cannot be ended
+    /// keeps the run, its release command not run.
+    #[test]
+    fn what_a_preview_left_ends_before_its_release_command() {
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "left-first");
+            let place = root.join("place");
+            let started = |stays: bool| {
+                let (runs, host) = faked(&root);
+                let mut req = releasing(&place, "scripts/up", "scripts/down");
+                req.env.insert(super::left::MARK.into(), "one".into());
+                runs.start("p1", &req, unroomed()).unwrap();
+                host.has(4201, START, 4201);
+                host.marks(4201, "SLUICE_PREVIEW=one");
+                if stays {
+                    host.outlives(4201, nix::sys::signal::Signal::SIGKILL);
+                }
+                (runs, host)
+            };
+            let (runs, host) = started(false);
+            runs.release_keeping("p1").unwrap();
+            assert_eq!(
+                host.log(),
+                [
+                    "supervise",
+                    "SIGTERM 4201",
+                    "release /bin/sh -c scripts/down"
+                ]
+            );
+            runs.remove("p1").unwrap();
+
+            let (runs, host) = started(false);
+            runs.discard("p1").unwrap();
+            assert_eq!(host.log(), ["supervise", "SIGTERM 4201"]);
+
+            let (runs, host) = started(true);
+            let said = format!("{:#}", runs.release_keeping("p1").unwrap_err());
+            assert!(said.contains("4201 program"), "{said}");
+            assert!(host.released().is_empty(), "the release command ran");
+            assert!(runs.dir("p1").exists());
+        })
+    }
+
+    /// A preview whose failed release is accepted, or whose checkout is
+    /// gone, is freed though a process of it cannot be ended: the process is
+    /// named, and what follows runs.
+    #[test]
+    fn a_preview_is_freed_though_a_process_of_it_stays() {
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "left-freed");
+            let place = root.join("place");
+            let started = || {
+                let (runs, host) = faked(&root);
+                let mut req = releasing(&place, "scripts/up", "scripts/down");
+                req.env.insert(super::left::MARK.into(), "one".into());
+                runs.start("p1", &req, unroomed()).unwrap();
+                host.has(4201, START, 4201);
+                host.marks(4201, "SLUICE_PREVIEW=one");
+                host.refuses(4201);
+                (runs, host)
+            };
+            let named = |said: &[String]| {
+                said.iter()
+                    .any(|l| l.contains("is freed all the same") && l.contains("4201 program"))
+            };
+            let (runs, host) = started();
+            runs.release_keeping("p1").unwrap_err();
+            let (freed, said) = crate::telemetry::capturing(|| {
+                runs.end_keeping("p1")?;
+                runs.discard("p1")
+            });
+            freed.unwrap();
+            assert!(named(&said), "{said:?}");
+            assert!(!runs.dir("p1").exists());
+            assert!(host.released().is_empty(), "the release command ran");
+
+            let (runs, host) = started();
+            let (gone, said) = crate::telemetry::capturing(|| runs.release_gone("p1", &root));
+            assert!(gone.unwrap(), "the release command ran");
+            assert!(named(&said), "{said:?}");
+            assert_eq!(host.released().len(), 1);
+        })
+    }
+
+    /// A preview that an earlier sluice started has no mark: its release
+    /// ends nothing of it, and a release command that fails is said with
+    /// each process that carries its place's name, for a person to end. One
+    /// with a mark is told that what it does not find has ended.
+    #[test]
+    fn a_refused_release_names_what_an_unmarked_preview_left() {
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "left-named");
+            let place = root.join("place");
+            for marked in [false, true] {
+                let (runs, host) = faked(&root);
+                let mut req = releasing(&place, "scripts/up", "scripts/down");
+                req.env.insert("SLUICE_PLACE".into(), "sluice-0a".into());
+                if marked {
+                    req.env.insert(super::left::MARK.into(), "one".into());
+                }
+                runs.start("p1", &req, unroomed()).unwrap();
+                host.has(4201, START, 4201);
+                host.marks(4201, "SLUICE_PLACE=sluice-0a");
+                host.answering(1, "not permitted");
+                let said = format!("{:#}", runs.release_keeping("p1").unwrap_err());
+                assert!(!host.log().iter().any(|l| l.contains("4201")));
+                assert_eq!(said.contains("4201 program"), !marked, "{said}");
+                assert_eq!(said.contains("has ended already"), marked, "{said}");
+                runs.remove("p1").unwrap();
+            }
         })
     }
 

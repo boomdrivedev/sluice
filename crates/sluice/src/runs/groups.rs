@@ -17,6 +17,7 @@
 //! supervisor reads them once a second while the first runs. A file of an
 //! earlier sluice holds the number alone, and names no process.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -136,6 +137,16 @@ impl Group {
     }
 }
 
+impl Group {
+    /// Whether `now`, a group of the same number, is this one: a process
+    /// that was written down is in it.
+    fn shares(&self, now: &Group) -> bool {
+        self.boot == now.boot
+            && (self.start.is_some() && self.start == now.start
+                || self.others.iter().any(|p| now.others.contains(p)))
+    }
+}
+
 /// The file that names a group, kept as the group changes.
 pub(crate) struct Written {
     path: PathBuf,
@@ -152,6 +163,11 @@ impl Written {
     /// The group's number.
     pub(crate) fn id(&self) -> i32 {
         self.group.id
+    }
+
+    /// Whether `now`, a group of the same number, is the one written down.
+    pub(crate) fn shares(&self, now: &Group) -> bool {
+        self.group.shares(now)
     }
 
     /// Its group has ended: the file goes, so no later process reads a
@@ -190,16 +206,112 @@ pub(crate) fn is_there(id: i32) -> bool {
     nix::sys::signal::killpg(nix::unistd::Pid::from_raw(id), None) != Err(nix::errno::Errno::ESRCH)
 }
 
+/// The groups of the processes descended from `leader`, the leader's own
+/// among them, but for sluice's host process and what descends from it
+/// ([`is_host`]): a git write of `leader`'s may have started it, and it runs
+/// the checks of every repository.
+pub(crate) fn under(leader: i32) -> BTreeSet<i32> {
+    let children = children();
+    let (mut seen, mut look) = (BTreeSet::from([leader]), vec![leader]);
+    while let Some(pid) = look.pop() {
+        for child in children(pid) {
+            if !is_host(child) && seen.insert(child) {
+                look.push(child);
+            }
+        }
+    }
+    seen.into_iter().filter_map(group_of).collect()
+}
+
+/// The number of each process that runs.
+#[cfg(target_os = "macos")]
+pub(crate) fn every_pid() -> BTreeSet<i32> {
+    // SAFETY: the call writes at most `bytes` bytes to `found`, which holds
+    // that many.
+    listed(|found, bytes| unsafe { libc::proc_listallpids(found, bytes) })
+        .into_iter()
+        .collect()
+}
+
+/// The number of each process that runs.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn every_pid() -> BTreeSet<i32> {
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+        .collect()
+}
+
+/// Whether the process `pid` is sluice's host process in a group of its own,
+/// as a command starts it. It is told by its arguments, only ever to leave
+/// it running: nothing is ended by them.
+pub(crate) fn is_host(pid: i32) -> bool {
+    group_of(pid) == Some(pid) && crate::protect::arguments(pid).is_some_and(|a| names_a_host(&a))
+}
+
+/// Whether `arguments`, a process's own, are of `sluice host` or `sluice
+/// daemon`.
+fn names_a_host(arguments: &[String]) -> bool {
+    let [program, role, ..] = arguments else {
+        return false;
+    };
+    // Nix's wrapper starts it as `.sluice-wrapped`.
+    let name = Path::new(program).file_name().and_then(|n| n.to_str());
+    matches!(name, Some("sluice" | ".sluice-wrapped"))
+        && crate::host_process::environment::is_a_host(Some(role.as_ref()))
+}
+
+/// What gives a process's children, in the process table as it stands.
+#[cfg(target_os = "macos")]
+fn children() -> impl Fn(i32) -> Vec<i32> {
+    |parent| {
+        // SAFETY: the call writes at most `bytes` bytes to `found`, which
+        // holds that many.
+        listed(|found, bytes| unsafe { libc::proc_listchildpids(parent, found, bytes) })
+    }
+}
+
+/// What gives a process's children, in the process table as it stood at
+/// this call.
+#[cfg(not(target_os = "macos"))]
+fn children() -> impl Fn(i32) -> Vec<i32> {
+    let mut of: std::collections::BTreeMap<i32, Vec<i32>> = Default::default();
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let pid = entry.file_name().to_str().and_then(|n| n.parse().ok());
+        let stat = std::fs::read_to_string(entry.path().join("stat")).ok();
+        let (Some(pid), Some(stat)) = (pid, stat) else {
+            continue;
+        };
+        // The program's name, in parentheses, may hold any character: the
+        // parent is the second field after the last `)`.
+        let parent = stat
+            .rfind(')')
+            .and_then(|at| stat[at + 1..].split_whitespace().nth(1)?.parse().ok());
+        if let Some(parent) = parent {
+            of.entry(parent).or_default().push(pid);
+        }
+    }
+    move |parent| of.get(&parent).cloned().unwrap_or_default()
+}
+
 /// The pids of the group `id`, in order; none where they cannot be read.
 #[cfg(target_os = "macos")]
-fn pids(id: i32) -> Vec<i32> {
+pub(crate) fn pids(id: i32) -> Vec<i32> {
+    // SAFETY: the call writes at most `bytes` bytes to `found`, which
+    // holds that many.
+    listed(|found, bytes| unsafe { libc::proc_listpgrppids(id, found, bytes) })
+}
+
+/// The pids that `list` writes to the buffer it is given, of as many
+/// bytes, in order.
+#[cfg(target_os = "macos")]
+fn listed(list: impl Fn(*mut libc::c_void, libc::c_int) -> libc::c_int) -> Vec<i32> {
     let mut room = 64;
     loop {
         let mut found = vec![0i32; room];
         let bytes = libc::c_int::try_from(std::mem::size_of_val(&found[..])).unwrap_or(0);
-        // SAFETY: the call writes at most `bytes` bytes to `found`, which
-        // holds that many.
-        let count = unsafe { libc::proc_listpgrppids(id, found.as_mut_ptr().cast(), bytes) };
+        let count = list(found.as_mut_ptr().cast(), bytes);
         let count = usize::try_from(count).unwrap_or(0);
         // A full answer may have left some out.
         if count >= room && room < 1 << 16 {
@@ -215,7 +327,7 @@ fn pids(id: i32) -> Vec<i32> {
 
 /// The pids of the group `id`, in order; none where they cannot be read.
 #[cfg(not(target_os = "macos"))]
-fn pids(id: i32) -> Vec<i32> {
+pub(crate) fn pids(id: i32) -> Vec<i32> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -273,5 +385,71 @@ mod tests {
             id == me || now.others.iter().any(|p| p.pid == me),
             "{now:?}"
         );
+    }
+
+    /// The host process is told by its program and its first argument
+    /// alone.
+    #[test]
+    fn the_host_process_is_told_by_its_arguments() {
+        for (arguments, host) in [
+            (vec!["/opt/bin/sluice", "host"], true),
+            (vec!["sluice", "daemon"], true),
+            (vec!["/nix/store/x/bin/.sluice-wrapped", "daemon"], true),
+            (vec!["sluice", "supervise", "host"], false),
+            (vec!["/opt/bin/server", "host"], false),
+            (vec!["sluice"], false),
+            (vec![], false),
+        ] {
+            let given: Vec<String> = arguments.iter().map(|a| a.to_string()).collect();
+            assert_eq!(names_a_host(&given), host, "{arguments:?}");
+        }
+    }
+
+    /// The groups under a process hold none of sluice's host process that it
+    /// started: here a shell under its name, which ends with its input.
+    #[test]
+    fn a_host_process_is_under_no_other() {
+        use std::os::unix::process::CommandExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("host"), "read end\n").unwrap();
+        let mut host = std::process::Command::new("/bin/sh")
+            .arg0("sluice")
+            .arg("host")
+            .current_dir(dir.path())
+            .process_group(0)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let id = host.id() as i32;
+        let told = is_host(id);
+        let found = under(std::process::id() as i32);
+        drop(host.stdin.take());
+        host.wait().unwrap();
+        assert!(told);
+        assert!(!found.contains(&id), "{found:?}");
+    }
+
+    /// A child in a group of its own is under this process, and its group
+    /// is the one written down while a process of it is the same.
+    #[test]
+    fn a_childs_own_group_is_under_its_parent() {
+        use std::os::unix::process::CommandExt as _;
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let id = child.id() as i32;
+        let found = under(std::process::id() as i32);
+        let now = Group::standing(id);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(found.contains(&id), "{found:?}");
+        assert!(now.shares(&now));
+        let later = Group {
+            start: now.start.map(|s| s + 9),
+            ..now.clone()
+        };
+        assert!(!now.shares(&later), "{now:?}");
     }
 }

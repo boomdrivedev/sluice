@@ -85,14 +85,14 @@ names in its environment:
 | `SLUICE_BRANCH` | `feature/checkout-flow` |
 | `SLUICE_REVISION` | the full revision |
 | `SLUICE_PLACE` | a short name of the checkout's own, for labels |
+| `SLUICE_PREVIEW` | the preview's id, by which sluice finds what the command started |
 
 The command must bring the stack up, hand what stays running to the
 tools that keep it, and exit. Anything left in its own process group
 ends when it exits, as every run's does. A container engine keeps its
-containers, and a process manager started detached keeps its processes. On
-macOS the release command can stop such a manager only by asking it, over
-its socket or port, [not by its process
-ID](/reference/configuration/#what-no-test-may-reach).
+containers, and a server or a process manager started in a session of its
+own keeps running on macOS. On Linux whatever a run started ends with it, so
+only what a container engine keeps stays up.
 Exit 0 means the preview is up.
 
 ### Names under a `.localhost` proxy
@@ -125,14 +125,48 @@ portless alias --remove "$web" || true
 portless alias --remove "$api" || true
 ```
 
-`[tests] release` is the preview's release command. It runs when the
-preview is released, with the same environment, and removes what the
-command handed off.
+When a preview goes, sluice first ends every process its command left
+running, however long ago it started: it asks each to end, waits up to ten
+seconds, then kills it. It finds them by the `SLUICE_PREVIEW` they
+inherited, and by the process groups it wrote down while the command ran.
+The release says each one, by its number and its program. A process that
+clears its environment and leaves its group within a tenth of a second can
+escape on macOS.
+
+**Anything the command is first to wake counts as the preview's**, and ends
+for everybody when the preview goes: a terminal multiplexer's server, an
+editor, a file watcher, a compiler's cache such as `sccache`, or the
+machine a container engine runs in. Start what others share before the
+preview, outside its command. sluice's own host process is the exception:
+it carries no `SLUICE_PREVIEW`, whoever wakes it, and its checks go on.
+
+`[tests] release` is the preview's release command. It runs next, with the
+same environment, and removes what another process holds, such as
+containers and routes. A process it would stop has ended by then, so
+**"already ended" is a success of such a script**: a `kill` that finds
+nothing must not fail it.
+
+```sh
+kill "$(cat "$SLUICE_TMP/server.pid")" 2>/dev/null || true
+```
+
+The same goes for a release command that asks a live server, or a process
+manager, to stop over its socket or port: nothing answers there any more.
+Let that call fail, or drop it. Work that needs the server up, such as
+saving its data, belongs in the preview's command or in the server's own
+answer to `SIGTERM`.
+
+A process that still runs after it was killed, or that sluice may not end,
+keeps the preview, and `sluice release` names it.
+`sluice release <preview> --accept-failure` frees the preview all the same
+and names what still runs, by number, for you to end. A preview that was started by a sluice that
+didn't write any of this down is released by its command alone. If that
+fails, the refusal names what still runs, by number, for you to end.
 
 A preview goes when its caller releases it, when its command fails, when
 someone removes its checkout by hand, or when the operator accepts its
-release's failure. Each way, sluice then asks the host's container engine
-what the release command left. Before it lets the preview's ports go, it
+release's failure. Each way, once those processes have ended, sluice asks the host's
+container engine what the release command left. Before it lets the preview's ports go, it
 removes every container that:
 
 - mounts a path in the preview's checkout or its `SLUICE_TMP`,

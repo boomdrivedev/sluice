@@ -5,11 +5,11 @@
 //! and the container engine are, sluice's own settings, and what sets where
 //! git's configuration comes from and whether it may prompt. It keeps
 //! nothing else: no variable that names a repository, worktree, index or
-//! object store, no multiplexer session's, and none of what the check
-//! profile names as a development shell's own. A run is equipped from its
-//! repository's policy.
+//! object store, no multiplexer session's, no preview's mark, and none of
+//! what the check profile names as a development shell's own. A run is
+//! equipped from its repository's policy.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 use crate::profiles::checks::{run_keeps, SHELL_ONLY};
 
@@ -27,6 +27,41 @@ const PREFIXED: [&str; 4] = ["XDG_", "OTEL_", "DOCKER_", "SLUICE_"];
 
 /// The command's own agent, which names the session it runs in.
 const AGENT: &str = "SLUICE_AGENT";
+
+/// A preview's mark, by which the preview's release ends each process that
+/// carries it. The host process is no preview's, whoever starts it.
+const PREVIEW: &str = crate::runs::left::MARK;
+
+/// Start this process afresh in place without a preview's mark, where it is
+/// the host process, `sluice host` or `sluice daemon`, and a process of a
+/// preview started it. Its environment as it started is what a release
+/// reads, so the mark goes only with its image. Called first in `main`,
+/// before anything is taken out of the environment or any thread starts.
+/// Where the start fails it is said, and nothing this process starts
+/// carries the mark.
+pub fn leave_the_preview() {
+    if std::env::var_os(PREVIEW).is_none() || !is_a_host(std::env::args_os().nth(1).as_deref()) {
+        return;
+    }
+    let failed = match std::env::current_exe() {
+        Ok(program) => {
+            let mut command = std::process::Command::new(program);
+            command
+                .args(std::env::args_os().skip(1))
+                .env_clear()
+                .envs(std::env::vars_os().filter(|(name, _)| name != PREVIEW));
+            crate::hand_over::replace(&command)
+        }
+        Err(e) => e.into(),
+    };
+    eprintln!("sluice: warning: the host process keeps the mark of a preview: {failed:#}");
+    std::env::remove_var(PREVIEW);
+}
+
+/// Whether sluice's first argument `role` runs it as the host process.
+pub(crate) fn is_a_host(role: Option<&OsStr>) -> bool {
+    role.is_some_and(|r| r == "host" || r == "daemon")
+}
 
 /// Of `vars`, the starting command's environment, what the host process
 /// starts with, in their order.
@@ -48,7 +83,10 @@ fn names_a_folder(name: &str) -> bool {
 
 /// Whether the host process keeps `name` of its starter's environment.
 fn keeps(name: &str) -> bool {
-    if name == AGENT || SHELL_ONLY.iter().any(|p| name.starts_with(p)) && !run_keeps(name) {
+    if name == AGENT
+        || name == PREVIEW
+        || SHELL_ONLY.iter().any(|p| name.starts_with(p)) && !run_keeps(name)
+    {
         return false;
     }
     run_keeps(name) || NAMED.contains(&name) || PREFIXED.iter().any(|p| name.starts_with(p))
@@ -70,7 +108,7 @@ mod tests {
 
     /// Nothing of the command that started it: its repository, worktree,
     /// index and object store, its multiplexer's session, its development
-    /// shell and its agent.
+    /// shell, its agent and the mark of its preview.
     #[test]
     fn the_host_process_keeps_none_of_its_starters_place() {
         let mut started_from: Vec<(String, &str)> = [
@@ -84,6 +122,7 @@ mod tests {
             ("TMUX", "/tmp/tmux-501/default,1,0"),
             ("TMUX_PANE", "%1"),
             ("SLUICE_AGENT", "agent-1"),
+            ("SLUICE_PREVIEW", "one"),
             ("PWD", "/work/repo"),
             ("OLDPWD", "/work"),
             ("GIT_ASKPASS", "/bin/askpass"),

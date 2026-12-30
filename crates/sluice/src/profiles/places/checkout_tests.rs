@@ -1127,6 +1127,7 @@ fn a_preview_is_made_kept_apart_and_released() {
         assert_eq!(place.env["SLUICE_NAME_WEB"], *web);
         assert_eq!(place.env["SLUICE_BRANCH"], "bolt/x");
         assert_eq!(place.env["SLUICE_REVISION"], rev().as_str());
+        assert_eq!(Some(&place.env["SLUICE_PREVIEW"]), preview.id.as_ref());
         assert_eq!(preview.addresses["web"], format!("https://{web}.localhost"));
         assert_eq!(
             preview.addresses["api"],
