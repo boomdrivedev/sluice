@@ -382,29 +382,10 @@ pub const LIST: &[Listed] = &[
     },
 ];
 
-/// The service of macOS's key store that its own TLS asks as it checks a
-/// certificate, as proto's and moon's client of a plugin registry does.
-const CERTIFICATES_SERVICE: &str = "com.apple.SecurityServer";
-
-/// What the hold of the commands that ready the tools adds, last, to the hold
-/// of a check: [`CERTIFICATES_SERVICE`] answers them. It gives a key only out
-/// of a key store that its asker reads, so beside the person's own folder of
-/// them, which the list keeps, the system's is shut, and each file named as a
-/// key store wherever it lies. These commands are a repository's own code as
-/// the checks are: its pins can name a plugin of its own, which starts
-/// programs (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
-const TOOLS_HOLD: &str = concat!(
-    "(allow mach-lookup (global-name \"com.apple.SecurityServer\"))\n",
-    "(deny file-read* file-write* (subpath \"/Library/Keychains\"))\n",
-    "(deny file-read* file-write* (regex #\"",
-    r"\.[Kk][Ee][Yy][Cc][Hh][Aa][Ii][Nn](-[Dd][Bb])?$",
-    "\"))\n",
-);
-
 /// The names that macOS's key store answers at, the last for the keys that
 /// a card or the computer's own chip holds.
 const KEY_STORE_SERVICES: [&str; 4] = [
-    CERTIFICATES_SERVICE,
+    "com.apple.SecurityServer",
     "com.apple.securityd.xpc",
     "com.apple.securityd.general",
     "com.apple.ctkd.token-client",
@@ -703,20 +684,6 @@ impl Kept {
     pub fn hold(&self, machine: Machine, file: &Path, mark: Option<&str>) -> Result<Vec<String>> {
         let found = FOUND.locked().clone();
         self.hold_as(&found, machine, file, mark)
-    }
-
-    /// As [`Kept::hold`], for the commands that ready the tools of a working
-    /// copy and those that ask its runner: [`TOOLS_HOLD`] on macOS, and the
-    /// same hold as a check's elsewhere.
-    pub fn hold_for_tools(&self, machine: Machine, file: &Path) -> Result<Vec<String>> {
-        let hold = self.hold(machine, file, None)?;
-        if hold.first().map(String::as_str) == Some(SANDBOX_EXEC) {
-            let profile = std::fs::read_to_string(file)
-                .with_context(|| format!("reading {}", file.display()))?;
-            std::fs::write(file, profile + TOOLS_HOLD)
-                .with_context(|| format!("writing {}", file.display()))?;
-        }
-        Ok(hold)
     }
 
     /// As [`Kept::hold`], where the process found `found`.
@@ -1306,28 +1273,6 @@ mod tests {
                 kept.hold(Machine::RunsOwn, &file, None).unwrap(),
                 Vec::<String>::new()
             );
-        })
-    }
-
-    /// The service that macOS's TLS asks is the one thing that the tools'
-    /// hold gives over a check's, and every key store's file stays shut there.
-    #[test]
-    fn the_tools_hold_opens_one_service_and_no_key_stores_file() {
-        assert!(KEY_STORE_SERVICES.contains(&CERTIFICATES_SERVICE));
-        let opened: Vec<&str> = TOOLS_HOLD
-            .lines()
-            .filter(|l| !l.starts_with("(deny "))
-            .collect();
-        let service = format!("(allow mach-lookup (global-name \"{CERTIFICATES_SERVICE}\"))");
-        assert_eq!(opened, [service]);
-        for shut in ["(subpath \"/Library/Keychains\")", "(regex #\"\\."] {
-            assert!(TOOLS_HOLD.contains(shut), "{shut}: {TOOLS_HOLD}");
-        }
-        crate::in_kit(|kit, _| {
-            let file = kit.state().join("tools.sb");
-            let kept = kept(Path::new("/no-such-folder/me"));
-            let none = kept.hold_for_tools(Machine::RunsOwn, &file).unwrap();
-            assert!(none.is_empty() && !file.exists());
         })
     }
 

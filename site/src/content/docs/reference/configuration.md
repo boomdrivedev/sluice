@@ -74,12 +74,7 @@ a fetch among them, and the run never starts.
 
 Every step here, the fetch of a tool that the computer doesn't have yet
 among them, is kept from the computer's credentials as
-[a test is](#what-no-test-may-reach). On macOS, `proto install` and each
-moon command that sluice runs itself differ from a test in one thing: the
-system service that checks a certificate answers them, since a plugin
-registry's client asks it. It gives them no key, because every key store's
-file stays shut to them. The toolchain, `cargo fetch` and the tests don't
-reach that service.
+[a test is](#what-no-test-may-reach). No step gets more than a test does.
 
 moon and proto fetch their own plugins under the owner that
 `MOON_BUILTIN_REGISTRY_NAMESPACE` and `PROTO_BUILTIN_REGISTRY_NAMESPACE`
@@ -92,10 +87,14 @@ the `command` runner sluice adds neither.
 
 With that owner, sluice also sets `MOON_PLUGINS_USE_URL_DIST` and
 `PROTO_PLUGINS_USE_URL_DIST` to `true`: each plugin comes from its release
-on GitHub, not from the registry at ghcr.io. Where the host names a mirror
-as the owner, sluice leaves the two variables out; where the `toolchain`
-names one, have it set them to `false`. A plugin that `.prototools` itself
-names at a registry is fetched from there, in the run.
+on GitHub, not from the registry at ghcr.io. On macOS the tools' registry
+client checks a certificate through the system's key store, which no step
+reaches, so a plugin from a registry fails there with `bad certificate
+format`. That holds for a mirror, and for a plugin that `.prototools`
+itself names at a registry: name the plugin by its `https://` address, or
+fetch it once outside sluice, and runs find it in the cache. Where the
+host names a mirror as the owner, sluice leaves the two variables out;
+where the `toolchain` names one, have it set them to `false`.
 
 A combination that affects none of its branch's required tasks runs
 nothing, so it stops after `moon --version`. sluice equips an agent's

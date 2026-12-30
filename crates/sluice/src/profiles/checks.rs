@@ -677,13 +677,10 @@ impl Checks {
     }
 
     /// What runs the commands that equip a working copy and ask its runner,
-    /// each held from `kept`, with what the hold reads in `dir`; the runner's
-    /// own, which fetch the tools and their plugins, by the tools' hold.
+    /// each held from `kept`, with what the hold reads in `dir`.
     fn held(&self, kept: &Kept, dir: &Path) -> Result<crate::programs::Programs> {
-        let machine = self.instance.machine;
-        let hold = kept.hold(machine, &dir.join("equip.sb"), None)?;
-        let tools = kept.hold_for_tools(machine, &dir.join("tools.sb"))?;
-        Ok(self.runs.programs().within(hold).with_tools_within(tools))
+        let hold = kept.hold(self.instance.machine, &dir.join("equip.sb"), None)?;
+        Ok(self.runs.programs().within(hold))
     }
 
     /// The host's settings the profile was bound with.
