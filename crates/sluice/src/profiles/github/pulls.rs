@@ -168,7 +168,14 @@ impl SubmitRecord {
         head: &str,
         branch: &str,
     ) -> Option<SubmitRecord> {
-        let posting = &posted.get(&SubmitRecord::check(branch))?.posting;
+        SubmitRecord::read(posted.get(&SubmitRecord::check(branch))?)
+            .filter(|r| r.request == request && r.head == head && r.into == branch)
+    }
+
+    /// The record that `posted`, a check run of sluice's app, holds, of
+    /// whichever request and head.
+    fn read(posted: &Posted) -> Option<SubmitRecord> {
+        let posting = &posted.posting;
         let summary = &posting.summary;
         let rest = &summary[summary.rfind(SUBMIT_BLOCK)? + SUBMIT_BLOCK.len()..];
         let record: SubmitRecord = serde_json::from_str(&rest[..rest.find(" -->")?]).ok()?;
@@ -177,9 +184,7 @@ impl SubmitRecord {
             .as_ref()
             .is_none_or(|g| (1..=g.of).contains(&g.place));
         (posting.status == Status::Neutral
-            && record.request == request
-            && record.head == head
-            && record.into == branch
+            && posted.name == SubmitRecord::check(&record.into)
             && record.priority.unsigned_abs() <= sluice_core::told::MOST.unsigned_abs()
             && placed)
             .then_some(record)
@@ -5352,10 +5357,20 @@ impl Pulls {
         }
         let forge = self.forge(branch)?;
         let _lock = self.wait_lock(branch)?;
-        let open = forge.pulls(&t.repo, branch)?;
+        let open = forge.open_pulls(&t.repo)?;
+        // The open requests from a branch, the one into `branch` first: a
+        // push to it moves each, whichever branch it is into.
+        let open_from = |head_ref: &str| -> Vec<&Pull> {
+            let mut from: Vec<&Pull> = open
+                .iter()
+                .filter(|p| p.head_ref == head_ref && p.from_repo(&t.repo))
+                .collect();
+            from.sort_by_key(|p| p.base != branch);
+            from
+        };
         let existing = |head_ref: &str| {
-            open.iter()
-                .find(|p| p.head_ref == head_ref && p.from_repo(&t.repo))
+            let first = open_from(head_ref).into_iter().next();
+            first.filter(|p| p.base == branch)
         };
         // Everybody reads what a submit posts, so a name the public may not
         // read stays off GitHub.
@@ -5365,17 +5380,19 @@ impl Pulls {
             public_name(&from.agent, &[&self.peer.name, &machine, on])
         };
         // Refused before the first edit or push: a head that lacks what its
-        // request's branch holds, which the push would take off it.
+        // branch holds by a request open from it, into whichever branch,
+        // which the push would take off it.
         for ((name, session, _), submitted) in read.iter().zip(&submitted) {
-            let Some(p) = existing(&session.from.worktree).filter(|_| !submitted.from_remote)
-            else {
+            if submitted.from_remote {
                 continue;
-            };
+            }
             let by = submitter(&session.from);
-            let lacks =
-                self.lacks_head(seams, forge, &t, branch, p, &submitted.head, by.as_deref())?;
-            if let Some(r) = lacks {
-                refused.push((name.to_string(), r));
+            for p in open_from(&session.from.worktree) {
+                let lacks = self.lacks_head(seams, forge, &t, p, &submitted.head, by.as_deref())?;
+                if let Some(r) = lacks {
+                    refused.push((name.to_string(), r));
+                    break;
+                }
             }
         }
         if !refused.is_empty() {
@@ -5407,7 +5424,8 @@ impl Pulls {
             // reached the branch since refuses the push.
             let push = || -> Result<()> {
                 if !submitted.from_remote {
-                    let lease = existing.map(|p| Rev::new(&p.head));
+                    let held = open_from(&head_ref).into_iter().next();
+                    let lease = held.map(|p| Rev::new(&p.head));
                     self.pushed(&t.remote)?
                         .push_branch(head, &head_ref, lease.as_ref())?;
                 }
@@ -5639,10 +5657,10 @@ impl Pulls {
         })
     }
 
-    /// The refusal of a submit of `head` by `by` into `branch` that would
-    /// take commits off the branch of `p`, the request open from it: `head`
+    /// The refusal of a submit of `head` by `by` that would take commits off
+    /// the branch of `p`, a request open from it into any branch: `head`
     /// lacks `p`'s head, and that is no work of the submitter's own, which
-    /// they may rebase or amend. It is theirs where the submit's record on
+    /// they may rebase or amend. It is theirs where a submit's record on
     /// it offers it in their name and the worktree's own branch stood at it
     /// once; a name is not enough, since two people with none share their
     /// branch's. What of that cannot be read says nothing for them.
@@ -5652,7 +5670,6 @@ impl Pulls {
         seams: Seams<'_>,
         forge: &dyn Forge,
         t: &Target,
-        branch: &str,
         p: &Pull,
         head: &Rev,
         by: Option<&str>,
@@ -5666,10 +5683,12 @@ impl Pulls {
         }
         let own = || -> Result<bool> {
             let Some(by) = by else { return Ok(false) };
+            // Whichever request it was submitted in: it is the head's.
             let posted = forge.posted_all(&t.repo, &p.head)?;
-            let posted = posted.into_iter().map(|c| (c.name.clone(), c)).collect();
-            let offered = SubmitRecord::of(&posted, p.number, &p.head, branch)
-                .is_some_and(|r| r.offers && r.by.as_deref() == Some(by));
+            let offered = posted
+                .iter()
+                .filter_map(SubmitRecord::read)
+                .any(|r| r.offers && r.head == p.head && r.by.as_deref() == Some(by));
             Ok(offered && self.refs.held_by_branch(&p.head_ref, &at)?)
         };
         match own() {

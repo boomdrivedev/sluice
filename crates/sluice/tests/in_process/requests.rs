@@ -3096,6 +3096,44 @@ fn a_submit_that_lacks_the_requests_head_is_refused_and_pushes_nothing() {
     });
 }
 
+/// The request from the agent's branch is into `bolt/x`, and another person
+/// pushed a commit to it. A submit into `main`, where the branch has no
+/// request, is refused as one into `bolt/x` is, and pushes nothing. With the
+/// commit taken in it goes through, its push leased on the head read.
+#[test]
+fn a_submit_into_another_branch_overwrites_no_commit_either() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::with_bolt(&kit);
+        g.f.world.hold_runs(true);
+        let w = g.session("two-bases", &[("t.txt", "t\n")]);
+        let own = g.f.seams().driver.session(&w).unwrap().head;
+        let n = g
+            .gh()
+            .open_by("person", "bolt/x", &w, &own.0, false, None)
+            .unwrap();
+        let theirs = g.pushed_by_another(n, "Fix the lock");
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        for part in [
+            &format!("lacks 1 commit of pull request #{n}"),
+            &format!("{} Fix the lock", theirs.short()),
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert_eq!(g.pushed(&w), None);
+        assert_eq!(g.pull_from(&w).head, theirs.0);
+
+        let taken_in = g.f.world.merge_ours(&own, &theirs, "Take the fix in");
+        g.moves(&w, &taken_in);
+        let raced = g.f.world.work(&theirs, &[("late.txt", Some("late\n"))]);
+        let host = g.host();
+        host.refs.racing.locked().insert(w.clone(), raced.clone());
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, sluice::INTERNAL, "{said}");
+        assert_eq!(g.pull_from(&w).head, raced.0, "the late commit stays");
+    });
+}
+
 /// An agent rebases the branch it submitted, in the worktree it submitted it
 /// from: the next submit replaces its own head and offers the rebased one.
 #[test]
