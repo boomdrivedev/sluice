@@ -279,6 +279,86 @@ It SHALL read and write no record of the branch and hold no key (82,
   (`job_run_keeps_its_checkout_for_the_jobs_own_steps` in
   `crates/sluice/tests/in_process/cli.rs`)
 
+### Requirement: A red job says why at the end of its log
+
+After a run in which a check did not pass, `sluice job run` SHALL end its
+output with the name of each check that failed and, under it, the last 80
+lines at most that it printed. The exit and what the sign job is handed SHALL
+NOT change by it.
+
+#### Scenario: Two checks failed
+
+- **WHEN** `a:test` and `b:test` fail in a pool's run
+- **THEN** the job's log ends with each name and what that check printed last,
+  after the line that names the kept checkout, and the command exits 0
+  (`job_run_ends_with_what_each_failed_check_printed` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+### Requirement: A check with no output or no result of its own is named too
+
+A check failed by a task that it depends on SHALL be named with that task,
+whose output is given. In a run that its time limit ended, each check left
+without a result SHALL count as failed. Checks that printed nothing of their
+own SHALL be named together over the end of what the run printed.
+
+#### Scenario: A check that printed nothing
+
+- **WHEN** `a:test` fails, and neither it nor its run printed anything
+- **THEN** its line says that it printed nothing
+  (`a_check_that_printed_nothing_says_so` in
+  `crates/sluice/src/job/failed.rs`)
+
+#### Scenario: The time limit
+
+- **WHEN** the time limit ends the run while `a:slow` runs
+- **THEN** the log ends with `a:slow`, that the limit ended it, and what it
+  printed last (`a_check_that_the_time_limit_ended_gives_what_it_printed` in
+  `crates/sluice/src/job/failed.rs`)
+
+### Requirement: The end of a red job's log is short and names every check
+
+The end of a red job's log SHALL be at most 400 lines, the names among them,
+shared evenly, and what a short output leaves SHALL go to the others. Each
+failed check SHALL be named, also where the names alone take more.
+
+#### Scenario: Twelve checks failed
+
+- **WHEN** twelve checks fail, each having printed 100 lines
+- **THEN** the log names all twelve, each over its last 32 lines
+  (`many_failed_checks_share_one_bound_evenly` in
+  `crates/sluice/src/job/failed.rs`)
+
+### Requirement: A red job's log holds no secret and starts no command
+
+What a red job's log gives of a check's output SHALL be cleaned before it is
+cut, as the output in a pull request's report is
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`). Where nothing can
+clean it, none of it SHALL be given, and the check's line SHALL say so. No line
+of it SHALL reach GitHub's runner as a workflow command.
+
+#### Scenario: A token and a path
+
+- **WHEN** a failed check printed a word shaped as a GitHub token and a path in
+  the home folder
+- **THEN** the log holds `[redacted]` in the token's place and the path as it
+  is, as the report does (`the_words_are_cleaned_as_a_reports_are` in
+  `crates/sluice/src/job/failed.rs`)
+
+#### Scenario: An output that nothing can clean
+
+- **WHEN** what the toolchain gave the run is not known, or the host's settings
+  do not read
+- **THEN** the check's line says so, and nothing of the output is given
+  (`an_output_that_nothing_can_clean_is_left_out` in
+  `crates/sluice/src/job/failed.rs`)
+
+#### Scenario: A line that is a workflow command
+
+- **WHEN** a failed check printed `::error::z`
+- **THEN** the log holds `: :error::z`, which the runner only shows
+  (`no_line_of_a_check_is_a_command_of_the_runner` in
+  `crates/sluice/src/job/failed.rs`)
+
 ### Requirement: Each job of a pool's workflows is one step of sluice's action
 
 Each job that `sluice init actions` writes SHALL hold one step of

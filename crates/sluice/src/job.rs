@@ -45,6 +45,7 @@ use crate::{JobCommand, Pause, FAILED, INTERNAL, STOPPED};
 use weir_resident::children::Halt;
 
 pub mod codebuild;
+mod failed;
 
 /// What the words of a start that failed begin with.
 const COULD_NOT_START: &str = "could not start: ";
@@ -403,6 +404,8 @@ impl Work {
             Err(why) => return self.unstarted(StartFailed::START, &why, out),
         };
         let stopped = std::cell::Cell::new(false);
+        // Read while the checkout stands, and said last.
+        let red = RefCell::new(None);
         let ended = (|| loop {
             match seams.tests.progress(&run)? {
                 Progress::Running => {
@@ -414,6 +417,7 @@ impl Work {
                 }
                 Progress::Lost => return self.lost(EXECUTOR_STOPPED, out),
                 Progress::Finished(report) => {
+                    *red.borrow_mut() = why_red(seams.tests, &run, &report);
                     return self.reported(seams.tests, &run, &report, out);
                 }
             }
@@ -428,12 +432,21 @@ impl Work {
         // written. A release that fails is said, and decides nothing of the
         // run's outcome.
         let place = self.place();
-        match (seams.checkout.path(&place)?, kept) {
-            (Some(path), Some(kept)) if !stopped.get() => keep_checkout(kept, &path, &place, out)?,
-            _ => {
-                release_checkout(seams.checkout, &place, "sluice job run", out)?;
+        let left = seams.checkout.path(&place).and_then(|path| {
+            match (path, kept) {
+                (Some(path), Some(kept)) if !stopped.get() => {
+                    keep_checkout(kept, &path, &place, out)?;
+                }
+                _ => {
+                    release_checkout(seams.checkout, &place, "sluice job run", out)?;
+                }
             }
+            Ok(())
+        });
+        if let Some(red) = red.take() {
+            out.write_all(red.as_bytes())?;
         }
+        left?;
         ended
     }
 
@@ -616,6 +629,15 @@ fn leave(dir: &Path, given: &Given, end: RunEnd) -> Result<i32> {
     }
     .write(dir)?;
     Ok(0)
+}
+
+/// Why `report`, of `run`, is red, for the end of the job's log; `None` where
+/// nothing failed. An output that cannot be read is said there, and changes
+/// neither the job's exit nor its hand-over.
+fn why_red(tests: &dyn Tests, run: &RunHandle, report: &RunReport) -> Option<String> {
+    let logs = tests.logs(run, &failed::tasks(report)).ok();
+    let scrub = crate::scrub::Scrub::here().ok();
+    failed::words(report, logs.as_ref(), scrub.as_ref())
 }
 
 /// What `report` says of each check, a line each.

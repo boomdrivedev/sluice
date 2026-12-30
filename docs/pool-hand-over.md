@@ -543,4 +543,6 @@ sluice's action runs these, each with the file at `GITHUB_EVENT_PATH`:
 
 `sluice job run` exits 0 where a check failed and where the run could not
 start, since the sign job signs that too. It exits with another status only
-where it leaves no `hand-over.json`.
+where it leaves no `hand-over.json`. Its log ends with what each failed check
+printed last, cleaned of secrets, since anyone may read the log of a public
+repository's job. No document of the hand-over holds those words.

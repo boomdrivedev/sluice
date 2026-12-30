@@ -13152,6 +13152,56 @@ fn job_run_keeps_its_checkout_for_the_jobs_own_steps() {
     });
 }
 
+/// satisfies: `no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`: the
+/// log of a red job ends with each failed check's name and what it printed
+/// last, cleaned, after every other line. The exit and what the sign job is
+/// handed stay as they are, and a green job's log says nothing of it.
+#[test]
+fn job_run_ends_with_what_each_failed_check_printed() {
+    support::in_kit(|kit| {
+        let out = support::folder(&kit, "job-run-red");
+        let run = |f: &Fakes, name: &str| {
+            let claim = pooled(f, &["a", "b"]);
+            // Made here, so that no file holds a word of a token's form.
+            let token = format!("{}_{}", "ghp", "a1B2".repeat(9));
+            f.world.preview_prints(&format!("sent {token}\nno name\n"));
+            let dir = out.as_path().join(name);
+            let kept = out.as_path().join(format!("{name}-checkout"));
+            let event = event_of(f, &claim, &out);
+            let (dir_at, kept) = (dir.to_str().unwrap(), kept.to_str().unwrap());
+            let args = ["job", "run", "--event", &event, "--out", dir_at];
+            let (code, said) = sluice(f, &[&args[..], &["--checkout", kept]].concat());
+            assert_eq!(code, 0, "{said}");
+            (said, report_in(&dir, &claim))
+        };
+        const RED: &str = "Why the run is red, by what each failed check printed last:\n";
+
+        let f = Fakes::new();
+        f.world.fails_with("a:test", "a/lib", "a2");
+        f.world.fails_with("b:test", "b/lib", "b2");
+        let (said, report) = run(&f, "red");
+        let (before, red) = said.split_once(RED).expect("why it is red");
+        assert!(before.contains("kept its checkout"), "{said}");
+        assert_eq!(
+            red,
+            "failed: a:test. The last 2 lines that it printed:\nsent [redacted]\nno name\n\
+             failed: b:test. The last 2 lines that it printed:\nsent [redacted]\nno name\n"
+        );
+        assert!(report.tasks.iter().all(|t| t.outcome == Outcome::Fail));
+
+        let (said, _) = run(&Fakes::new(), "green");
+        assert!(!said.contains(RED), "{said}");
+
+        let f = Fakes::new();
+        f.world.hangs("a:test");
+        let (said, report) = run(&f, "limit");
+        assert!(report.timed_out, "{report:?}");
+        let ended = "ended by the time limit: a:test. The last 2 lines that it printed:\n\
+                     sent [redacted]\nno name\n";
+        assert!(said.contains(&format!("{RED}{ended}")), "{said}");
+    });
+}
+
 /// satisfies: `a-pools-job-releases-its-checkout-before-it-ends`,
 /// `a-release-ends-everything-started-in-its-place`: a job stopped while
 /// its run goes ends the run's process group, runs the release, says why

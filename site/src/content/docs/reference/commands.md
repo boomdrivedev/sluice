@@ -2618,7 +2618,16 @@ the fetch fails the command, with exit `3`.
   the ends, and `3` where the run was lost and left none. With `--head` it
   exits `1` where a check did not pass and `3` where the run could not
   start. Where the branch asks nothing of the pool on that system, it says
-  so in one line, runs nothing and exits `0`. A run that could not start names the step that failed: `equip`,
+  so in one line, runs nothing and exits `0`. Where a check failed, the
+  output ends with each failed check's name and the last lines that it
+  printed: 80 at most for each, and 400 in all, the names among them, shared
+  evenly. A check that the time limit ended is among them, and one that
+  failed because of a task it depends on is named with that task. Checks
+  with no output of their own stand together over the end of the run's. The
+  words are cleaned of secrets as those in a pull request's report are.
+  Where sluice can't tell which secrets to take out, it leaves the output out
+  and says so. A line that GitHub's runner would obey, such as `::error::`,
+  gets a space: `: :error::`. A run that could not start names the step that failed: `equip`,
   `runner`, `executor`, `checkout`, `room`, `setup` or `start`. The run
   enters the setup that the tree under test names for the pool, in place
   of `[tests] toolchain`. It enters `devenv` by `devenv print-dev-env`,
