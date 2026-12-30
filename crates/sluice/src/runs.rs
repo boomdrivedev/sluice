@@ -296,6 +296,12 @@ pub trait Processes: Send + Sync {
     fn marked(&self, words: &BTreeSet<String>, known: &mut left::Known) -> Vec<left::Running>;
     /// Each process that runs in the group `pgid`, this one aside.
     fn in_group(&self, pgid: i32) -> Vec<left::Running>;
+    /// Each process that descends from one of `pids`, this one aside, but for
+    /// a host process of sluice's and what descends from it.
+    fn descended(&self, pids: &BTreeSet<i32>) -> Vec<left::Running>;
+    /// Each process whose working folder is `folder` or lies in it
+    /// ([`left::standing_in`]).
+    fn standing_in(&self, folder: &Path) -> Vec<left::Running>;
     /// Send `signal` to `process`, where the one that was found still has
     /// its pid; the system's refusal, where it refuses it.
     fn signal(&self, process: &left::Running, signal: nix::sys::signal::Signal) -> nix::Result<()>;
@@ -908,6 +914,16 @@ impl Processes for System {
         left::in_group(pgid)
     }
 
+    fn descended(&self, pids: &BTreeSet<i32>) -> Vec<left::Running> {
+        left::descended(pids)
+    }
+
+    fn standing_in(&self, folder: &Path) -> Vec<left::Running> {
+        // The system gives each working folder resolved.
+        let folder = std::fs::canonicalize(folder);
+        folder.map_or_else(|_| Vec::new(), |folder| left::standing_in(&folder, None))
+    }
+
     fn signal(&self, process: &left::Running, signal: nix::sys::signal::Signal) -> nix::Result<()> {
         left::signal(process, signal)
     }
@@ -1303,8 +1319,32 @@ impl Runs {
         }
         let dir = self.end_whole(name)?;
         let ran = self.release_in(&dir, None)?;
+        self.say_standing(name, &dir);
         remove_dir(&dir)?;
         Ok(ran)
+    }
+
+    /// Say each process that still has the checkout of the place `name`, whose
+    /// run is in `dir`, as its working folder, once the release ended what
+    /// the run started: the checkout goes from under it, and nothing tells
+    /// that the run started it. On macOS alone; on Linux what a run started
+    /// ended with it.
+    fn say_standing(&self, name: &str, dir: &Path) {
+        if !self.marks {
+            return;
+        }
+        let Ok(Some(request)) = request_of(dir) else {
+            return;
+        };
+        let found = self.processes.standing_in(&request.cwd);
+        if !found.is_empty() {
+            crate::telemetry::say(&format!(
+                "sluice: the place {name}: its checkout is removed, and these still have it as \
+                 their folder, started by no run that sluice knows: {}; {}",
+                left::said(&found),
+                left::ONLY_YOURS
+            ));
+        }
     }
 
     /// End the run of the place `name`, which is no session's, and run its
@@ -2768,6 +2808,8 @@ pub(crate) mod fake {
         hosts: BTreeSet<i32>,
         /// The parent of a process, by its pid.
         parents: BTreeMap<i32, i32>,
+        /// The working folder of a process, by its pid.
+        folders: BTreeMap<i32, PathBuf>,
         /// The processes that start later: when, the pid, and what the
         /// environment holds.
         later: Vec<(Duration, i32, String)>,
@@ -2792,6 +2834,7 @@ pub(crate) mod fake {
                     refuses: BTreeSet::new(),
                     hosts: BTreeSet::new(),
                     parents: BTreeMap::new(),
+                    folders: BTreeMap::new(),
                     later: Vec::new(),
                     reads: Vec::new(),
                     released: Vec::new(),
@@ -2840,6 +2883,11 @@ pub(crate) mod fake {
         /// The process `pid` is a child of `parent`.
         pub(crate) fn under(&self, pid: i32, parent: i32) {
             self.state().parents.insert(pid, parent);
+        }
+
+        /// The working folder of the process `pid` is `folder`.
+        pub(crate) fn stands(&self, pid: i32, folder: &Path) {
+            self.state().folders.insert(pid, folder.into());
         }
 
         /// The process `pid`, in a group of its own, starts once [`Runs`] has
@@ -3038,6 +3086,38 @@ pub(crate) mod fake {
         fn in_group(&self, pgid: i32) -> Vec<Running> {
             let state = self.state();
             let all = state.running.iter().filter(|(_, (_, g))| *g == pgid);
+            all.map(|(pid, (start, _))| ran(*pid, *start)).collect()
+        }
+
+        /// One whose parent has ended is nobody's child.
+        fn descended(&self, pids: &BTreeSet<i32>) -> Vec<Running> {
+            let state = self.state();
+            let mut look: Vec<i32> = pids.iter().copied().collect();
+            let mut found = BTreeMap::new();
+            while let Some(pid) = look.pop() {
+                if !state.running.contains_key(&pid) {
+                    continue;
+                }
+                for (child, _) in state.parents.iter().filter(|(_, of)| **of == pid) {
+                    let Some((start, _)) = state.running.get(child) else {
+                        continue;
+                    };
+                    let old = pids.contains(child) || found.contains_key(child);
+                    if !old && !state.hosts.contains(child) {
+                        found.insert(*child, ran(*child, *start));
+                        look.push(*child);
+                    }
+                }
+            }
+            found.into_values().collect()
+        }
+
+        fn standing_in(&self, folder: &Path) -> Vec<Running> {
+            let state = self.state();
+            let all = state.running.iter().filter(|(pid, _)| {
+                let at = state.folders.get(pid);
+                at.is_some_and(|at| at.starts_with(folder))
+            });
             all.map(|(pid, (start, _))| ran(*pid, *start)).collect()
         }
 
@@ -4350,6 +4430,40 @@ mod tests {
             assert!(said.contains("4301 program"), "{said}");
             assert_eq!(host.released().len(), 1, "its release command ran");
             assert!(runs.dir(names[1]).exists(), "its place is kept");
+        })
+    }
+
+    /// A candidate's release names each process that no run of it started and
+    /// that still has its checkout as its folder, ends none of them, and
+    /// removes the run.
+    #[test]
+    fn a_candidates_release_names_what_still_has_its_checkout() {
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "left-standing");
+            let place = root.join("place");
+            let (runs, host) = faked(&root);
+            let runs = runs.marking();
+            let name = "sluice/try/main/1";
+            let req = releasing(&place, "scripts/check", "scripts/down");
+            runs.start(name, &req, unroomed()).unwrap();
+            for (pid, folder) in [(4401, place.join("src")), (4501, root.join("other"))] {
+                host.has(pid, START, pid);
+                host.stands(pid, &folder);
+            }
+            let (removed, said) = crate::telemetry::capturing(|| runs.remove(name));
+            removed.unwrap();
+            assert!(!runs.dir(name).exists());
+            assert_eq!(
+                host.log().last().unwrap(),
+                "release /bin/sh -c scripts/down"
+            );
+            let [line] = &said[..] else {
+                panic!("{said:?}");
+            };
+            assert!(
+                line.contains("knows: 4401 program; end only what you"),
+                "{line}"
+            );
         })
     }
 

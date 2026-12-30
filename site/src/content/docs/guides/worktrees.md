@@ -224,10 +224,13 @@ ends with the run itself.
 | sluice's own host process and its checks, whoever woke it | goes on; `sluice host --stop` stops it |
 | what a person started in the worktree by hand | goes on, and `sluice release` names it |
 
-sluice finds a run's processes by the `SLUICE_RUN_ID` they inherited, and by
-the process groups it wrote down while the run's command ran. It never goes
-by a name, a port or a folder. A process that clears its environment and
-leaves its group within a tenth of a second can escape.
+sluice finds a run's processes by the `SLUICE_RUN_ID` they inherited, by the
+process groups it wrote down while the run's command ran, and by what those
+processes started. It never goes by a name, a port or a folder. A process that
+clears its environment and leaves its group within a tenth of a second can
+escape, once the process that started it has ended. Where one still has a
+combination's checkout as its working folder, sluice's log names it before the
+checkout goes.
 
 **Whatever a run is first to wake counts as the run's**, and ends for
 everybody at the release: a compiler's cache such as `sccache`, a build

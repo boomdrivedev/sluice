@@ -213,17 +213,27 @@ pub(crate) fn is_there(id: i32) -> bool {
 /// only of a process that leads its group, since this look is taken ten times
 /// a second; a host process in another's group is left at the release.
 pub(crate) fn under(leader: i32) -> BTreeSet<i32> {
+    let of = BTreeSet::from([leader]);
+    let found = descended(&of, |pid| group_of(pid) == Some(pid) && is_host(pid));
+    found.into_iter().chain(of).filter_map(group_of).collect()
+}
+
+/// The processes that descend from those of `of`, none of `of` among them,
+/// but for each that `spares` and what descends from it. The process table is
+/// read once on Linux, and on macOS each process's children.
+pub(crate) fn descended(of: &BTreeSet<i32>, spares: impl Fn(i32) -> bool) -> BTreeSet<i32> {
     let children = children();
-    let (mut seen, mut look) = (BTreeSet::from([leader]), vec![leader]);
+    let mut look: Vec<i32> = of.iter().copied().collect();
+    let mut found = BTreeSet::new();
     while let Some(pid) = look.pop() {
         for child in children(pid) {
-            let host = group_of(child) == Some(child) && is_host(child);
-            if !host && seen.insert(child) {
+            if !of.contains(&child) && !found.contains(&child) && !spares(child) {
+                found.insert(child);
                 look.push(child);
             }
         }
     }
-    seen.into_iter().filter_map(group_of).collect()
+    found
 }
 
 /// The number of each process that runs.

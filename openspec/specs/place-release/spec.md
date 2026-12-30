@@ -36,6 +36,37 @@ program.
   (`a_candidates_release_ends_what_its_check_left_and_no_others` in
   `crates/sluice/src/runs.rs`)
 
+### Requirement: What a process of a run started ends with it
+
+On macOS a release SHALL end, with each process of a run that it finds, what
+descends from that process, though it shows no id and runs in a process group
+that was not written down, and SHALL end it too once its parent has ended.
+sluice's own host process, and what descends from it, SHALL go on
+(`a-release-ends-everything-started-in-its-place@982f76710ebc`).
+
+#### Scenario: A process manager that outlives its run
+
+- **WHEN** a process manager that a run left starts a program that hides its
+  environment, in a group of its own, and the program ignores `SIGTERM`
+- **THEN** the release asks both to end, and kills the program
+  (`what_a_found_process_started_is_ended_with_it` in
+  `crates/sluice/src/runs/left.rs`)
+
+### Requirement: A combination's release names what still runs in its checkout
+
+On macOS, before it removes a combination's checkout, sluice SHALL say each
+process that still has the checkout as its working folder, by its number and
+its program, SHALL end none of them, and SHALL tell its reader to end only
+what they started (`an-agent-ends-only-the-processes-it-started@0512a79835ee`).
+
+#### Scenario: A process that no run started
+
+- **WHEN** a process that no run of a combination started has a folder of its
+  checkout as its working folder, and the checkout is released
+- **THEN** the process is named, and the checkout is removed
+  (`a_candidates_release_names_what_still_has_its_checkout` in
+  `crates/sluice/src/runs.rs`)
+
 ### Requirement: What an agent's commands left in a worktree ends with its release
 
 On macOS, before the release command of a worktree's place, `sluice
@@ -108,9 +139,10 @@ out the process that asks, its ancestors and sluice's host process.
 
 On macOS each run but a preview's SHALL be given `SLUICE_RUN_ID`, an id
 that no other run has, which every process of the run inherits. A release
-SHALL take as a run's only a process that has the run's id, or that runs
-in a process group written down beside the run while its command ran. No
-program of sluice's own SHALL carry the id on.
+SHALL take as a run's only a process that has the run's id, that runs in a
+process group written down beside the run while its command ran, or that
+descends from one of these. No program of sluice's own SHALL carry the id
+on.
 
 #### Scenario: Two runs
 

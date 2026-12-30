@@ -18,7 +18,10 @@
 //! - by its group: the supervisor writes each group that the command's
 //!   processes made, `left/<group>` in the run's directory, as `pgid` names
 //!   the command's. macOS hides the environment of a program of its own,
-//!   its `/bin/sh` among them, and the group names such a process.
+//!   its `/bin/sh` among them, and the group names such a process;
+//! - by descent, at the release: what a process so found started, and what
+//!   that started. A process manager that outlives its run starts a program
+//!   that shows no mark in a group that no supervisor saw.
 //!
 //! A host process of sluice's is no run's, whoever starts it: it carries no
 //! mark ([`crate::host_process::environment`]), and neither it nor what
@@ -336,9 +339,9 @@ pub(super) fn end(
     let deadline = processes.now() + grace;
     let (mut asked, mut gone, mut kills) = (BTreeSet::new(), 0, 0);
     let mut refused: BTreeMap<i32, Errno> = BTreeMap::new();
-    let mut known = Known::default();
+    let (mut known, mut under) = (Known::default(), Vec::new());
     loop {
-        let found = running(&marks, &mut known, &mut groups, processes);
+        let found = running(&marks, &mut known, &mut groups, &mut under, processes);
         let new: Vec<Running> = found
             .iter()
             .filter(|p| asked.insert((p.pid, p.start)))
@@ -402,13 +405,16 @@ pub(super) fn end(
 }
 
 /// Each process that carries one of `marks`, or runs in one of `groups` that
-/// still stands, but for a host process of sluice's and what descends from
-/// it. What a group is found to hold is added to it, so it still stands
-/// once those written down have ended.
+/// still stands, and what descends from those, but for a host process of
+/// sluice's and what descends from it. What a group is found to hold is added
+/// to it, so it still stands once those written down have ended; and what
+/// descended from a process is kept in `under`, since it is nobody's child
+/// once that process has ended.
 fn running(
     marks: &BTreeSet<String>,
     known: &mut Known,
     groups: &mut [Group],
+    under: &mut Vec<Running>,
     processes: &dyn Processes,
 ) -> Vec<Running> {
     let mut found: BTreeMap<i32, Running> = processes
@@ -431,7 +437,16 @@ fn running(
             found.insert(p.pid, p);
         }
     }
+    under.retain(|p| processes.started(p.pid) == Some(p.start));
+    found.extend(under.iter().map(|p| (p.pid, p.clone())));
+    // The one place that says what goes on though a run started it.
     found.retain(|pid, _| !of_a_host(*pid, processes));
+    for p in processes.descended(&found.keys().copied().collect()) {
+        if let std::collections::btree_map::Entry::Vacant(new) = found.entry(p.pid) {
+            under.push(p.clone());
+            new.insert(p);
+        }
+    }
     found.into_values().collect()
 }
 
@@ -556,9 +571,20 @@ pub(crate) fn standing_in(folder: &Path, caller: Option<i32>) -> Vec<Running> {
 
 /// Each process that runs in the group `id`, this one aside.
 pub(super) fn in_group(id: i32) -> Vec<Running> {
+    named(super::groups::pids(id))
+}
+
+/// Each process that descends from one of `pids`, this one aside, but for a
+/// host process of sluice's and what descends from it.
+pub(super) fn descended(pids: &BTreeSet<i32>) -> Vec<Running> {
+    named(super::groups::descended(pids, super::groups::is_host))
+}
+
+/// Those of the processes `pids` that run, this one aside, with their
+/// programs.
+fn named(pids: impl IntoIterator<Item = i32>) -> Vec<Running> {
     let own = i32::try_from(std::process::id()).ok();
-    super::groups::pids(id)
-        .into_iter()
+    pids.into_iter()
         .filter(|pid| Some(*pid) != own)
         .filter_map(|pid| {
             let (start, program) = crate::protect::running(pid)?;
@@ -706,6 +732,34 @@ mod tests {
             "{said}"
         );
         assert!(!said.contains("killed"), "{said}");
+    }
+
+    /// A process manager that outlived its run starts programs that show no
+    /// mark, in groups that nobody wrote down: each ends with it, and one
+    /// that ignores its end is killed though its manager is gone by then.
+    /// What a person started goes on.
+    #[test]
+    fn what_a_found_process_started_is_ended_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new();
+        host.has(4101, START, 4101);
+        host.marks(4101, "SLUICE_PREVIEW=one");
+        for (pid, parent) in [(4201, 4101), (4202, 4201), (4401, 4400)] {
+            host.has(pid, START, pid);
+            host.under(pid, parent);
+        }
+        host.outlives(4202, Signal::SIGTERM);
+        end("p", dir.path(), &preview(), GRACE, &*host).unwrap();
+        assert_eq!(
+            host.log(),
+            [
+                "SIGTERM 4101",
+                "SIGTERM 4201",
+                "SIGTERM 4202",
+                "SIGKILL 4202"
+            ]
+        );
+        assert!(host.started(4401).is_some());
     }
 
     /// Each process is said once, by its number and its program, as it is
