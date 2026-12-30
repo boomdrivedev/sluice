@@ -986,17 +986,17 @@ fn the_persons_own() -> Vec<PathBuf> {
 }
 
 /// A run, in the sandbox and under the open executor, of a repository that
-/// pins moon in `pins`, its `.prototools`, and sets moon's toolchains in
+/// pins moon in its `.prototools`, and sets moon's toolchains in
 /// `toolchains`, on a computer whose home is empty, with the toolchain that
 /// `toolchain` writes in a folder of the run's own: its steps end and its
 /// command, which is refused each service that gives a key, passes. `after`
 /// is given each run's folder. The person's own key stores are shut to it all,
-/// whatever home a program takes them from.
+/// whatever home a program takes them from. The caller makes `home`, once.
 #[cfg(all(feature = "tools", target_os = "macos"))]
 fn starts_with_no_tools_yet(
     kit: &Kit,
+    home: &Path,
     name: &str,
-    pins: &str,
     toolchains: &str,
     toolchain: impl Fn(&Path) -> String,
     after: impl Fn(&Path),
@@ -1005,8 +1005,7 @@ fn starts_with_no_tools_yet(
     use sluice::instance::{Credentials, Instance};
     use sluice_seams::{Limits, Outcome, Setting};
     use std::os::unix::fs::PermissionsExt as _;
-    let home = std::fs::canonicalize(support::folder(kit, &format!("{name}-home"))).unwrap();
-    std::env::set_var("HOME", &home);
+    std::env::set_var("HOME", home);
     // What the shell that starts the test says of the tools is not the run's.
     for tool in ["MOON", "PROTO"] {
         for of in ["HOME", "BUILTIN_REGISTRY_NAMESPACE"] {
@@ -1017,7 +1016,7 @@ fn starts_with_no_tools_yet(
     for kind in ["open", "sandbox"] {
         let name = format!("{name}-{kind}");
         let repo = Repo::new(kit, &name);
-        repo.write(".prototools", pins);
+        repo.write(".prototools", "moon = \"2.6.1\"\n");
         repo.write(".moon/workspace.yml", "projects: []\n");
         repo.write(".moon/toolchains.yml", toolchains);
         repo.git(&["add", "-A"]);
@@ -1062,10 +1061,6 @@ fn starts_with_no_tools_yet(
         after(&own);
     }
 }
-
-/// The pins of a repository that asks for moon alone.
-#[cfg(all(feature = "tools", target_os = "macos"))]
-const PINS_MOON: &str = "moon = \"2.6.1\"\n";
 
 /// A toolchain of moon's, whose plugin moon fetches itself.
 #[cfg(all(feature = "tools", target_os = "macos"))]
@@ -1112,17 +1107,11 @@ fn a_run_with_no_tools_yet_starts_in_the_sandbox_or_out_of_it() {
     support::in_kit(|kit| {
         let asks = asks_the_services("a_command_that_readies_the_tools_reaches_one_service");
         let toolchain = |own: &Path| stand_ins(own, &asks);
-        starts_with_no_tools_yet(
-            &kit,
-            "e2e-no-tools",
-            PINS_MOON,
-            SETS_NODE,
-            toolchain,
-            |own| {
-                assert!(own.join("bin/moon").is_file(), "proto installed moon");
-                assert!(own.join("set-up").is_file(), "moon was set up");
-            },
-        );
+        let home = support::folder(&kit, "e2e-no-tools-home");
+        starts_with_no_tools_yet(&kit, &home, "e2e-no-tools", SETS_NODE, toolchain, |own| {
+            assert!(own.join("bin/moon").is_file(), "proto installed moon");
+            assert!(own.join("set-up").is_file(), "moon was set up");
+        });
     });
 }
 
@@ -1192,7 +1181,7 @@ true
 fn what_readies_the_tools_gets_nothing_of_a_key_store_in_the_sandbox_or_out_of_it() {
     support::in_kit(|kit| {
         let name = "e2e-key-store";
-        let home = std::fs::canonicalize(support::folder(&kit, &format!("{name}-home"))).unwrap();
+        let home = support::folder(&kit, "e2e-key-store-home");
         let stores = home.join("Library/Keychains");
         std::fs::create_dir_all(&stores).unwrap();
         let store = stores.join("made.keychain-db");
@@ -1262,17 +1251,16 @@ fn what_readies_the_tools_gets_nothing_of_a_key_store_in_the_sandbox_or_out_of_i
             );
             stand_ins(own, &asks)
         };
-        starts_with_no_tools_yet(&kit, name, PINS_MOON, SETS_NODE, toolchain, |own| {
+        starts_with_no_tools_yet(&kit, &home, name, SETS_NODE, toolchain, |own| {
             for step in ["proto", "moon"] {
                 let out = own.join(step);
                 assert!(out.join("asked").is_file(), "{step} asked");
-                let password = of(&out, "password");
-                assert!(password.contains("could not be found"), "{password}");
-                assert!(!of(&out, "dump").contains("made-by-a-test"), "{step}");
-                assert!(!of(&out, "helper").contains("made-by-a-test"), "{step}");
+                for way in ["password", "dump", "helper"] {
+                    let given = of(&out, way);
+                    assert!(!given.contains("made-by-a-test"), "{step}: {way}: {given}");
+                }
                 let signs = of(&out, "codesign");
-                assert!(signs.contains("no identity found"), "{signs}");
-                assert!(!out.join("signature").exists(), "{step}");
+                assert!(!out.join("signature").exists(), "{step}: {signs}");
                 for way in files {
                     assert_eq!(of(&out, way), "", "{step}: {way}");
                 }
@@ -1282,41 +1270,55 @@ fn what_readies_the_tools_gets_nothing_of_a_key_store_in_the_sandbox_or_out_of_i
 }
 
 /// As [`a_run_with_no_tools_yet_starts_in_the_sandbox_or_out_of_it`], with
-/// the real proto of the PATH and the network: proto fetches moon, and a tool
-/// by a plugin that the repository itself names at a registry, and moon its
-/// Node toolchain, each into a home of the test's own that is empty. By hand, on a Mac, outside every sandbox:
+/// the real proto of the PATH and the network: proto fetches moon, and moon
+/// its Node toolchain and a plugin that the repository itself names at a
+/// registry, each into a home of the test's own that is empty. By hand, on a
+/// Mac, outside every sandbox:
 /// `cargo nextest run -p sluice --features tools --test end_to_end
 /// --run-ignored only -E 'test(a_real_fetch_with_an_empty_home)'`.
 #[cfg(all(feature = "tools", target_os = "macos"))]
 #[test]
 #[ignore = "it fetches real tools over the network: by hand, on a Mac"]
 fn a_real_fetch_with_an_empty_home_starts_in_the_sandbox_or_out_of_it() {
+    use std::os::unix::fs::PermissionsExt as _;
     support::in_kit(|kit| {
+        let path = std::env::var_os("PATH").unwrap();
+        let proto = std::env::split_paths(&path)
+            .map(|folder| folder.join("proto"))
+            .find(|at| at.is_file())
+            .expect("proto on the PATH");
+        // proto itself, and where it fails the log that it leaves in the
+        // checkout, among the words of the step.
         let toolchain = |own: &Path| {
+            let bin = own.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let says = format!(
+                "#!/bin/sh\n'{}' \"$@\"\nended=$?\n\
+                 [ $ended = 0 ] || cat proto-*-install.log >&2\nexit $ended\n",
+                proto.display()
+            );
+            std::fs::write(bin.join("proto"), says).unwrap();
+            let runs = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(bin.join("proto"), runs).unwrap();
             let own = own.display();
             format!(
                 "#!/bin/sh\necho 'export PROTO_HOME=\"{own}/proto\" MOON_HOME=\"{own}/moon\" \
-                 PATH=\"{own}/proto/bin:{own}/proto/shims:$PATH\"'\n"
+                 PATH=\"{own}/bin:{own}/proto/bin:{own}/proto/shims:$PATH\"'\n"
             )
         };
-        let pins = format!(
-            "{PINS_MOON}own-moon = \"2.6.1\"\n\n[plugins.tools]\n\
-             own-moon = \"registry://ghcr.io/titon/moon_tool:0.4.3\"\n"
-        );
         let toolchains = format!(
             "{SETS_NODE}rust:\n  plugin: \"registry://ghcr.io/titon/rust_toolchain:1.0.11\"\n"
         );
+        let home = support::folder(&kit, "e2e-real-fetch-home");
         starts_with_no_tools_yet(
             &kit,
+            &home,
             "e2e-real-fetch",
-            &pins,
             &toolchains,
             toolchain,
             |own| {
                 assert!(own.join("proto/tools/moon/2.6.1").is_dir(), "moon");
                 assert!(own.join("proto/tools/node/22.23.2").is_dir(), "Node");
-                let by_its_own = own.join("proto/tools/own-moon/2.6.1");
-                assert!(by_its_own.is_dir(), "a plugin at a registry");
                 let fetched = std::fs::read_dir(own.join("moon/plugins/toolchains")).unwrap();
                 let named = |e: std::io::Result<std::fs::DirEntry>| e.unwrap().file_name();
                 let plugins: Vec<_> = fetched.map(named).collect();

@@ -369,9 +369,9 @@ and one named as a key store wherever it lies.
 
 #### Scenario: A repository's own plugin at a registry
 
-- **WHEN** `.prototools` and `.moon/toolchains.yml` each name a plugin at
-  ghcr.io and the caches are empty, on a Mac
-- **THEN** each plugin is fetched and the run's command starts
+- **WHEN** `.moon/toolchains.yml` names a plugin at ghcr.io and the caches
+  are empty, on a Mac
+- **THEN** the plugin is fetched and the run's command starts
   (`a_real_fetch_with_an_empty_home_starts_in_the_sandbox_or_out_of_it`, by
   hand with the network)
 

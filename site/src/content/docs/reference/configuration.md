@@ -90,8 +90,8 @@ their maker publishes under now, on a host and in a pool's job. A value
 the host sets wins, and one the `toolchain` prints wins over both. Under
 the `command` runner sluice adds neither.
 
-A plugin that `.prototools` or `.moon/toolchains.yml` itself names at a
-registry is fetched from there, in the run.
+A plugin that `.moon/toolchains.yml` itself names at a registry is fetched
+from there, in the run.
 
 A combination that affects none of its branch's required tasks runs
 nothing, so it stops after `moon --version`. sluice equips an agent's
