@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use sluice::profiles::github::request_refs::{GitRefs, RequestRefs as _};
 use sluice::profiles::local_refs::LocalRefs;
 use sluice::profiles::places::{GitWorktrees, Listed, Worktrees};
 use sluice::profiles::worktrunk::Worktrunk;
@@ -45,6 +46,37 @@ fn conflict(f: Formed) -> Vec<String> {
         }
         Formed::Revision(r) => panic!("expected a conflict, formed {r}"),
     }
+}
+
+/// A branch's reflog in a real repository names each head that it held: the
+/// one it has, one amended away, and none that it never stood at, as a
+/// colleague's commit fetched here is. A branch with no reflog, and none of
+/// that name, held nothing.
+#[test]
+fn a_branch_held_the_heads_its_reflog_names() {
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "held-by-branch");
+        let first = repo.branch("unit/u", "main", &[("a", Some("1"))]);
+        let theirs = repo.branch("unit/theirs", "unit/u", &[("b", Some("2"))]);
+        repo.git(&["checkout", "-q", "unit/u"]);
+        repo.git(&["commit", "-q", "--amend", "-m", "Amended"]);
+        let amended = repo.rev("unit/u");
+        assert_ne!(first, amended);
+        let refs = GitRefs::new(
+            repo.dir(),
+            None,
+            std::sync::Arc::new(sluice::retry::Policy::command()),
+            repo.programs().clone(),
+        );
+        let held = |branch: &str, r: &str| refs.held_by_branch(branch, &rev(r)).unwrap();
+        assert!(held("unit/u", &first), "amended away");
+        assert!(held("unit/u", &amended));
+        assert!(!held("unit/u", &theirs), "another's");
+        assert!(!held("unit/none", &first), "no such branch");
+        repo.git(&["update-ref", "refs/heads/unit/quiet", &first]);
+        let _ = std::fs::remove_file(repo.dir().join(".git/logs/refs/heads/unit/quiet"));
+        assert!(!held("unit/quiet", &first), "no reflog");
+    });
 }
 
 /// `a-landing-commit-names-the-signed-result-of-each-check-that-makes-files@1ba0b71e8f78`:

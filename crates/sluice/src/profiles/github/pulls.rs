@@ -419,9 +419,31 @@ impl Group {
     }
 }
 
+/// How a group submit's token names when it was made.
+const GROUP_AT: &str = "%Y%m%dT%H%M%SZ";
+
 /// A group submit's token: when it was made and its first head, short.
 fn group_token(at: DateTime<Utc>, first: &Rev) -> String {
-    format!("{}-{}", at.format("%Y%m%dT%H%M%SZ"), first.short())
+    format!("{}-{}", at.format(GROUP_AT), first.short())
+}
+
+/// Whether `e` was submitted before the act that left `record`, a group
+/// act that was not taken, so not as one of its group: alone, or at a time
+/// before the one its token names.
+fn before_act(e: &Submission, record: &SubmitRecord) -> bool {
+    let at = |t: &str| {
+        let t = chrono::NaiveDateTime::parse_from_str(t, GROUP_AT).ok()?;
+        Some(t.and_utc())
+    };
+    let token = record.group.as_ref().map(|g| g.id.split('-').next());
+    let Some(act) = token.map(|t| t.and_then(at)) else {
+        return false;
+    };
+    let submitted = DateTime::parse_from_rfc3339(&e.submitted);
+    e.act.is_none()
+        || act
+            .zip(submitted.ok())
+            .is_some_and(|(act, e)| e.with_timezone(&Utc) < act)
 }
 
 /// A pull request bound to a group intake has not taken: the group's size,
@@ -2507,8 +2529,9 @@ impl Pulls {
     /// whether any was, what each request of a group not taken waits for,
     /// and what failed for each sluice could not read, which its group waits
     /// on. A request is bound to the group that sluice's record on its head
-    /// names, and by nothing in its description, while it has had no
-    /// submission at that head.
+    /// names, and by nothing in its description, until the group is taken: a
+    /// submission at that head that left the queue before the group's act
+    /// leaves it bound.
     #[allow(clippy::too_many_arguments)]
     fn take_groups(
         &self,
@@ -2527,10 +2550,8 @@ impl Pulls {
         let mut bound = BTreeMap::new();
         let mut unread = BTreeMap::new();
         for p in pulls {
-            let submitted = latest
-                .get(&place(p.number))
-                .is_some_and(|e| e.head.0 == p.head);
-            if submitted {
+            let earlier = latest.get(&place(p.number)).filter(|e| e.head.0 == p.head);
+            if earlier.is_some_and(|e| !left_unlanded(e)) {
                 continue;
             }
             let mut work = work.borrow_mut();
@@ -2549,6 +2570,10 @@ impl Pulls {
             let Some(record) = self.record(branch, p, r) else {
                 continue;
             };
+            // One that its group took is on its own once it left the queue.
+            if earlier.is_some_and(|e| record.offers || !before_act(e, &record)) {
+                continue;
+            }
             if let Some(g) = record.group.clone() {
                 let id = g.id.clone();
                 groups.entry(id).or_default().push((record, g, *p));
@@ -4676,6 +4701,37 @@ impl crate::PullRequests for Pulls {
         Ok(word.is_none().then_some(A_WORD))
     }
 
+    /// By the reflog of the session's own branch, which held the head, and
+    /// the submit's record there, which names nobody.
+    fn unnamed_own(
+        &self,
+        seams: Seams<'_>,
+        clock: &dyn Clock,
+        sub: &Submission,
+        session: &Session,
+    ) -> Result<bool> {
+        let from = &session.from.worktree;
+        let Some(n) = number(&sub.from.worktree) else {
+            return Ok(false);
+        };
+        if self.submitter(&session.from).is_some() || !self.refs.held_by_branch(from, &sub.head)? {
+            return Ok(false);
+        }
+        let s = Sluice::new(seams, clock);
+        let Some(t) = self.target(&s, &sub.branch)? else {
+            return Ok(false);
+        };
+        let forge = self.forge(&sub.branch)?;
+        if forge.pull(&t.repo, n)?.is_none_or(|p| &p.head_ref != from) {
+            return Ok(false);
+        }
+        let posted = forge.posted_all(&t.repo, sub.head.as_str())?;
+        Ok(posted
+            .iter()
+            .filter_map(SubmitRecord::read)
+            .any(|r| r.request == n && r.head == sub.head.0 && r.by.is_none()))
+    }
+
     fn offered_again(
         &self,
         seams: Seams<'_>,
@@ -5374,11 +5430,7 @@ impl Pulls {
         };
         // Everybody reads what a submit posts, so a name the public may not
         // read stays off GitHub.
-        let machine = crate::profiles::checks::hostname();
-        let submitter = |from: &Submitter| {
-            let on = from.host.as_deref().unwrap_or_default();
-            public_name(&from.agent, &[&self.peer.name, &machine, on])
-        };
+        let submitter = |from: &Submitter| self.submitter(from);
         // Refused before the first edit or push: a head that lacks what its
         // branch holds by a request open from it, into whichever branch,
         // which the push would take off it.
@@ -5657,13 +5709,21 @@ impl Pulls {
         })
     }
 
+    /// The name of `from` that everybody may read, if it has one.
+    fn submitter(&self, from: &Submitter) -> Option<String> {
+        let machine = crate::profiles::checks::hostname();
+        let on = from.host.as_deref().unwrap_or_default();
+        public_name(&from.agent, &[&self.peer.name, &machine, on])
+    }
+
     /// The refusal of a submit of `head` by `by` that would take commits off
     /// the branch of `p`, a request open from it into any branch: `head`
     /// lacks `p`'s head, and that is no work of the submitter's own, which
     /// they may rebase or amend. It is theirs where a submit's record on
     /// it is in their name, taken or not, and the worktree's own branch stood at it
     /// once; a name is not enough, since two people with none share their
-    /// branch's. What of that cannot be read says nothing for them.
+    /// branch's, and a name the public may not read is on no record: then the
+    /// record names nobody, and the reflog alone tells whose it is. What of that cannot be read says nothing for them.
     #[allow(clippy::too_many_arguments)]
     fn lacks_head(
         &self,
@@ -5682,13 +5742,12 @@ impl Pulls {
             return Ok(None);
         }
         let own = || -> Result<bool> {
-            let Some(by) = by else { return Ok(false) };
             // Whichever request it was submitted in: it is the head's.
             let posted = forge.posted_all(&t.repo, &p.head)?;
             let submitted = posted
                 .iter()
                 .filter_map(SubmitRecord::read)
-                .any(|r| r.head == p.head && r.by.as_deref() == Some(by));
+                .any(|r| r.head == p.head && r.by.as_deref() == by);
             Ok(submitted && self.refs.held_by_branch(&p.head_ref, &at)?)
         };
         match own() {

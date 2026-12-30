@@ -600,6 +600,19 @@ impl FileForge {
         })
     }
 
+    /// Every review of `user` on it is dismissed, as GitHub marks a review
+    /// that somebody took back: in place, at the time it was given.
+    pub fn dismiss(&self, number: u64, user: &str) -> Result<()> {
+        self.change(|h| {
+            self.touch(h, number);
+            let given = h.reviews.entry(number).or_default();
+            for r in given.iter_mut().filter(|r| r.user == user) {
+                r.state = "DISMISSED".into();
+            }
+            Ok(())
+        })
+    }
+
     /// `user` reviews pull request `number` on `commit`.
     pub fn review(&self, number: u64, user: &str, state: &str, commit: &str) -> Result<()> {
         self.change(|h| {

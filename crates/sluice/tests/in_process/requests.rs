@@ -804,10 +804,22 @@ impl OnGitHub {
 
     /// [`OnGitHub::sluice`], each of its pauses `pause`.
     fn sluice_pausing(&self, args: &[&str], pause: &dyn Pause) -> (i32, String) {
+        self.sluice_from(".", args, pause)
+    }
+
+    /// `sluice withdraw <id>` by `who` in worktree `w`.
+    fn withdraw_in(&self, w: &str, id: &str, who: &str) -> (i32, String) {
+        let args = ["withdraw", id, "--as", who];
+        self.sluice_from(w, &args, &Rounds(Cell::new(0)))
+    }
+
+    /// [`OnGitHub::sluice_pausing`], run in the folder `at`.
+    fn sluice_from(&self, at: &str, args: &[&str], pause: &dyn Pause) -> (i32, String) {
         self.github_merges();
         self.forge.stamp_at(self.f.world.now());
-        let cli =
+        let mut cli =
             Cli::try_parse_from(std::iter::once("sluice").chain(args.iter().copied())).unwrap();
+        cli.worktree = at.into();
         let here = self.host();
         let mut host = support::FakeHost::new(self.f.world.clone(), 0);
         host.peer = here.peer.clone();
@@ -3169,6 +3181,37 @@ fn a_refused_groups_heads_are_their_submitters_to_amend() {
     });
 }
 
+/// A submitter whose only name is an address, as `ann@laptop`, is named
+/// nowhere on GitHub, and its work is its own all the same: it rebases what
+/// it submitted, and withdraws it by its own name, which nobody else does.
+#[test]
+fn a_submitter_the_public_may_not_read_keeps_its_own_work() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("nameless", &[("n.txt", "n\n")]);
+        let own = g.agent(&w, "ann@laptop");
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.word(&own)["by"], Value::Null);
+        let n = g.pull_from(&w).number;
+        g.step();
+        let head = g.rebase(&w, &[("n.txt", Some("n again\n"))]);
+        g.agent(&w, "ann@laptop");
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.pull_from(&w).head, head.0);
+        let subs = g.of_after(n, 1);
+        let last = subs.last().unwrap();
+        assert_eq!(last["head"], head.0.as_str(), "{subs:?}");
+        let id = last["id"].as_u64().unwrap().to_string();
+        let (code, said) = g.withdraw_in(&w, &id, "bob@laptop");
+        assert_ne!(code, 0, "{said}");
+        let (code, said) = g.withdraw_in(&w, &id, "ann@laptop");
+        assert_eq!(code, 0, "{said}");
+        let subs = g.of(n);
+        assert_eq!(subs.last().unwrap()["state"], "withdrawn", "{subs:?}");
+    });
+}
+
 /// A person's commit on top of an agent's submitted work is not the agent's
 /// to overwrite: its rebase, which lacks the commit, is refused, and the
 /// branch stays where the person put it.
@@ -4829,6 +4872,45 @@ fn two_of_a_group_ready_submits_none() {
                 "one combination of all three"
             );
         }
+    });
+}
+
+/// One of a refused group had a submission at its head before the act, as
+/// one withdrawn has: it is bound to its group all the same, so its new
+/// approval takes it with the others and never alone.
+#[test]
+fn a_group_binds_one_submitted_at_its_head_before() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::batched(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let names = ["b1", "b2"];
+        let ws = g.sessions(&names);
+        g.submitted(&ws[0], &["--no-wait"]);
+        let first = g.pull_of("b1").number;
+        g.approve(first);
+        g.step();
+        let id = g.of(first)[0]["id"].as_u64().unwrap().to_string();
+        g.a_second_passes();
+        let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
+        assert_eq!(code, 0, "{said}");
+        g.step();
+        g.gh().dismiss(first, "reviewer").unwrap();
+        g.a_second_passes();
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let ns: Vec<u64> = names.iter().map(|n| g.pull_of(n).number).collect();
+        for n in &ns {
+            g.gh().set_draft(*n, false).unwrap();
+        }
+        g.a_second_passes();
+        g.approve(ns[0]);
+        assert_eq!(g.of_after(ns[0], 2).len(), 1, "alone: {:?}", g.subs());
+        assert_eq!(g.shows(ns[0]), format!("waiting for its group: #{}", ns[1]));
+        g.approve(ns[1]);
+        g.step();
+        let again: Vec<Value> = ns.iter().map(|n| g.of(*n).pop().unwrap()).collect();
+        assert_eq!(g.of(ns[0]).len(), 2, "{:?}", g.subs());
+        assert_eq!(again[0]["submitted"], again[1]["submitted"], "one write");
     });
 }
 

@@ -77,7 +77,7 @@ use sluice_core::{
     Lookup, Owed, Requester, Seams, Several, Sluice, Status, SubmitHead, SubmitRefusal,
     SubmitRequest, Unread, WithdrawRefusal, Withdrew,
 };
-use sluice_seams::{Decided, Rev, SessionPlace, Submitter};
+use sluice_seams::{Decided, Rev, Session, SessionPlace, Submitter};
 use told::Kind;
 
 /// Exits of a waiting submit and `sluice wait`.
@@ -1458,6 +1458,19 @@ pub trait PullRequests {
         _number: u64,
     ) -> Result<Option<&'static str>> {
         Ok(None)
+    }
+
+    /// Whether `sub`, a pull request's submission, is `session`'s own work,
+    /// submitted under a name that the public may not read: the request
+    /// names it nowhere, so the submission is in its author's name.
+    fn unnamed_own(
+        &self,
+        _seams: Seams<'_>,
+        _clock: &dyn Clock,
+        _sub: &Submission,
+        _session: &Session,
+    ) -> Result<bool> {
+        Ok(false)
     }
 
     /// Whether pull request `number` into `branch`, whose submission left
@@ -3008,6 +3021,16 @@ fn dispatch(
                 }
                 (amended, _) => amended,
             };
+            let amended = match amended {
+                Err(AmendRefusal::NotYours) => {
+                    let own = named_there(&s, seams, clock, pulls, &cli.worktree, &by, id, &branch);
+                    match own? {
+                        Some((b, own)) => s.amend_on(&b, id, &own, after.clone(), priority)?,
+                        None => Err(AmendRefusal::NotYours),
+                    }
+                }
+                amended => amended,
+            };
             match amended {
                 Ok(()) if json => {
                     serve();
@@ -3113,6 +3136,16 @@ fn dispatch(
                     }
                 }
                 (withdrew, _) => withdrew,
+            };
+            let withdrew = match withdrew {
+                Err(WithdrawRefusal::NotYours) => {
+                    let own = named_there(&s, seams, clock, pulls, &cli.worktree, &by, id, &branch);
+                    match own? {
+                        Some((b, own)) => s.withdraw_on(&b, id, &own)?,
+                        None => Err(WithdrawRefusal::NotYours),
+                    }
+                }
+                withdrew => withdrew,
             };
             match withdrew {
                 Ok(withdrew) => {
@@ -7160,6 +7193,31 @@ fn submitted_here(
         1 => own.pop(),
         _ => None,
     })
+}
+
+/// The branch of submission `id`, and who asks for it there, where `by` is
+/// the agent of the session in `worktree` and the submission is its own
+/// pull request's, submitted under a name that no pull request may name:
+/// the submission then has another's name, its request's author's.
+#[allow(clippy::too_many_arguments)]
+fn named_there(
+    s: &Sluice<'_>,
+    seams: Seams<'_>,
+    clock: &dyn Clock,
+    pulls: &dyn PullRequests,
+    worktree: &str,
+    by: &str,
+    id: u64,
+    branch: &Option<String>,
+) -> Result<Option<(String, Requester)>> {
+    let Ok(session) = s.seams().driver.session(worktree) else {
+        return Ok(None);
+    };
+    let Some(sub) = state(s, id, branch.as_deref())? else {
+        return Ok(None);
+    };
+    let own = session.from.agent == by && pulls.unnamed_own(seams, clock, &sub, &session)?;
+    Ok(own.then(|| (sub.branch.clone(), Requester::Session(sub.from.agent))))
 }
 
 /// Submission `id`, looked up as [`lookup`] does, and where more than one
