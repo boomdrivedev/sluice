@@ -737,6 +737,8 @@ fn the_host_process_starts() {
         signal(killed, nix::sys::signal::Signal::SIGKILL);
         ends(&d);
         assert!(client.paths().socket.exists(), "the socket it left");
+        // The log from here is the next host process's alone.
+        std::fs::remove_file(client.paths().log()).unwrap();
 
         let dirs: Vec<_> = (0..10).map(|n| d.session(&format!("s{n}"))).collect();
         // Closed on exec but in each submit, which keeps the write end at
@@ -2198,6 +2200,8 @@ fn a_daemon_keeps_running_and_lands_what_it_is_given() {
         );
         ends(&d);
         std::fs::remove_file(paths.dir.join("repositories")).unwrap();
+        // The log from here is the daemon's alone.
+        std::fs::remove_file(paths.log()).unwrap();
         assert_eq!(index.list().unwrap(), Vec::<PathBuf>::new());
         let repository = std::fs::canonicalize(d.repo.dir().join(".git")).unwrap();
         let main = d.repo.dir().join(".git/refs/heads/main");

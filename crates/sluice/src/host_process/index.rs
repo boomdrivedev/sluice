@@ -279,7 +279,7 @@ impl Seen {
         if !known.kept {
             match index.keep_served(&known.served) {
                 Ok(()) => known.kept = true,
-                Err(e) => super::log(&format!("sluice host: keeping what it serves: {e:#}")),
+                Err(e) => super::log_again(&format!("sluice host: keeping what it serves: {e:#}")),
             }
         }
         Ok(())

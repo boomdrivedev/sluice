@@ -62,10 +62,10 @@ use weir_resident::tasks::Tasks as Resident;
 use super::ask::Inside;
 use super::clock::TokioClock;
 use super::joined::Moment;
-use super::log;
 use super::pass::{self, Kept, Released, Report};
 use super::protocol::{FollowKind, Named, Reading};
 use super::room::Shared;
+use super::{log, log_again};
 use crate::exec::Host;
 use crate::instance::Instance;
 use crate::profiles::checks::RoomHandle;
@@ -1909,7 +1909,7 @@ impl Scheduler {
     /// next change, look or pass covers the change.
     fn state_ended(&self, read: Result<(), String>) {
         if let Err(words) = &read {
-            log(&format!(
+            log_again(&format!(
                 "sluice host: {}: reading its state after a change failed: {words}",
                 self.repository.display()
             ));
@@ -2052,7 +2052,7 @@ impl Scheduler {
                     self.gone();
                 }
                 Err(words) => {
-                    log(&format!(
+                    log_again(&format!(
                         "sluice host: {}: its task panicked, and starts again at its next tick: {words}",
                         self.repository.display()
                     ));
@@ -2180,7 +2180,7 @@ async fn worker(
                 let (tasks, apart) = (scope.clone(), apart.clone());
                 releasing = Some(scope.spawn(move |_| async move {
                     if let Err(p) = tasks.core_caught(move |_| apart.release()).await {
-                        log(&format!("sluice host: a release panicked: {p}"));
+                        log_again(&format!("sluice host: a release panicked: {p}"));
                     }
                 }));
             }
@@ -2233,7 +2233,7 @@ async fn keep_alive(tasks: Resident, alive: Arc<dyn Beside>, stop: CancellationT
         next = Instant::now() + alive.alive_every();
         let shows = alive.clone();
         if let Err(p) = tasks.core_caught(move |_| shows.show_alive()).await {
-            log(&format!(
+            log_again(&format!(
                 "sluice host: showing this host alive panicked: {p}"
             ));
         }
@@ -2460,7 +2460,7 @@ impl RepositoryWorker {
                 self.apart.bind(self.bound.clone());
                 self.policies = sluice_core::Policies::default();
             }
-            Err(e) => log(&format!(
+            Err(e) => log_again(&format!(
                 "sluice host: {}: the host's settings taken up do not bind here, so it keeps \
                  the settings it held: {e:#}",
                 self.common.display()
@@ -2708,7 +2708,7 @@ impl Beside for Apart {
         let (policies, clock) = (sluice_core::Policies::default(), TokioClock::new());
         let s = sluice_of(&bound, &policies, &clock).showing(&self.alive);
         if let Err(e) = s.show_alive_again() {
-            log(&format!(
+            log_again(&format!(
                 "{}: showing this host alive failed: {e:#}",
                 self.repository
             ));
@@ -2831,7 +2831,7 @@ impl Task {
                 self.in_play = r.in_play && !r.no_sluice;
             }
             Err(e) => {
-                log(&format!("{}: {e}", self.repository));
+                log_again(&format!("{}: {e}", self.repository));
                 self.in_play = true;
             }
         }

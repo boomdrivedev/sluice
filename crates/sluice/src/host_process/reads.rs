@@ -154,8 +154,19 @@ pub(crate) async fn resolved(hosting: &Hosting, folder: &Path) -> Result<PathBuf
 
 /// Answer the read `request` from the reading the host keeps, noting
 /// nothing and starting no reading (`a-read-of-sluice-changes-nothing`).
-/// A panic of the read answers its words.
+/// A panic of the read answers its words. A read that failed or was slow is
+/// said on the host's log, and one answered well is not.
 pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Output {
+    let (said, asked) = (request.said(), tokio::time::Instant::now());
+    let (mut at, _) = folder_of(&request);
+    let output = answer_in(hosting, request, &mut at).await;
+    super::own_log::read_ended(&at, &said, &output, asked.elapsed());
+    output
+}
+
+/// [`answer`], with `at`, the request's folder, set to the repository that
+/// holds it.
+async fn answer_in(hosting: &Arc<Hosting>, request: Request, at: &mut PathBuf) -> Output {
     let (folder, json) = folder_of(&request);
     let tracker = hosting.connected.clone();
     let resolved = resolved(hosting, &folder).await;
@@ -163,6 +174,7 @@ pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Output {
         Ok(r) => r,
         Err(words) => return failed(&words, json),
     };
+    at.clone_from(&repository);
     let reading = hosting
         .tasks
         .kept(&repository, super::READ_TICK, super::read_for())
@@ -170,16 +182,10 @@ pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Output {
     let key = serde_json::to_string(&request).unwrap_or_default();
     let changed = hosting.tasks.told_at(&repository);
     let held = hosting.clone();
-    let said = key.clone();
     hosting
         .reads
         .of(&repository, &tracker)
         .ask(key, changed, None, move || async move {
-            // One line for each call, which the asks that join it share.
-            super::log(&format!(
-                "sluice host: {}: read {said}",
-                repository.display()
-            ));
             let runtime = tokio::runtime::Handle::current();
             let tasks = held.connected.clone();
             tasks
@@ -219,6 +225,11 @@ pub(crate) async fn document(
     );
     let held = hosting.clone();
     let tracker = hosting.connected.clone();
+    let (at, said, asked) = (
+        repository.clone(),
+        request.said(),
+        tokio::time::Instant::now(),
+    );
     let (began, output) = hosting
         .reads
         .of(&repository, &tracker)
@@ -233,6 +244,7 @@ pub(crate) async fn document(
                 .unwrap_or_else(|panicked| failed(&format!("the read ended: {panicked}"), true))
         })
         .await?;
+    super::own_log::read_ended(&at, &said, &output, asked.elapsed());
     Some((began, serde_json::from_str(output.stdout.trim()).ok()?))
 }
 
@@ -511,7 +523,16 @@ pub(crate) async fn wait_on(
     ask: super::protocol::WaitAsk,
     writer: &mut (impl tokio::io::AsyncWrite + Unpin),
 ) -> Result<()> {
-    let taking = wait(hosting, folder, caller, ask);
+    use super::protocol::{Answer, WaitStep};
+    let taking = async {
+        let at = folder.clone();
+        let answer = wait(hosting, folder, caller, ask).await;
+        if let Answer::Waited(WaitStep::Ended(output)) = &answer {
+            // A step waits as long as it is asked to: none is slow.
+            super::own_log::read_ended(&at, "a wait's step", output, Default::default());
+        }
+        answer
+    };
     alive(writer, taking, STILL_MAKING, still_waiting)
         .await
         .context("the wait's step was taken, and its answer did not reach its client")

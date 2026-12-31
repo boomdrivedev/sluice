@@ -3327,7 +3327,8 @@ does.
   finds none answering fails at once, naming the service manager.
 
 Once it holds the host, what it says goes to `host/log` in
-[sluice's state](/reference/state/), as the host process's does.
+[sluice's state](/reference/state/#the-hosts-log), as the host process's
+does. That log is turned over at 16 MiB, and the four before it are kept.
 
 ## `sluice --version`
 

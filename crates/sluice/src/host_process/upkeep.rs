@@ -39,7 +39,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::index::{self, Index};
 use super::watch::{self, Bursts, Seen, Watch};
-use super::{log, Hosting};
+use super::{log, log_again, Hosting};
 use crate::host_count::HostCount;
 
 /// A step of the upkeep. Each says what to watch or read now, whatever it
@@ -152,7 +152,7 @@ impl Upkeep {
         let watching = match Watch::new() {
             Ok(watching) => Some(watching),
             Err(e) => {
-                log(&format!(
+                log_again(&format!(
                     "sluice host: watching files: {e:#}; the minute's backstop reads each repository"
                 ));
                 None
@@ -325,7 +325,7 @@ impl Watching {
                         }
                         Some(Err(errors)) => {
                             for e in errors {
-                                log(&format!("sluice host: watching files: {e}"));
+                                log_again(&format!("sluice host: watching files: {e}"));
                             }
                         }
                     }
@@ -372,7 +372,7 @@ impl Watching {
         match asking {
             Ok(_) => Some(answered),
             Err(e) => {
-                log(&format!(
+                log_again(&format!(
                     "sluice host: changing its watch of files: {e}; the minute's backstop reads \
                      each repository"
                 ));
@@ -420,7 +420,7 @@ impl Keeper {
         let taken = match taken {
             Ok(taken) => taken,
             Err(panicked) => {
-                log(&format!("sluice host: its upkeep: {panicked}"));
+                log_again(&format!("sluice host: its upkeep: {panicked}"));
                 return Vec::new();
             }
         };
@@ -437,10 +437,10 @@ impl Keeper {
                 .core_caught(move |_| index::end_with_no_clone(&clones, &unread, &stores));
             match ended.await {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => log(&format!(
+                Ok(Err(e)) => log_again(&format!(
                     "sluice host: the runs of repositories with no clone here: {e:#}"
                 )),
-                Err(panicked) => log(&format!("sluice host: its upkeep: {panicked}")),
+                Err(panicked) => log_again(&format!("sluice host: its upkeep: {panicked}")),
             }
         }
         taken.changes
@@ -480,7 +480,7 @@ impl Taken {
                     let noted = index.note(r);
                     match &noted {
                         Ok(_) => log(&format!("{}: back; in the index again", r.display())),
-                        Err(e) => log(&format!("sluice host: writing the index: {e:#}")),
+                        Err(e) => log_again(&format!("sluice host: writing the index: {e:#}")),
                     }
                     noted.is_err()
                 });
@@ -492,7 +492,7 @@ impl Taken {
                             self.gone.push(r);
                         }
                     }
-                    Err(e) => log(&format!("sluice host: reading the index: {e:#}")),
+                    Err(e) => log_again(&format!("sluice host: reading the index: {e:#}")),
                 }
                 // One its drive registers no more is listed no longer: it is
                 // not gone, so its followers are told nothing, and what is in

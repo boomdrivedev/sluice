@@ -586,7 +586,7 @@ fn previews_up(hosting: &Hosting) -> Vec<StaysUp> {
     for repository in hosting.index().list().unwrap_or_default() {
         match previews_of(hosting, &repository) {
             Ok(up) => out.extend(up),
-            Err(e) => super::log(&format!(
+            Err(e) => super::log_again(&format!(
                 "sluice host: reading the previews of {}: {e:#}",
                 repository.display()
             )),

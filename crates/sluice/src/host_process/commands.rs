@@ -472,7 +472,7 @@ async fn called(
     mut lines: super::Lines,
     mut writer: tokio::net::unix::OwnedWriteHalf,
 ) -> Result<()> {
-    let said = serde_json::to_string(&request).unwrap_or_default();
+    let said = request.said();
     let asked = request.clone();
     let Some(mut call) = call_of(request) else {
         return Ok(());
@@ -524,8 +524,9 @@ async fn called(
         let parting = parting.clone();
         let runtime = tokio::runtime::Handle::current();
         let tasks = hosting.connected.clone();
+        let ran_in = repository.clone();
         hosting.connected.spawn(move |_| async move {
-            tasks
+            let ran = tasks
                 .core_caught(move |_| {
                     run(
                         &held,
@@ -543,7 +544,23 @@ async fn called(
                 .await
                 .unwrap_or_else(|panicked| {
                     Ran::Output(failed(&format!("the command ended: {panicked}"), json))
-                })
+                });
+            // What it says as it runs went to its client: its own words
+            // alone are its reason, never what a run printed.
+            if let Ran::Output(output) = &ran {
+                if matches!(
+                    output.code,
+                    crate::INTERNAL | crate::REFUSED | crate::CLAIMED | crate::USAGE
+                ) {
+                    super::log_again(&format!(
+                        "sluice host: {}: {said} ended, exit {}: {}",
+                        ran_in.display(),
+                        output.code,
+                        output.stderr.join(" ")
+                    ));
+                }
+            }
+            ran
         })
     };
     let relayed = relay(
@@ -905,7 +922,7 @@ pub(crate) fn release_left(hosting: &Arc<Hosting>, repository: PathBuf) {
                     )]
                 });
             for line in said {
-                super::log(&format!("sluice host: {}: {line}", repository.display()));
+                super::log_again(&format!("sluice host: {}: {line}", repository.display()));
             }
             if !held.asks.again_apart(&repository) {
                 break;

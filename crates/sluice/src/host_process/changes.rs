@@ -291,12 +291,46 @@ pub(crate) async fn alive(
 /// that names a claimed worktree or branch and does not come from its
 /// submitter runs nothing and is answered with the refusal, with no wait
 /// (`a-worktree-names-its-one-submitter`). A panic of the change answers
-/// its words.
+/// its words. Each change made is one line of the host's log, and each that
+/// failed or was refused is one with its reason, then a count; a read that
+/// was answered is none.
 pub(crate) async fn answer(
     hosting: &Arc<Hosting>,
     request: Request,
     kernel: &impl super::claims::Kernel,
     stands: Stands,
+) -> Answer {
+    let (mut at, _, _) = parts(&request);
+    let said = request.said();
+    let reads = is_read(&request) || matches!(request, Request::Previews { .. });
+    let answer = answer_in(hosting, request, kernel, stands, &mut at).await;
+    let output = match &answer {
+        Answer::Output(output) | Answer::Submitted(Submitted { output, .. }) => output,
+        _ => return answer,
+    };
+    if reads {
+        super::own_log::read_ended(&at, &said, output, Duration::ZERO);
+        return answer;
+    }
+    let line = format!("sluice host: {}: change {said}", at.display());
+    match output.code {
+        crate::LANDED | crate::WITHDRAWN | crate::WAITING => super::log(&line),
+        code => super::log_again(&format!(
+            "{line}, exit {code}: {}",
+            super::own_log::words_of(output)
+        )),
+    }
+    answer
+}
+
+/// [`answer`], with `at`, the request's folder, set to the repository that
+/// holds it.
+async fn answer_in(
+    hosting: &Arc<Hosting>,
+    request: Request,
+    kernel: &impl super::claims::Kernel,
+    stands: Stands,
+    at: &mut PathBuf,
 ) -> Answer {
     let (folder, _, json) = parts(&request);
     let submit = matches!(request, Request::Submit { .. });
@@ -305,24 +339,14 @@ pub(crate) async fn answer(
         Ok(r) => r,
         Err(words) => return answered(submit, failed(&words, json)),
     };
+    at.clone_from(&repository);
     if let Request::Submit { submit: asked, .. } = &request {
         if !asked.status {
             if let Some(refused) = claimed(hosting, kernel, &folder, asked).await {
-                super::log(&format!(
-                    "sluice host: {}: refused {}",
-                    repository.display(),
-                    serde_json::to_string(&request).unwrap_or_default()
-                ));
                 return answered(true, refused);
             }
         }
     }
-    // One line for each change, which names what it made.
-    super::log(&format!(
-        "sluice host: {}: change {}",
-        repository.display(),
-        serde_json::to_string(&request).unwrap_or_default()
-    ));
     // What an ask for checks names is read before the change is made, with
     // no lock held: the runner can take minutes to say which tasks a
     // revision has, and no round waits for it.
