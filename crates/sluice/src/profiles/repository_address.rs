@@ -14,7 +14,9 @@
 //! the text as the settings hold it, as git makes them.
 //!
 //! An SSH address that git goes to is named by the host that `ssh -G` prints
-//! for it, which connects to nothing.
+//! for it, which connects to nothing. An IP address and this computer's own
+//! name are the name of no forge, so an SSH address at one is refused
+//! (`an-ssh-address-is-named-by-the-host-that-ssh-says@5447ea4f540e`).
 
 use std::collections::BTreeMap;
 
@@ -505,8 +507,18 @@ impl Named {
                 asked.host
             )
         })?;
-        let alias = !asked.host.eq_ignore_ascii_case(&host);
-        if alias && !is_ip(&asked.host) && names_no_forge(&host) {
+        let written = asked.host.trim_end_matches('.');
+        let alias = !written.eq_ignore_ascii_case(&host);
+        if names_no_forge(&host) && !alias {
+            bail!(
+                "an SSH address of this repository is at `{host}`, which names no forge: \
+                 another computer can have another server there. A signed address cannot be \
+                 changed later, so this computer signs no result of this repository and counts \
+                 none. Write the forge's name in place of `{0}`",
+                asked.host
+            );
+        }
+        if names_no_forge(&host) {
             bail!(
                 "your SSH settings say that `{0}` is `{host}`, which names no forge: another \
                  computer can have another server there. A signed address cannot be changed \
@@ -525,12 +537,16 @@ impl Named {
     }
 
     /// The repository that `url` names by its text alone, with nothing asked
-    /// of ssh; refused where git takes no such host.
+    /// of ssh; refused where git takes no such host, and where the text names
+    /// no forge, since ssh alone can say its name then.
     fn written(url: &str) -> Result<Named> {
         let Some((asked, path)) = SshHost::of(url) else {
             return Ok(Named::of_text(url));
         };
         asked.checked()?;
+        if names_no_forge(&asked.host) {
+            bail!("`{}` names no forge", asked.host);
+        }
         let port = asked.port.as_deref().map_or(Ok(22), str::parse)?;
         Ok(Named::at(asked.host.to_ascii_lowercase(), port, &path))
     }
@@ -568,17 +584,11 @@ impl Named {
     }
 }
 
-/// Whether `host`, as a remote writes it, is an IP address.
-fn is_ip(host: &str) -> bool {
-    let unzoned = host.split('%').next().unwrap_or(host);
-    unzoned.parse::<std::net::IpAddr>().is_ok()
-}
-
-/// Whether `host`, as ssh says it, is an IP address or this computer's own
-/// name, as the address that is signed would read it: `127.1` is an IP address
-/// there too.
+/// Whether `host`, as ssh says it or as a remote writes it, is an IP address or
+/// this computer's own name, as the address that is signed would read it:
+/// `127.1` is an IP address there too.
 fn names_no_forge(host: &str) -> bool {
-    match url::Host::parse(host) {
+    match url::Host::parse(host.trim_end_matches('.')) {
         Ok(url::Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
         Ok(_) => true,
         // An IPv6 address has no brackets here, and no name has a colon.
@@ -830,8 +840,7 @@ mod tests {
 
     /// A name that the SSH settings give an IP address or this computer itself
     /// is refused, as a rewrite and as the remote, and the words say to give
-    /// the forge its name. An IP address that the remote itself writes is the
-    /// host, and so is a name that only holds such a text.
+    /// the forge its name. A name that only holds such a text is a host.
     #[test]
     fn an_alias_of_an_ip_address_or_of_localhost_is_refused() {
         let rule = with("[url \"git@gh-work:\"]\n\tinsteadOf = https://github.com/\n");
@@ -862,19 +871,69 @@ mod tests {
         let tunnel = [("github.com", Some(("localhost", 2222)))];
         let said = address_by("ra-ip-tunnel", &at("git@github.com:acme/shop"), &tunnel);
         assert!(said.unwrap_err().contains("`github.com` is `localhost`"));
-        for (host, is) in [
-            ("10.0.0.5", "10.0.0.5"),
-            ("[::1]", "[::1]"),
-            ("localhost", "localhost"),
-        ] {
-            let read = address("ra-ip-own", &at(&format!("ssh://git@{host}/acme/shop")));
-            assert_eq!(read, Ok(Some(format!("https://{is}/acme/shop"))), "{host}");
-        }
         for is in ["localhost.example", "10.0.0.5.example"] {
             let hosts = [("gh-work", Some((is, 22)))];
             let read = address_by("ra-ip-name", &at("git@gh-work:acme/shop"), &hosts);
             assert_eq!(read, Ok(Some(format!("https://{is}/acme/shop"))));
         }
+    }
+
+    /// An SSH address that itself writes an IP address, in any form, or this
+    /// computer's own name is refused, and the words say to write the forge's
+    /// name. So it is where git goes there over HTTPS, and where a remote over
+    /// HTTPS is sent there over SSH.
+    #[test]
+    fn an_ssh_address_at_an_ip_address_or_at_localhost_is_refused() {
+        let refused = |config: &str, host: &str| {
+            let said = address("ra-ip-own", config).unwrap_err();
+            for part in [
+                &format!("is at `{host}`, which names no forge"),
+                "signs no result of this repository and counts none",
+                "Write the forge's name in place of",
+            ] {
+                assert!(said.contains(part), "{part} is not in: {said}\n{config}");
+            }
+            assert!(!said.contains("your SSH settings say"), "{said}");
+        };
+        for (url, host) in [
+            ("git@10.0.0.5:acme/shop", "10.0.0.5"),
+            ("10.0.0.5:acme/shop", "10.0.0.5"),
+            ("git@[10.0.0.5:2222]:acme/shop", "10.0.0.5"),
+            ("ssh://git@10.0.0.5/acme/shop", "10.0.0.5"),
+            ("ssh://git@10.0.0.5:443/acme/shop", "10.0.0.5"),
+            ("ssh://git@127.1/acme/shop", "127.1"),
+            ("ssh://git@167772165/acme/shop", "167772165"),
+            ("ssh://git@0x0A000005/acme/shop", "0x0a000005"),
+            ("ssh://git@[::1]/acme/shop", "::1"),
+            ("git@[fe80::1]:acme/shop", "fe80::1"),
+            ("ssh://git@[::ffff:10.0.0.5]:2222/a/b", "::ffff:10.0.0.5"),
+            ("git@localhost:acme/shop", "localhost"),
+            ("ssh://git@LocalHost./acme/shop", "localhost"),
+            ("ssh://git@forge.localhost/acme/shop", "forge.localhost"),
+        ] {
+            refused(&at(url), host);
+        }
+        for host in ["10.0.0.5", "[::1]", "localhost", "localhost."] {
+            let (ssh, https) = (format!("ssh://git@{host}/"), format!("https://{host}/"));
+            let bare = host.trim_matches(['[', ']', '.']);
+            for (from, to) in [(&ssh, &https), (&https, &ssh)] {
+                let origin = at(&format!("{from}acme/shop"));
+                let rule = format!("[url \"{to}\"]\n\tinsteadOf = {from}\n");
+                refused(&format!("{origin}{rule}"), bare);
+            }
+        }
+    }
+
+    /// An IP address that the SSH settings give the forge's name is the forge,
+    /// since ssh says the host. A remote over HTTPS is at the host that it
+    /// says.
+    #[test]
+    fn an_ip_address_that_ssh_names_and_one_over_https_are_read() {
+        let hosts = [("10.0.0.5", Some(("github.com", 22)))];
+        let read = address_by("ra-ip-named", &at("git@10.0.0.5:acme/shop"), &hosts);
+        assert_eq!(read, Ok(Some(SHOP.to_string())));
+        let web = "https://10.0.0.5/acme/shop";
+        assert_eq!(address("ra-ip-web", &at(web)), Ok(Some(web.to_string())));
     }
 
     /// A forge's host for SSH on HTTPS's port is the forge, with port 443 and

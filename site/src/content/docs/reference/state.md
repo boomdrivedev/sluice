@@ -579,7 +579,8 @@ It is made from the branch's remote, and is `null` where the remote gives no
 address, such as a path. sluice counts a signed result only in the repository
 it names, so every host of a repository needs a remote with the same host and
 path. An alias from your SSH configuration is the host that `ssh -G` says, with
-its port where that isn't 22. [When a result isn't counted](/guides/executors-and-systems/#when-a-result-isnt-counted)
+its port where that isn't 22. An SSH address at an IP address or `localhost`
+names no forge, so its host signs nothing. [When a result isn't counted](/guides/executors-and-systems/#when-a-result-isnt-counted)
 says what to do. A result that names no repository, as each one signed before the
 field came does, counts for nothing. After that update every test runs once
 more.

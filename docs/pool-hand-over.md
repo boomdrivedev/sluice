@@ -357,8 +357,9 @@ password, query, end `/` or end `.git`. The sign job makes it of
 that signs with its own key makes it of the branch's remote, as git's
 configuration writes it, and signs nothing where git's settings send a fetch or
 a push to another repository. An SSH address is at the host that `ssh -G` says,
-with its port where that is not 22. A repository whose remote gives no address, such
-as a path, has `null` there, and no signer leaves the field out.
+with its port where that is not 22. For an SSH address at an IP address or at
+`localhost`, a host signs nothing. A repository whose remote gives no address,
+such as a path, has `null` there, and no signer leaves the field out.
 
 sluice counts a signed result only for the repository that it names. It refuses
 one that names another, one that has `null` where the reader's repository has
