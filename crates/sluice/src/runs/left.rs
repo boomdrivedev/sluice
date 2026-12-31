@@ -618,6 +618,12 @@ fn carrying(words: &BTreeSet<String>, pids: &[i32]) -> Vec<Running> {
 /// and a host process of sluice's with what descends from it. One whose
 /// working folder the host hides is not found.
 pub fn standing_in(folder: &Path, caller: Option<i32>) -> Vec<Running> {
+    standing_by(folder, caller, &super::System)
+}
+
+/// [`standing_in`], where `processes` says which is a host process and which
+/// is whose child.
+fn standing_by(folder: &Path, caller: Option<i32>, processes: &dyn Processes) -> Vec<Running> {
     use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
     let mut asks = BTreeSet::from([std::process::id() as i32]);
     let mut at = caller;
@@ -642,7 +648,7 @@ pub fn standing_in(folder: &Path, caller: Option<i32>) -> Vec<Running> {
                 program: p.name().to_string_lossy().into_owned(),
             })
         })
-        .filter(|p| !asks.contains(&p.pid) && !of_a_host(p.pid, &super::System))
+        .filter(|p| !asks.contains(&p.pid) && !of_a_host(p.pid, processes))
         .collect();
     found.sort_by_key(|p| p.pid);
     found
@@ -1058,7 +1064,9 @@ mod tests {
     }
 
     /// A child whose working folder lies in a folder holds it, and neither
-    /// does one of another folder, nor one that asks for the release.
+    /// does one of another folder, nor one that asks for the release, nor one
+    /// that descends from a host process of sluice's. Which one does is
+    /// scripted, since the test's own run can descend from one.
     #[test]
     fn a_child_in_a_folder_is_named_but_for_the_one_that_asks() {
         let dir = tempfile::tempdir().unwrap();
@@ -1077,14 +1085,19 @@ mod tests {
                 .unwrap()
         });
         let pid = children[0].id() as i32;
-        let found = standing_in(&held, None);
-        let asked = standing_in(&held, Some(pid));
+        let host = Host::new();
+        let found = standing_by(&held, None, &*host);
+        let asked = standing_by(&held, Some(pid), &*host);
+        host.under(pid, 4200);
+        host.hosts(4200);
+        let of_a_host = standing_by(&held, None, &*host);
         for child in &mut children {
             let _ = child.kill();
             child.wait().unwrap();
         }
         assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), [pid]);
         assert!(asked.is_empty(), "{asked:?}");
+        assert!(of_a_host.is_empty(), "{of_a_host:?}");
     }
 
     /// The system's own read finds a child by its mark, and by its group,

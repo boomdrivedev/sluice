@@ -452,7 +452,9 @@ fn a_previews_release_ends_a_server_in_a_session_of_its_own() {
             &leaves_a_server("sleep 300", "server", &kept.display().to_string()),
             Some(60),
         );
-        req.env.insert("SLUICE_PREVIEW".into(), "a-preview".into());
+        // Its own: a release ends what has its preview's mark on the whole
+        // host, another test's that runs beside it too.
+        req.env.insert("SLUICE_PREVIEW".into(), "a-server".into());
         req.release = Some(vec![
             "/bin/sh".into(),
             "-c".into(),
@@ -552,7 +554,7 @@ fn a_previews_release_ends_a_later_server_by_its_mark_alone() {
     support::in_kit(|kit| {
         let dir = support::folder(&kit, "e2e-later-server");
         let r = runs(&kit, &dir);
-        let left = leaves_a_later_server(&r, "p1", &dir.join("place"), Some("a-preview"));
+        let left = leaves_a_later_server(&r, "p1", &dir.join("place"), Some("a-later-server"));
         r.release_keeping("p1").unwrap();
         assert_ended(number(&left.0));
         // Its number is let go: nothing of the test's is ended by it.
@@ -639,7 +641,9 @@ fn a_candidates_release_ends_the_server_its_check_left_and_no_others() {
 /// On macOS what two commands of an agent left in sessions of their own in
 /// its worktree ends with the worktree's release, before the release
 /// command; what a person started there by hand goes on, and is named as what
-/// still has the folder. Its environment can be read and holds no mark.
+/// still has the folder. Its environment can be read and holds no mark of
+/// them, and it descends from no process of the test's, which can itself run
+/// under sluice's host process.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_worktrees_release_ends_what_its_agents_commands_left_and_no_persons() {
@@ -665,19 +669,28 @@ fn a_worktrees_release_ends_what_its_agents_commands_left_and_no_persons() {
             (named, left, server)
         });
         let direct = weir_resident::children::Direct::new(kit.state()).unwrap();
-        let mut serves = std::process::Command::new(std::env::current_exe().unwrap());
-        serves
-            .args(["--exact", "processes::a_later_server_serves"])
+        let mut starts = std::process::Command::new("/bin/sh");
+        let orphan = format!(
+            "{IN_A_SESSION} \"$0\" --exact processes::a_later_server_serves >/dev/null 2>&1 &"
+        );
+        starts
+            .args(["-c", &orphan])
+            .arg(std::env::current_exe().unwrap())
             .env(SERVES, place.join("by-hand"))
             .current_dir(&place);
-        let mut by_hand = direct
+        let mut shell = direct
             .start(weir_resident::children::Call::new(
                 "by hand",
-                serves,
+                starts,
                 std::time::Duration::from_secs(300),
             ))
             .unwrap();
+        let _by_hand = Server(place.join("by-hand"));
         support::until_path(&kit, &place.join("by-hand"), true);
+        // The shell that started it has ended, so nobody of the test's is
+        // its parent.
+        shell.end().unwrap();
+        let by_hand = number(&place.join("by-hand"));
         let gone = "! kill -0 \"$(cat one)\" 2>/dev/null && echo > released";
         let mut fresh = request(&place, "true", Some(60));
         fresh.release = Some(vec!["/bin/sh".into(), "-c".into(), gone.into()]);
@@ -689,11 +702,13 @@ fn a_worktrees_release_ends_what_its_agents_commands_left_and_no_persons() {
             std::fs::remove_file(named).unwrap();
         }
         assert!(place.join("released").exists(), "the release command ran");
-        assert!(by_hand.try_wait().unwrap().is_none(), "a person's ended");
+        assert!(
+            sluice::protect::started(by_hand).is_some(),
+            "a person's ended"
+        );
         let standing = sluice::runs::left::standing_in(&place, None);
         let standing: Vec<i32> = standing.iter().map(|p| p.pid).collect();
-        assert_eq!(standing, [by_hand.pid() as i32], "what has the folder");
-        by_hand.end().unwrap();
+        assert_eq!(standing, [by_hand], "what has the folder");
     });
 }
 
