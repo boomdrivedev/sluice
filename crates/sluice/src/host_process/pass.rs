@@ -507,7 +507,13 @@ pub fn step(
     exec::tell_abandoned(&mut said, false, &round.released)?;
     preview::tell_dropped(&mut said, false, &round.previews)?;
     exec::tell_releases(&mut said, false, &round.releases)?;
+    // Who leads is nobody, where this host is kept out by its signer alone.
+    let untrusted = match round.step {
+        Step::Led => s.untrusted(branch)?,
+        _ => None,
+    };
     let outcome = match round.step {
+        Step::Led if untrusted.is_some() => "untrusted",
         Step::Stepped => "stepped",
         Step::Busy => "busy",
         Step::Led => "elsewhere",
@@ -521,12 +527,16 @@ pub fn step(
         "previews_released": preview::dropped_json(&round.previews),
         "releases": exec::releases_json(&round.releases),
     });
-    let line = match &round.held {
-        Some(hold) => {
+    if let Some(untrusted) = &untrusted {
+        document["untrusted"] = untrusted.words().into();
+    }
+    let line = match (&round.held, &untrusted) {
+        (_, Some(untrusted)) => format!("{branch}: untrusted: {}", untrusted.words()),
+        (Some(hold), None) => {
             document["held"] = crate::held_json(hold);
             crate::held_line(branch, hold)
         }
-        None => {
+        (None, None) => {
             let word = match round.step {
                 Step::Stepped => "stepped",
                 Step::Busy => "busy: another round holds the lock",

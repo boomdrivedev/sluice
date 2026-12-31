@@ -33,6 +33,7 @@ use crate::step::passes_through;
 use crate::takes::OpenTake;
 use crate::told;
 use crate::turns::{not_its_own, Turned};
+use crate::untrusted::Untrusted;
 use crate::{Found, Sluice};
 
 /// What a submit names as a head it submits: a session's place, or a
@@ -638,6 +639,9 @@ pub struct Status {
     /// (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
     /// Read from this host's clone, and never written.
     pub waits_for_head: BTreeMap<u64, String>,
+    /// What the branch lacks to trust this computer, while a submission
+    /// waits and no computer that the branch trusts leads it.
+    pub untrusted: Option<Untrusted>,
     /// Where the branch's list of checks after a merge stands and what of it
     /// failed; `None` for a branch whose policy has no list
     /// (`the-policy-names-the-checks-that-run-after-each-merge@a2f57776ffc8`).
@@ -1080,6 +1084,12 @@ impl Sluice<'_> {
                 self.push_head(&req.branch, &head.submitted.head)?;
             }
         }
+        // Said once for the act, and refuses nothing: another computer may
+        // lead the branch later.
+        let untrusted = self.untrusted_on(&line);
+        if let Some(first) = warnings.first_mut() {
+            first.extend(untrusted_words(&req.branch, untrusted));
+        }
         let turned = self.turn(&req.branch, |_| {
             // Read in the turn, so a turn made again since the branch moved
             // finds each take written meanwhile. The following branch's own
@@ -1363,6 +1373,12 @@ impl Sluice<'_> {
                  {branch}"
             )
         })
+    }
+
+    /// The warning of a submit to `branch` where the branch does not trust
+    /// this computer and no other leads it ([`Sluice::untrusted`]).
+    pub fn warns_untrusted(&self, branch: &str) -> Option<String> {
+        untrusted_words(branch, self.untrusted(branch))
     }
 
     /// The revision of `branch` that `head` was cut from, its merge base with
@@ -2357,6 +2373,12 @@ impl Sluice<'_> {
         warnings.extend(policy.map(|p| p.warnings).unwrap_or_default());
         warnings.extend(kept_out.iter().map(|t| kept_out_warning(branch, t)));
         warnings.extend(self.take_waits(&line, rules.as_ref()));
+        let mut untrusted = None;
+        if line.subs.values().any(|s| !s.state.is_out()) {
+            let read = self.untrusted_on(&line);
+            untrusted = read.as_ref().ok().cloned().flatten();
+            warnings.extend(untrusted_words(branch, read));
+        }
         let refused = self
             .refusal(branch)?
             .filter(|r| r.ended.is_none())
@@ -2458,6 +2480,7 @@ impl Sluice<'_> {
             approvals_unread,
             home,
             waits_for_head,
+            untrusted,
             branch: branch.into(),
             at,
             gone,
@@ -2531,6 +2554,17 @@ impl Sluice<'_> {
             }
         }
         Ok(waits)
+    }
+}
+
+/// The words of `read`, what `branch` lacks to trust this computer, one that
+/// could not be read among them.
+fn untrusted_words(branch: &str, read: Result<Option<Untrusted>>) -> Option<String> {
+    match read {
+        Ok(untrusted) => untrusted.map(|u| u.words()),
+        Err(e) => Some(format!(
+            "whether {branch} trusts this computer could not be read: {e:#}"
+        )),
     }
 }
 
@@ -3029,6 +3063,10 @@ mod tests {
 
     impl Records for Host {
         fn own_key(&self) -> Result<Option<String>> {
+            Ok(None)
+        }
+
+        fn own_public(&self) -> Result<Option<String>> {
             Ok(None)
         }
 

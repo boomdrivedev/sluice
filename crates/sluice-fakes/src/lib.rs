@@ -7847,6 +7847,10 @@ impl State for FakeState {
         Ok(Some(self.0 .0.locked().host.clone()))
     }
 
+    fn own_public(&self) -> Result<Option<String>> {
+        Ok(Some(format!("ssh-ed25519 KEY-{}", self.0 .0.locked().host)))
+    }
+
     fn lists(&self, _: &str, _: &Rev, who: &Signs) -> Result<bool> {
         Ok(!self
             .0

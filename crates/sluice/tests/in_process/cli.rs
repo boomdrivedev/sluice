@@ -4212,6 +4212,138 @@ fn step_on_a_host_that_does_not_run_the_queue_says_elsewhere() {
     assert!(!led(&out), "{out}");
 }
 
+/// The fakes with `main` on `origin`, its gate trusting `box` alone and
+/// `more` the rest of its policy.
+fn trusts_box(more: &str) -> Fakes {
+    let f = Fakes::new();
+    let policy = format!(
+        "[tests]\nrunner = \"fake\"\n\n[branches.main]\nrequire = []\n\
+         trust = [\"box\"]\nremote = \"origin\"\n\
+         \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n{more}"
+    );
+    f.world.init("main", &[(POLICY_PATH, policy.as_str())]);
+    f
+}
+
+/// `sluice <args>` on host `b`, which signs as `signer`.
+fn sluice_signing(f: &Fakes, signer: Option<&str>, args: &[&str]) -> (i32, String) {
+    f.world.be_host("b");
+    let host = support::FakeHost {
+        peer: sluice_core::Peer {
+            name: "b".into(),
+            signer: signer.map(str::to_string),
+            ..sluice_core::Peer::default()
+        },
+        ..support::FakeHost::new(f.world.clone(), 0)
+    };
+    let cli = Cli::try_parse_from(std::iter::once("sluice").chain(args.iter().copied())).unwrap();
+    let mut out = Vec::new();
+    let code = settled(|| {
+        let pause = Rounds(Cell::new(0));
+        run(cli, f.seams(), &host, &(), &(), &f.clock, &pause, &mut out)
+    })
+    .unwrap();
+    (code, String::from_utf8(out).unwrap())
+}
+
+/// `unit/a`, cut from `main`.
+fn work_on_main(f: &Fakes) {
+    let head = f.world.work(&f.world.tip("main"), &[("a", Some("a"))]);
+    f.world.session("unit/a", "agent-a", &head);
+}
+
+/// signer-trust's "A computer that nobody trusts says so"
+/// (`a-run-counts-only-through-a-signer-the-gate-trusts@0a385e899361`): on a
+/// host whose signer `main` does not trust, while nobody leads `main`, the
+/// submission is taken, submit and status name the signer and each line that
+/// is missing, and a step says so and names no other host.
+#[test]
+fn a_signer_that_nobody_trusts_is_named_by_submit_status_and_step() {
+    let f = trusts_box("");
+    work_on_main(&f);
+    let lines = "[signers.new]\nssh = \"new ssh-ed25519 KEY-b\"\n";
+    let trust = "[branches.main]\ntrust = [\"box\", \"new\"]\n";
+    let says = |out: &str| {
+        assert!(out.contains("signs as new"), "{out}");
+        assert!(out.contains(lines), "{out}");
+        assert!(out.contains(trust), "{out}");
+        assert!(out.contains("straight to origin's main"), "{out}");
+        assert!(!out.contains("another host"), "{out}");
+    };
+
+    let submit = ["submit", "main", "--worktree", "unit/a", "--no-wait"];
+    let (code, out) = sluice_signing(&f, Some("new"), &submit);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("submission 1 to main"), "{out}");
+    says(&out);
+
+    let (code, out) = sluice_signing(&f, Some("new"), &["status", "main"]);
+    assert_eq!(code, 0, "{out}");
+    says(&out);
+    let row = out.lines().find(|l| l.contains("#1 ")).expect("its row");
+    assert!(
+        row.contains("waits for a computer that main trusts"),
+        "{row}"
+    );
+    let (_, out) = sluice_signing(&f, Some("new"), &["status", "main", "--json"]);
+    says(json(&out)["warnings"][0].as_str().unwrap());
+
+    let (code, out) = sluice_signing(&f, Some("new"), &["step", "main"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.starts_with("main: untrusted: "), "{out}");
+    says(&out);
+    let (_, out) = sluice_signing(&f, Some("new"), &["step", "main", "--json"]);
+    assert_eq!(json(&out)["outcome"], "untrusted", "{out}");
+    says(json(&out)["untrusted"].as_str().unwrap());
+}
+
+/// Only what is missing is named: a table that the branch's trust does not
+/// list, a key that the table does not list, and no signer at all.
+#[test]
+fn only_what_is_missing_of_a_signer_is_named() {
+    let step = |f: &Fakes, signer| sluice_signing(f, signer, &["step", "main"]).1;
+
+    let f = trusts_box("\n[signers.new]\nssh = \"new ssh-ed25519 KEY-b\"\n");
+    let out = step(&f, Some("new"));
+    assert!(out.contains("trust = [\"box\", \"new\"]"), "{out}");
+    assert!(!out.contains("[signers.new]"), "{out}");
+
+    let f = trusts_box("");
+    f.world.be_host("b");
+    f.world.key_unlisted(true);
+    let out = step(&f, Some("box"));
+    let both = r#"ssh = "box ssh-ed25519 AAAA\nbox ssh-ed25519 KEY-b""#;
+    assert!(out.contains(both), "{out}");
+    assert!(!out.contains("trust = ["), "{out}");
+
+    let out = step(&trusts_box(""), None);
+    assert!(out.contains("signs as no one"), "{out}");
+    assert!(out.contains("[signing]"), "{out}");
+    assert!(!out.contains("another host"), "{out}");
+}
+
+/// Where host `a`, which `main` trusts, leads it, the submission goes on, so
+/// submit and status warn of nothing, and a step says what it said.
+#[test]
+fn a_real_lead_elsewhere_keeps_its_words() {
+    let f = trusts_box("");
+    f.world.be_host("a");
+    f.world.signs_as("box");
+    pool_lead(&f).step("main").unwrap();
+    work_on_main(&f);
+    let submit = ["submit", "main", "--worktree", "unit/a", "--no-wait"];
+    for args in [&submit[..], &["status", "main"]] {
+        let (code, out) = sluice_signing(&f, Some("new"), args);
+        assert_eq!(code, 0, "{out}");
+        assert!(!out.contains("signs as new"), "{out}");
+        assert!(!out.contains("that main trusts"), "{out}");
+    }
+    let (_, out) = sluice_signing(&f, Some("new"), &["step", "main"]);
+    let words =
+        "main: elsewhere: another host runs the branch's queue, and its lease has not passed";
+    assert!(out.lines().any(|l| l == words), "{out}");
+}
+
 // ---------------------------------------------------------------------------
 // sluice run, a follower of the host process
 // ---------------------------------------------------------------------------

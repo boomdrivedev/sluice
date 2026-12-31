@@ -75,6 +75,7 @@ use crate::release::{ReleaseOutcome, Releasing, RELEASING_FOR};
 use crate::settings::SettingsRead;
 use crate::text::{beside_message, landing_message, signed_results_of};
 use crate::told::Words;
+use crate::untrusted::{Entry, Untrusted};
 use crate::{start_failures, verdict, SignOfLife, Sluice, OUTPUT};
 
 pub use crate::machine::checks::{key_held_why, NOT_RUN_BOUND};
@@ -1307,6 +1308,75 @@ impl Sluice<'_> {
             Some(who) if rules.signed && who.key.is_none() => Ok(true),
             Some(who) if rules.signed => self.seams.state.lists(branch, rev, who),
             _ => Ok(false),
+        }
+    }
+
+    /// What `line`'s branch lacks to trust this computer ([`Sluice::trusts`]),
+    /// while no computer that it trusts leads it; `None` where it trusts this
+    /// one, where another leads, and for a branch that asks for no signer or
+    /// is gone. It fetches and writes nothing
+    /// (`a-run-counts-only-through-a-signer-the-gate-trusts@0a385e899361`).
+    pub(crate) fn untrusted_on(&self, line: &Line) -> Result<Option<Untrusted>> {
+        let branch = &line.branch;
+        let Some(tip) = self.seams.branch.held(branch)? else {
+            return Ok(None);
+        };
+        let Some(rules) = self.rules_in_force(branch, &tip)?.filter(|r| r.signed) else {
+            return Ok(None);
+        };
+        let who = self.signs()?;
+        if self.trusts(branch, &tip, &rules, who.as_ref())? || self.another_leads(line, &tip)? {
+            return Ok(None);
+        }
+        let Some(policy) = self.policy_of(branch, &tip)? else {
+            return Ok(None);
+        };
+        let table = policy.table_for(branch)?;
+        let signer = self.peer.signer.clone();
+        let entry = match signer.as_ref().and_then(|name| policy.signers.get(name)) {
+            None => Entry::Absent,
+            Some(signer) => {
+                let listed = match &who {
+                    Some(who) => self.seams.state.lists(branch, &tip, who)?,
+                    None => false,
+                };
+                Entry::of(&signer.identity, listed)
+            }
+        };
+        let signs = |name: &&String| {
+            let signer = policy.signers.get(*name);
+            signer.is_some_and(|s| s.identity.0 == "ssh")
+        };
+        Ok(Some(Untrusted {
+            branch: branch.clone(),
+            remote: rules.remote.clone().unwrap_or_default(),
+            signer,
+            public: self.seams.state.own_public()?,
+            entry,
+            table: table.map_or(branch.clone(), |i| policy.branches[i].0.clone()),
+            computers: rules.trust.iter().filter(signs).cloned().collect(),
+            trust: rules.trust,
+        }))
+    }
+
+    /// [`Sluice::untrusted_on`], of `branch` as its records are held.
+    pub fn untrusted(&self, branch: &str) -> Result<Option<Untrusted>> {
+        self.untrusted_on(&self.read_line(branch)?)
+    }
+
+    /// Whether another computer leads `line`'s branch, whose newest commit is
+    /// `tip`, as far as this one knows: one that it missed for the lease, or
+    /// that the policy does not let lead, leads no more. It writes nothing,
+    /// where [`Sluice::sight`] keeps its counts.
+    fn another_leads(&self, line: &Line, tip: &Rev) -> Result<bool> {
+        let Some(host) = line.doc.lead.as_ref().filter(|l| **l != self.peer.name) else {
+            let named = self.seams.branch.lead(&line.branch)?;
+            return Ok(named.is_some_and(|h| h.client != self.client()));
+        };
+        match self.seams.state.connected(&line.branch)?.of(host) {
+            Presence::Connected(there) => self.may_lead(line, tip, there.facts.signs().as_ref()),
+            Presence::NotConnected { unseen } => Ok(unseen < self.peer.lease),
+            Presence::Refused(_) | Presence::NotKnown => Ok(true),
         }
     }
 

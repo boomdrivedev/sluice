@@ -45,6 +45,7 @@ pub mod text;
 pub mod told;
 mod turns;
 pub mod unread;
+pub mod untrusted;
 pub mod verdict;
 pub mod verdict_view;
 

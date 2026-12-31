@@ -33,6 +33,40 @@ name SHALL prove nothing
   its key for `box`
 - **THEN** the result counts as missing
 
+### Requirement: A computer that nobody trusts says so
+
+While no computer that a branch trusts leads it, submit, status and step
+SHALL say on an untrusted computer which signer it signs as and what is
+missing: its table, its key or its place in `trust`. They SHALL give each
+line to add whole, with the key's public half alone, and say that a person
+pushes it straight to the remote. They SHALL refuse nothing for it
+(`a-run-counts-only-through-a-signer-the-gate-trusts@0a385e899361`).
+
+#### Scenario: A new computer
+
+- **WHEN** `main` trusts only `box`, nobody leads it, and a computer that
+  signs as `new` submits to it
+- **THEN** the submission is taken; submit, `sluice status main` and
+  `sluice step main` name `new`, `[signers.new]` and the new `trust`; and
+  the status says at the submission that it waits for a computer that `main`
+  trusts
+  (`a_signer_that_nobody_trusts_is_named_by_submit_status_and_step` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+#### Scenario: Another computer leads
+
+- **WHEN** a computer that `main` trusts leads it, and one that signs as
+  `new` submits
+- **THEN** submit and status say nothing of `new`
+  (`a_real_lead_elsewhere_keeps_its_words` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+#### Scenario: The lines and the queue
+
+- **WHEN** the lines that would trust the first computer are submitted to
+  `main` itself
+- **THEN** they wait too, since `main`'s own commit says whom it trusts
+
 ### Requirement: Another host's unsigned result counts for nothing
 
 An unsigned result that another host recorded SHALL count for nothing,

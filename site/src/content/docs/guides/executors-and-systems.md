@@ -198,7 +198,10 @@ those runs hold of the host's allocation, and a host that has not
 been connected for longer than `alive`: `host box  box-signer  linux-x64  1 held ·
 8 of 12 cores and 12G of 48G held`. `sluice step <branch>` says
 `elsewhere` on a host that does not lead the branch, and still takes its
-runs. `sluice status <branch>` shows the same queue on every host of the
+runs. Where nobody leads the branch and it doesn't trust the host's signer,
+the step, `sluice submit` and `sluice status` name the signer and print the
+lines to add. The branch's own commit says whom it trusts, so for the first
+host a person pushes those lines straight to the remote. `sluice status <branch>` shows the same queue on every host of the
 drive. Where the cloud is out of reach, it says what waits for it.
 `sluice branch lead <branch>` says which host leads.
 

@@ -3693,7 +3693,7 @@ else they say goes to stderr:
 
 | Command | Document |
 |---|---|
-| `sluice step` | `{"branch","outcome","released","previews_released","releases"}`: `outcome` is `stepped`, `busy`, `elsewhere`, `contended` or `held`; `released` and `previews_released` name the worktrees and previews the round freed because they were gone or released because their command failed, and `releases` each combination's checkout whose release failed, was held or found gone, with `release` (`failed`, `held` or `gone`), `failed` and `tries`. A worktree or checkout found gone carries `ran`, whether its stored release ran, and `failed`, what it printed when it failed; a preview found gone carries them under `gone`. A held round adds `held`, with `read`, `lacks` and `since` |
+| `sluice step` | `{"branch","outcome","released","previews_released","releases"}`: `outcome` is `stepped`, `busy`, `elsewhere`, `untrusted`, `contended` or `held`; `released` and `previews_released` name the worktrees and previews the round freed because they were gone or released because their command failed, and `releases` each combination's checkout whose release failed, was held or found gone, with `release` (`failed`, `held` or `gone`), `failed` and `tries`. A worktree or checkout found gone carries `ran`, whether its stored release ran, and `failed`, what it printed when it failed; a preview found gone carries them under `gone`. A held round adds `held`, with `read`, `lacks` and `since`. An `untrusted` one adds `untrusted`, the words that name this computer's signer and the lines that the branch's policy lacks |
 | `sluice branch` | `{"branch","created","from"}`, `{"branch","deleted","into"}` or `{"branch","accepted","lacked"}` |
 | `sluice amend` | `{"id","after","priority"}`, as the submission now stands |
 | `sluice withdraw` | `{"id","state":"withdrawn"}`, with `"already":true` when it was withdrawn before. While the withdrawal is only asked for, as during the push that lands it or where another host leads the branch, `state` is the one that the submission has, with `"asked":true`, and it can still land: `sluice wait` tells its end |
@@ -3911,7 +3911,9 @@ two rounds never decide the same thing.
   requests on GitHub.
 - **On many hosts**, one host at a time leads a branch on a remote. A
   round on another host of the same drive says `elsewhere` and leaves the
-  branch alone. Once that host has read nothing new of the lead for its
+  branch alone. Where nobody leads and the branch's policy doesn't trust
+  the host's signer, the step says `untrusted`, with the lines that the
+  policy lacks. Once that host has read nothing new of the lead for its
   [`[peers] lease`](/reference/configuration/#peers), with work to do, its
   next round takes the lead, and a late push of the former lead is refused.
   Each host measures the lease by its own clock, never by comparing

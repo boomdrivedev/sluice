@@ -113,6 +113,9 @@ pub trait Git: Send + Sync {
     /// not read.
     fn key_fingerprint(&self) -> Option<String>;
 
+    /// [`State::own_public`].
+    fn key_public(&self) -> Option<String>;
+
     /// [`State::lists`].
     fn lists(&self, branch: &str, at: &Rev, who: &Signs) -> Result<bool>;
 }
@@ -1264,6 +1267,10 @@ impl State for StoreState {
 
     fn own_key(&self) -> Result<Option<String>> {
         Ok(self.git.key_fingerprint())
+    }
+
+    fn own_public(&self) -> Result<Option<String>> {
+        Ok(self.git.key_public())
     }
 
     fn lists(&self, branch: &str, at: &Rev, who: &Signs) -> Result<bool> {

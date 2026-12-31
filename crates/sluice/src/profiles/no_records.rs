@@ -139,6 +139,10 @@ impl State for NoRecords {
         Ok(self.git.key_fingerprint())
     }
 
+    fn own_public(&self) -> Result<Option<String>> {
+        Ok(self.git.key_public())
+    }
+
     fn lists(&self, branch: &str, at: &Rev, who: &Signs) -> Result<bool> {
         self.git.lists(branch, at, who)
     }

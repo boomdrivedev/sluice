@@ -4325,6 +4325,11 @@ pub trait State {
     /// signs nothing.
     fn own_key(&self) -> Result<Option<String>>;
 
+    /// The public half of the key that this host signs with, its algorithm
+    /// and its base64 as a line of allowed signers holds them, with no
+    /// comment of the key's file; none where it signs nothing.
+    fn own_public(&self) -> Result<Option<String>>;
+
     /// Whether `branch`'s gate at `at` would count a run that `who` signs:
     /// the branch's own policy there names the signer, with a key that it
     /// lists for it, as [`State::results_for`] verifies the branch's runs.

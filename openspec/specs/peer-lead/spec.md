@@ -125,6 +125,19 @@ document's `outcome` under `--json`. Nothing the step prints SHALL say
   (`step_on_a_host_that_does_not_run_the_queue_says_elsewhere` in
   `crates/sluice/tests/in_process/cli.rs`)
 
+### Requirement: A step names no other host where nobody leads
+
+Where nobody leads a branch and its policy does not trust this host's
+signer, a step SHALL say `untrusted` in place of `elsewhere`, with the
+words of signer-trust's "A computer that nobody trusts says so", under
+`--json` also as the document's `untrusted`.
+
+#### Scenario: No lead and an untrusted signer
+
+- **WHEN** nobody leads `main`, which trusts only `box`, and a host that
+  signs as `new` runs `sluice step main`
+- **THEN** the line starts `main: untrusted: ` and names no other host
+
 ### Requirement: No setting names how a queue runs
 
 No key of a host's settings or of a branch's policy SHALL choose how a

@@ -7421,7 +7421,8 @@ fn submit_pull(
                 if !json {
                     writeln!(out, "{}", o.said)?;
                 }
-                if let Some(w) = s.names_no_push(branch) {
+                let untrusted = s.warns_untrusted(branch);
+                for w in s.names_no_push(branch).into_iter().chain(untrusted) {
                     match json {
                         true => telemetry::warn(&format!("sluice: warning: {w}")),
                         false => writeln!(out, "warning: {w}")?,
@@ -8741,6 +8742,13 @@ fn write_status(
         // (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
         if let Some(host) = status.waits_for_head.get(&s.id) {
             let waits = words::waits_for_head(host);
+            shown = match shown.is_empty() {
+                true => waits,
+                false => format!("{shown} · {waits}"),
+            };
+        }
+        if let Some(untrusted) = status.untrusted.as_ref().filter(|_| !s.state.is_out()) {
+            let waits = untrusted.row();
             shown = match shown.is_empty() {
                 true => waits,
                 false => format!("{shown} · {waits}"),
