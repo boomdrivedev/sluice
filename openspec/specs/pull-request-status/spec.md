@@ -32,6 +32,21 @@ already reads the same, text included.
 - **WHEN** two rounds run and nothing about a pull request changed between them
 - **THEN** the second round posts nothing on it
 
+### Requirement: A pull request that sits out says that it waits for GitHub
+The `sluice` check of a queued pull request that sits out of a landing for
+GitHub's answer SHALL be queued, and SHALL say that it waits for GitHub's
+answer and since when, in UTC. The others of its group act SHALL say the same,
+naming that pull request. The time SHALL stand until GitHub answers, or until
+sluice's host starts again.
+
+#### Scenario: GitHub does not answer for one of a group
+- **WHEN** `#12` and `#13` were submitted as one act, and at 20:05 UTC on 30 December 2026 GitHub does not answer for `#12` as they are to land
+- **THEN** `#12`'s `sluice` check is titled `waiting for GitHub's answer since 2026-12-30 20:05 UTC`, and `#13`'s `waiting for GitHub's answer for #12 since 2026-12-30 20:05 UTC`
+
+#### Scenario: GitHub answers
+- **WHEN** GitHub then says that `#12`'s approvals still count
+- **THEN** the checks of both show their places in the queue again
+
 ### Requirement: A waiting pull request shows its forecast
 Each round SHALL forecast every waiting pull request against the branch
 and everything queued, running no check, and include the result in its

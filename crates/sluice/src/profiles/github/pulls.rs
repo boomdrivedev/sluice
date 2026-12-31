@@ -47,7 +47,7 @@ use sluice_core::line::Line;
 use sluice_core::policy::{Policy, PullRequests as Conditions, POLICY_PATH};
 use sluice_core::records::{Event, State, Submission};
 use sluice_core::{
-    Clock, Forecast, GroupRequest, Requester, Seams, Sluice, SubmitHead, SubmitRefusal,
+    BranchHeld, Clock, Forecast, GroupRequest, Requester, Seams, Sluice, SubmitHead, SubmitRefusal,
     SubmitRequest, SubmittedHead, Withdrew,
 };
 use sluice_seams::{
@@ -992,15 +992,21 @@ struct Target {
     signed: bool,
 }
 
-/// Why a queued pull request sat out of the landing it was in.
+/// Why a queued pull request sat out of the landing it was in. Another of its
+/// act that sits out with it has no entry of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SatOut {
     /// It had no word: the next intake takes it out on that read, and asks
     /// no other whether it has one.
     Gone,
-    /// Whether it had one could not be read: each intake reads it again.
-    Unread,
+    /// GitHub has not said whether it had one, since then: each intake reads
+    /// it again.
+    Unread(DateTime<Utc>),
 }
+
+/// Why a "no" of GitHub's reads of one request alone is no answer.
+const NOT_BY_THE_QUERY: &str = "GitHub refused the query that counts its approvals, and the reads \
+                                of it alone count too few";
 
 /// Whether this host takes a branch's pull requests in this pass.
 enum Taking {
@@ -1534,6 +1540,14 @@ impl Pulls {
                 None if known && r.lists.is_none() => continue,
                 _ => self.word_stands(s, forge, &t, &*pushed, sub, p, r),
             };
+            // Its query refused, GitHub's reads of one request may count fewer
+            // approvals than the query does, so their "no" takes nothing out.
+            let read = match read {
+                Ok(false) if sat_out != Some(SatOut::Gone) && r.lists.is_none() => {
+                    Err(anyhow!(NOT_BY_THE_QUERY))
+                }
+                read => read,
+            };
             if read.is_ok() {
                 self.out.locked().remove(&key);
             }
@@ -2025,7 +2039,11 @@ impl Pulls {
             // Its outcome's comment names the ways back, whichever they are.
             Some((e, _)) => {
                 let _ = self.lands_on(s, pushed, p);
-                return Ok(queue_shown(branch, e, status, names, queue()).into());
+                return Ok(match self.unanswered(branch, e, status) {
+                    Some((since, of)) => unanswered_shown(since, of, queue()),
+                    None => queue_shown(branch, e, status, names, queue()),
+                }
+                .into());
             }
         }
         // No round submits it, in anybody's name, before its head has a
@@ -2257,7 +2275,7 @@ impl Pulls {
         let live = latest.get(&place(p.number)).filter(|e| queued_at(e, p));
         live.is_some_and(|e| {
             let key = (e.branch.clone(), e.id);
-            if self.out.locked().get(&key) == Some(&SatOut::Unread) {
+            if matches!(self.out.locked().get(&key), Some(SatOut::Unread(_))) {
                 return true;
             }
             let read = self.worded.locked().contains_key(&key);
@@ -2336,10 +2354,13 @@ impl Pulls {
 
     /// Those of `requests`, each a pull request's number with its submission
     /// on `branch`, that may not land by what GitHub says of their words now,
-    /// each with why. One that cannot be read says nothing of another.
+    /// each with why. One that cannot be read says nothing of another, and
+    /// one found with no word by the reads of it alone, the one query refused,
+    /// counts as unread.
     fn words_now(
         &self,
         s: &Sluice<'_>,
+        now: DateTime<Utc>,
         branch: &str,
         requests: &[(u64, &Submission)],
     ) -> Result<BTreeMap<u64, (SatOut, String)>> {
@@ -2363,7 +2384,7 @@ impl Pulls {
                 let why = format!("its word could not be read: {e:#}");
                 let unread = asked
                     .iter()
-                    .map(|(_, e)| (e.id, (SatOut::Unread, why.clone())));
+                    .map(|(_, e)| (e.id, (SatOut::Unread(now), why.clone())));
                 return Ok(unread.collect());
             }
             // Refused otherwise: each is read alone.
@@ -2392,7 +2413,11 @@ impl Pulls {
                 read_whole(&mut r, q);
             }
             left_for_the_next(&r)?;
-            self.word_stands(s, forge, &t, &*pushed, sub, &p, &mut r)
+            let stands = self.word_stands(s, forge, &t, &*pushed, sub, &p, &mut r)?;
+            if !stands && r.lists.is_none() {
+                bail!(NOT_BY_THE_QUERY);
+            }
+            Ok(stands)
         };
         let mut out = BTreeMap::new();
         for (n, sub) in asked {
@@ -2404,11 +2429,36 @@ impl Pulls {
                 }
                 Err(e) => {
                     let why = format!("whether #{n}'s word stands is not known: {e:#}");
-                    out.insert(sub.id, (SatOut::Unread, why));
+                    out.insert(sub.id, (SatOut::Unread(now), why));
                 }
             }
         }
         Ok(out)
+    }
+
+    /// Since when `e`, queued on `branch`, sits out for GitHub's answer; with
+    /// the number of the request that GitHub does not answer for, where that
+    /// is another of its act. `None` where it sits out for none.
+    fn unanswered(
+        &self,
+        branch: &str,
+        e: &Submission,
+        status: &sluice_core::Status,
+    ) -> Option<(DateTime<Utc>, Option<u64>)> {
+        let out = self.out.locked();
+        let since = |id: u64| match out.get(&(branch.to_string(), id)) {
+            Some(SatOut::Unread(at)) => Some(*at),
+            _ => None,
+        };
+        if let Some(at) = since(e.id) {
+            return Some((at, None));
+        }
+        let act = e.act?;
+        let of_act = status.submissions.iter();
+        of_act
+            .filter(|x| x.act == Some(act) && !x.state.is_out())
+            .filter_map(|x| Some((since(x.id)?, number(&x.from.worktree))))
+            .min()
     }
 
     /// Submission `id` of `branch` is queued on a word that a submit gave, or
@@ -4144,6 +4194,44 @@ fn held_shown(branch: &str, check: &str, file: &str, queue: Queue) -> Shown {
     }
 }
 
+/// A queued pull request that sits out of each landing, GitHub not having said
+/// since `since` whether it may land; or, where `of` names one, not having
+/// said it of that request, submitted in one act with this one. `queue` is its
+/// queue on the host that posts it. It keeps its place and lacks nothing, so
+/// its block waits for nothing.
+fn unanswered_shown(since: DateTime<Utc>, of: Option<u64>, queue: Queue) -> Shown {
+    let since = since.format("%Y-%m-%d %H:%M UTC");
+    let (on, why) = match of {
+        None => (
+            String::new(),
+            "GitHub has not said whether this pull request may still land.".to_string(),
+        ),
+        Some(n) => (
+            format!(" for #{n}"),
+            format!(
+                "GitHub has not said whether #{n} may still land, and this pull request was \
+                 submitted together with it."
+            ),
+        ),
+    };
+    Shown {
+        posting: Posting {
+            text: None,
+            status: Status::Queued,
+            title: format!("waiting for GitHub's answer{on} since {since}"),
+            summary: summed(
+                &queue,
+                &format!(
+                    "{why} It keeps its place in the queue, nobody is blamed, and the pull \
+                     requests submitted apart from it go on. sluice asks GitHub again, and goes \
+                     on with this one once GitHub answers."
+                ),
+            ),
+        },
+        lines: Vec::new(),
+    }
+}
+
 /// A submitted pull request's state in the queue, `status` the branch's
 /// queue, whose order names what it is queued behind, and whose hold on a
 /// key says what it waits on where it keeps it: `queue` is its queue on the
@@ -5047,10 +5135,11 @@ impl crate::PullRequests for Pulls {
             return BTreeMap::new();
         }
         let s = Sluice::new(seams, clock).as_peer(self.peer.clone());
-        let read = self.words_now(&s, branch, &requests);
+        let now = clock.now();
+        let read = self.words_now(&s, now, branch, &requests);
         let read = read.unwrap_or_else(|e| {
             let why = format!("its word could not be read: {e:#}");
-            let unread = |(_, e): &(u64, &Submission)| (e.id, (SatOut::Unread, why.clone()));
+            let unread = |(_, e): &(u64, &Submission)| (e.id, (SatOut::Unread(now), why.clone()));
             requests.iter().map(unread).collect()
         });
         if read.is_empty() {
@@ -5058,7 +5147,7 @@ impl crate::PullRequests for Pulls {
         }
         // The next intake asks at once.
         let asks = self.target(&s, branch).and_then(|t| match t {
-            Some(t) => self.kept.moved(&t.repo, branch, clock.now()),
+            Some(t) => self.kept.moved(&t.repo, branch, now),
             None => Ok(()),
         });
         if let Err(e) = asks {
@@ -5067,7 +5156,13 @@ impl crate::PullRequests for Pulls {
         let mut out = self.out.locked();
         read.into_iter()
             .map(|(id, (sat_out, why))| {
-                out.insert((branch.to_string(), id), sat_out);
+                let key = (branch.to_string(), id);
+                // One that GitHub has not answered for yet waits since it
+                // first did.
+                let waits = matches!(out.get(&key), Some(SatOut::Unread(_)));
+                if !(waits && matches!(sat_out, SatOut::Unread(_))) {
+                    out.insert(key, sat_out);
+                }
                 (id, why)
             })
             .collect()
@@ -5853,8 +5948,16 @@ impl Pulls {
                     self.fetch_head(&*pushed, p.expect("an open request"))?;
                 }
                 let by = by.as_deref();
+                let held = match request {
+                    Some(n) => BranchHeld::Request(n),
+                    None => BranchHeld::Branch {
+                        remote: t.remote.clone(),
+                        branch: from.clone(),
+                        at: at.clone(),
+                    },
+                };
                 let lacks =
-                    self.lacks_head(seams, forge, &t, from, request, &at, &submitted.head, by)?;
+                    self.lacks_head(seams, forge, &t, from, held, &at, &submitted.head, by)?;
                 if let Some(r) = lacks {
                     refused.push((name.to_string(), r));
                     break;
@@ -6127,8 +6230,8 @@ impl Pulls {
     }
 
     /// The refusal of a submit of `head` by `by` that would take commits off
-    /// the branch `from`, which holds `at`, on this host too, by `request`
-    /// open from it into any branch, or on the remote where none is: `head`
+    /// the branch `from`, which holds `at`, on this host too, as `held` says,
+    /// by a request open from it into any branch, or on the remote: `head`
     /// lacks `at`, and that is no work of the submitter's own, which they may
     /// rebase or amend. It is theirs where a submit's record on it is in their
     /// name, taken or not, and the worktree's own branch stood at it once; a
@@ -6143,7 +6246,7 @@ impl Pulls {
         forge: &dyn Forge,
         t: &Target,
         from: &str,
-        request: Option<u64>,
+        held: BranchHeld,
         at: &Rev,
         head: &Rev,
         by: Option<&str>,
@@ -6179,7 +6282,7 @@ impl Pulls {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Some(SubmitRefusal::LacksHead {
-            request,
+            held,
             missing: lacked.len(),
             first,
         }))

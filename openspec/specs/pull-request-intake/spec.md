@@ -541,8 +541,8 @@ sluice SHALL read the approvals that a queued pull request's landing rests on
 again right before it writes that landing, and before each push of it in a
 later round, by the read that intake makes. Where too few count, the pull
 request SHALL leave the queue by that same read. Where GitHub does not answer
-for one, that pull request alone SHALL sit out of the landing until GitHub
-does, SHALL NOT go by what was read before, and SHALL hold back no other.
+for one, that pull request SHALL sit out of the landing until GitHub does, and
+SHALL NOT go by what was read before.
 
 #### Scenario: Dismissed right before the merge
 - **WHEN** the approval is dismissed after sluice last read the pull requests, and its combination has passed
@@ -556,6 +556,10 @@ does, SHALL NOT go by what was read before, and SHALL hold back no other.
 - **WHEN** `#12` and then `#13` are queued, and GitHub does not answer for `#12` as they are to land
 - **THEN** `#13` is tested without `#12` and lands, `#12` stays in the queue, and it lands once GitHub answers and its approvals still count
 
+#### Scenario: The query refused, and the single reads count too few
+- **WHEN** GitHub refuses its one query of the pull requests as one is to land, and its read of that one request counts too few approvals
+- **THEN** the pull request stays in the queue and is asked for again, and the query, once answered, says whether it lands or leaves
+
 #### Scenario: An approval that one read counts and another does not
 - **WHEN** GitHub's one query of the pull requests counts an approval, its read of that one request does not, and the pull request is to land
 - **THEN** it lands, as it was queued
@@ -563,6 +567,27 @@ does, SHALL NOT go by what was read before, and SHALL hold back no other.
 #### Scenario: Dismissed after the landing was written
 - **WHEN** sluice's host stops between writing a landing and pushing it, and the approval is dismissed before it runs again
 - **THEN** the landing is dropped, nothing of it is pushed, and the pull request leaves the queue, its `sluice` check saying who took the approval back
+
+### Requirement: A pull request that sits out holds back its group alone
+A queued pull request that sits out of a landing for GitHub's answer SHALL
+hold back the others of its group act that are still in the queue, which SHALL
+be neither tested, landed nor blamed without it, and no pull request apart
+from that act (`a-group-act-takes-every-pull-request-of-it-or-none@bcb40f0d6751`,
+`what-sluice-reads-of-one-pull-request-decides-that-request-alone@4313e8bdc663`).
+
+#### Scenario: One of a group that cannot be read
+- **WHEN** `#12` and `#13` were submitted as one act, `#14` is queued behind them, and GitHub does not answer for `#12` as they are to land
+- **THEN** `#14` is tested without the two and lands, and `#12` and `#13` keep their places and land once GitHub answers and their approvals still count
+
+### Requirement: Too few approvals are counted only by the query
+Where GitHub refuses the one query of the pull requests, or the rest of one
+pull request's lists, reads of that request alone that count too few approvals
+SHALL take no queued pull request out. sluice SHALL ask again until the query
+answers, and SHALL go by that.
+
+#### Scenario: Counted too few while the query is refused
+- **WHEN** a host starts with a pull request queued that an approval offered, GitHub refuses the query, and its read of that one request does not count the approval
+- **THEN** the pull request stays in the queue, nothing of it lands, and it goes on once the query counts the approval
 
 ### Requirement: A pull request queued with no word leaves the queue
 A host SHALL read the word of each queued pull request that it did not queue

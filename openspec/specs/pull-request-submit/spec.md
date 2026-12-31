@@ -395,12 +395,18 @@ branch after that read SHALL refuse the push.
 ### Requirement: A submit with no pull request open overwrites no commit
 Where no pull request is open from the branch, the submit SHALL be refused in
 the same way where its head lacks what the remote's branch of that name holds
-and the branch submitted to does not. A commit that reaches the branch after
-that read, or a branch that appears after it, SHALL refuse the push.
+and the branch submitted to does not. The refusal SHALL also give the push,
+leased on the commit read, for a submitter whose own those commits are from
+before a rebase. A commit that reaches the branch after that read, or a branch
+that appears after it, SHALL refuse the submit's push.
 
 #### Scenario: No pull request opened yet, or a closed one
 - **WHEN** no pull request is open from `unit/x`, another person's `Fix the lock` is on that branch on the remote, and an agent whose worktree lacks it submits `unit/x`
 - **THEN** the submit exits 2 naming that commit, nothing is pushed, and no pull request is opened
+
+#### Scenario: A branch its agent pushed itself, then rebased
+- **WHEN** an agent pushes `unit/x` itself, rebases it, and submits it with no pull request open, the remote `origin` holding it at `<sha>`
+- **THEN** the submit exits 2 and says ``If they are your own from before a rebase: `git push --force-with-lease=unit/x:<sha> origin HEAD:unit/x`, then submit again.``, and the same submit after that push goes on
 
 #### Scenario: The branch is not on the remote
 - **WHEN** the remote holds no branch `unit/x`, and an agent submits it

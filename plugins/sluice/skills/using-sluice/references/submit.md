@@ -105,6 +105,11 @@ the remote holds` and means the same. Nothing was pushed, and the pull request a
 they were; exit `2`. Fetch the pull request's branch, merge it into yours,
 and submit again. Never force the push yourself: it would drop their work.
 
+One exception: no pull request is open, and the commits it names are your own,
+from before you rebased a branch that you pushed yourself. Don't merge them
+back. The refusal's last line, `If they are your own from before a rebase:`,
+gives the exact push: run it as written in that worktree, then submit again.
+
 You may rebase or amend work that you submitted from this worktree: that
 submit goes on. It is refused when somebody else's commit is on top, or when
 the work was submitted under another name or from another repository.

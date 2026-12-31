@@ -81,7 +81,8 @@ log_lines = 40               # optional: post the end of a failed test's output
   than `reviews`, or with no approval and no submit, the pull request leaves
   the queue, stays out of draft, and waits for a new approval or a submit.
   sluice counts once more right before it merges. One that GitHub doesn't
-  answer for waits, and the others merge without it.
+  answer for waits, with the rest of its group act, and the others merge
+  without them. Its check says since when it waits for GitHub's answer.
 - Where several hosts reach the branch, the host that leads it takes its
   pull requests in. Every other host asks GitHub nothing
   of them and withdraws nothing, and `sluice status` there shows the

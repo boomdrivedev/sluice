@@ -6,7 +6,7 @@
 use sluice_core::notice::NO_CHECK_READS;
 use sluice_core::records::{BesideWhy, FlakyKey, Recorded, State};
 use sluice_core::takes::OpenTake;
-use sluice_core::KeptOut;
+use sluice_core::{BranchHeld, KeptOut};
 use sluice_seams::{Outcome, Rev, SettingsRefusal, Submitter};
 
 use crate::profiles::fetches::CopyAge;
@@ -628,22 +628,28 @@ pub fn kept_out_refusal(branch: &str, worktree: &str, kept: &[KeptOut]) -> Strin
     s
 }
 
-/// The refusal of a submit whose head lacks `missing` commits of pull request
-/// `request`, or of its branch on the remote where no request is open from
-/// that, the `first` of them by id and subject.
+/// The refusal of a submit whose head lacks `missing` commits that its branch
+/// holds, as `held` says, the `first` of them by id and subject. Where no
+/// request is open from the branch, the commits may be the agent's own, from
+/// before a rebase of a branch it pushed itself, so it also gives the push
+/// that replaces them.
 pub fn lacks_head_refusal(
     worktree: &str,
-    request: Option<&u64>,
+    held: &BranchHeld,
     missing: usize,
     first: &[(Rev, String)],
 ) -> String {
-    let (s, them) = match missing {
-        1 => ("", "it"),
-        _ => ("s", "them"),
+    let (s, them, they_are) = match missing {
+        1 => ("", "it", "it is"),
+        _ => ("s", "them", "they are"),
     };
-    let of = match request {
-        Some(n) => format!("of pull request #{n}, which this submit would take off its branch"),
-        None => "that its branch on the remote holds, which this submit would take off it".into(),
+    let of = match held {
+        BranchHeld::Request(n) => {
+            format!("of pull request #{n}, which this submit would take off its branch")
+        }
+        BranchHeld::Branch { .. } => {
+            "that its branch on the remote holds, which this submit would take off it".into()
+        }
     };
     let mut said = format!("refused: {worktree} lacks {missing} commit{s} {of}:");
     for (rev, subject) in first {
@@ -656,7 +662,25 @@ pub fn lacks_head_refusal(
         "\n{} takes {them} into its branch and submits again",
         agent_in(worktree)
     ));
+    if let BranchHeld::Branch { remote, branch, at } = held {
+        said.push_str(&format!(
+            "\nIf {they_are} your own from before a rebase: `git push {} {} {}`, then submit again.",
+            word(&format!("--force-with-lease={branch}:{at}")),
+            word(remote),
+            word(&format!("HEAD:{branch}")),
+        ));
+    }
     said
+}
+
+/// `text` as one word of a shell, quoted only where a shell could read it as
+/// anything else.
+fn word(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:=@+,".contains(c);
+    match text.chars().all(plain) {
+        true => text.into(),
+        false => crate::protect::quoted(text),
+    }
 }
 
 /// A submission to `branch` refused because the tree of its head fails the
@@ -787,6 +811,39 @@ pub fn held_of(holds: &sluice_seams::Cost, allocation: &sluice_seams::Cost) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The push for an agent that rebased a branch it pushed itself names the
+    /// commit read there, whole, each of its words one word of a shell; where a
+    /// request is open there is none.
+    #[test]
+    fn a_push_over_a_branch_with_no_request_is_given_whole() {
+        let at = Rev::new("c".repeat(40));
+        let first = [(at.clone(), "Fix the lock".to_string())];
+        let said = |branch: &str, missing| {
+            let held = BranchHeld::Branch {
+                remote: "origin".into(),
+                branch: branch.into(),
+                at: at.clone(),
+            };
+            lacks_head_refusal(branch, &held, missing, &first)
+        };
+        assert!(
+            said("unit/x", 2).ends_with(&format!(
+                "\nIf they are your own from before a rebase: `git push \
+                 --force-with-lease=unit/x:{at} origin HEAD:unit/x`, then submit again."
+            )),
+            "{}",
+            said("unit/x", 2)
+        );
+        assert!(said("unit/x", 1).contains("\nIf it is your own from before"));
+        let odd = said("unit/a;b's", 1);
+        assert!(
+            odd.contains(&format!("'--force-with-lease=unit/a;b'\\''s:{at}' origin")),
+            "{odd}"
+        );
+        let open = lacks_head_refusal("unit/x", &BranchHeld::Request(41), 1, &first);
+        assert!(!open.contains("force"), "{open}");
+    }
 
     /// A result of an agent's own run names no folder, since no event says it.
     #[test]

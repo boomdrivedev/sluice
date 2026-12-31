@@ -131,8 +131,10 @@ brings it in again; a ready mark or a reopening doesn't.
 - While enough approvals still count, it keeps its place.
 
 sluice counts once more right before it merges. If GitHub doesn't answer for a
-pull request, that one waits until it does, and the others in the queue are
-tested without it and merge. After the merge, only a revert takes it back.
+pull request, that one waits until it does, together with any that were
+submitted in one act with it. The others in the queue are tested without them
+and merge. The check of each that waits says so, and since when. After the
+merge, only a revert takes it back.
 
 ### Where sluice keeps an offer
 
@@ -334,7 +336,10 @@ submit again.
 
 The same holds where no pull request is open from the branch, because none
 was opened yet or somebody closed it: sluice then compares the worktree with
-the branch on GitHub, and the refusal names that.
+the branch on GitHub, and the refusal names that. If the commits are your own,
+from before you rebased a branch that you pushed yourself, don't merge them:
+the refusal's last line gives the push that replaces them. Run it, then submit
+again.
 
 An agent may still rebase or amend its own work. When the pull request's
 latest commit was submitted in the same name, and this worktree's branch
@@ -519,6 +524,7 @@ check reads:
 | `waiting: withdrawn by the operator` | a pull request a person opened, withdrawn with `sluice withdraw` (`by the planner` when a planner withdrew it); sluice takes it again once a submit offers it, or somebody who may push approves it anew |
 | `waiting: needs 1 review, qa/approved` | out of draft, and these are missing on its latest commit; the details add where it would land now: "merges without conflict behind #38, #40" or "conflicts with #40 in plan.py" |
 | `queued behind #38, #40` | in the queue, behind the pull requests it names |
+| `waiting for GitHub's answer since 2026-12-30 20:05 UTC` | in the queue, and nobody is blamed: GitHub hasn't said whether the pull request may still merge, and sluice asks again. With `for #12`, it waits for that one, which it was submitted together with |
 | `waiting: main holds on root:format, which read src/lib.rs` | in the queue, and nobody is blamed: `main` [holds on that check](/reference/commands/#a-check-that-holds-the-branch), and the pull request is tested again once a revision of `main` changes the check's inputs. sluice posts no comment for it |
 | `testing main + #38 + #40 + #41` | its combination is being tested |
 | `failed: app:test` | its combination failed and it is to blame; the comment names the failed tests and where their logs are |
