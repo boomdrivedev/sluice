@@ -15328,8 +15328,12 @@ fn a_take_that_conflicts_is_its_branchs_own_work() {
 /// `bolt/x`, made from `main`, lands work of its own, and a landing on
 /// `main` is taken into it, under test. `sluice submit main --head bolt/x`
 /// exits 2 naming the take and when a submission of `bolt/x` is taken;
-/// with `--json`, the error document gives a wait on the take and the
-/// branch's status as the way on. Nothing is queued on `main`.
+/// with `--json`, the error document is the one that the site shows, with a
+/// wait on the take and the branch's status as the way on, and the take in
+/// `takes`, its state the word that the status gives it. A submit from a
+/// worktree on `bolt/x` prints the same document, and one of several
+/// worktrees names in `takes` the worktree too. A refusal of another sort
+/// has no `takes`. Nothing is queued on `main`.
 #[test]
 fn a_submit_while_its_take_is_open_names_the_take() {
     let f = bolts(false);
@@ -15367,15 +15371,63 @@ fn a_submit_while_its_take_is_open_names_the_take() {
     assert_eq!(out, format!("refused: {line}\n"));
     let (code, out) = sluice(&f, &["submit", "main", "--head", "bolt/x", "--json"]);
     assert_eq!(code, CONFLICT, "{out}");
+    let refused = json(&out);
     assert_eq!(
-        json(&out),
+        refused,
         serde_json::json!({"error": {
             "kind": "refused",
             "message": line,
             "next": [format!("sluice wait {id} --branch bolt/x"), "sluice status bolt/x"],
+            "takes": [{ "number": id, "state": take["state"] }],
         }}),
         "{out}"
     );
+    let example = format!(
+        "{}/tests/docs/submit/take_open.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let example = std::fs::read_to_string(example)
+        .unwrap()
+        .replace("#5", &format!("#{id}"))
+        .replace("wait 5", &format!("wait {id}"))
+        .replace("\"number\": 5", &format!("\"number\": {id}"));
+    assert_eq!(refused, json(&example), "the site's example");
+
+    let head = f
+        .world
+        .work(&f.world.tip("bolt/x"), &[("src/more.rs", Some("bolt"))]);
+    f.world.session("bolt/x", "agent-x", &head);
+    let (code, out) = sluice(&f, &["submit", "main", "--worktree", "bolt/x", "--json"]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(json(&out), refused, "from a worktree on it: {out}");
+    let head = f.world.work(&f.world.tip("main"), &[("c.txt", Some("c"))]);
+    f.world.session("unit/c", "agent-c", &head);
+    let both = [
+        "submit",
+        "main",
+        "--worktree",
+        "unit/c",
+        "--worktree",
+        "bolt/x",
+        "--json",
+    ];
+    let (code, out) = sluice(&f, &both);
+    assert_eq!(code, CONFLICT, "{out}");
+    let error = &json(&out)["error"];
+    assert_eq!(error["worktrees"], serde_json::json!(["bolt/x"]), "{out}");
+    assert_eq!(
+        error["takes"],
+        serde_json::json!([{ "number": id, "state": "testing", "worktree": "bolt/x" }]),
+        "{out}"
+    );
+
+    let other = ["submit", "main", "--head", "bolt/none", "--json"];
+    let (code, out) = sluice(&f, &other);
+    assert_eq!(code, CONFLICT, "{out}");
+    let error = &json(&out)["error"];
+    assert_eq!(error["kind"], "refused", "{out}");
+    assert!(error.get("takes").is_none(), "{out}");
+
     let (code, out) = sluice(&f, &["status", "main", "--all", "--json"]);
     assert_eq!(code, 0, "{out}");
     let queued = json(&out)["submissions"]

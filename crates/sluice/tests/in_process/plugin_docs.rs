@@ -290,3 +290,30 @@ fn the_site_gives_each_key_of_the_checks_after_a_merge() {
     let failed = rows.iter().find(|r| r.starts_with("| `failed` |"));
     assert!(failed.unwrap().contains("`revision`"));
 }
+
+/// satisfies: following-branches, "The refusal for a take under test lists
+/// the take in a field": the site shows the refusal's example as it is, with
+/// a row for each key of a take, and the skill for landing work tells of the
+/// field.
+#[test]
+fn the_site_gives_the_refusal_for_a_take_under_test() {
+    let page = root().join("site/src/content/docs/reference/commands.md");
+    let page = std::fs::read_to_string(page).unwrap();
+    let own = section(&page, "`sluice branch`");
+    let example = root().join("crates/sluice/tests/docs/submit/take_open.json");
+    let example = std::fs::read_to_string(example).unwrap();
+    let example: serde_json::Value = serde_json::from_str(&example).unwrap();
+    let mut shown = own
+        .split("```json\n")
+        .skip(1)
+        .filter_map(|b| serde_json::from_str::<serde_json::Value>(b.split("```").next()?).ok());
+    assert!(shown.any(|s| s == example), "the page shows the example");
+    for key in example["error"]["takes"][0].as_object().unwrap().keys() {
+        let row = format!("| `{key}` |");
+        assert!(own.lines().any(|l| l.starts_with(&row)), "no row for {key}");
+    }
+    let skill = root().join("plugins/sluice/skills/using-sluice/references/submit.md");
+    let skill = std::fs::read_to_string(skill).unwrap();
+    let own = section(&skill, "Refused: a take of the base is under test");
+    assert!(own.contains("`error.takes`"));
+}
