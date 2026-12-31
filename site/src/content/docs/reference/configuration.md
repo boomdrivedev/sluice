@@ -332,6 +332,42 @@ bubblewrap (`bwrap`), which it finds on its `PATH`: the test finds each
 place empty and sees only its own processes, and no report names what it
 looked for.
 
+##### Jobs of launchd
+
+On macOS, a test in the sandbox sets none of your launchd jobs going and
+reads none, whichever program it asks with. `launchctl` doesn't start there,
+launchd itself refuses to tell of a job, and a test finds no service that a
+job of yours offers. The refusal comes at once. So a test that needs
+`launchctl`, even to read a setting, doesn't pass in the sandbox. The open
+executor holds none of this: there a test can't load or change a job, and can
+still start one or read it.
+
+A test in the sandbox finds these services, and no other:
+
+| service | why |
+|---|---|
+| a name that begins with `com.apple.` | compilers, linkers, signing, name lookup, simulators and every program's own start ask macOS's services |
+| one inside an app's or a framework's own bundle | it belongs to the program that asks, and is no job of yours |
+| `….MachPortRendezvousServer.<pid>` and `org.chromium.crashpad.child_port_handshake.<pid>.…` | a Chromium browser's own processes find each other by them |
+
+Of macOS's own, the two that pass on notifications and the one that registers
+an app's jobs are shut, since a job can start by them. A program that posts a
+notification goes on, and nobody gets it: sluice doesn't list that among what
+the sandbox refused.
+
+macOS has no rule by which sluice could shut all of launchd to a test. What
+is left:
+
+- one of macOS's own services starts as a test asks for it, as it does for
+  any program, and so does a job of yours that takes a name like those above;
+- a job that waits on a port of localhost starts when a test connects to it,
+  unless `network` is `false`;
+- a job that watches a path starts when a test writes there, where the
+  sandbox lets it write, and one that waits at a socket starts where the
+  host's settings or `docker = true` give the test that socket;
+- what [equips the checkout](#equipping-a-checkout) runs outside the sandbox,
+  and is held as an open run is.
+
 ##### A server's socket
 
 A server that listens on a unix socket often does what anyone who

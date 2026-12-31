@@ -64,6 +64,9 @@ trust = ["confined", "sandbox"]   # which results satisfy the branch
   `kind = "open"` it reaches each, but those in `[credentials] deny`.
 - No test reaches sluice's host process, so `sluice submit`, `sluice exec`
   and the like fail inside a run, under either executor. Run them outside.
+- On macOS a sandboxed test starts no `launchctl`, finds no service of a
+  launchd job of the user's, and its notifications reach nobody. A test that
+  needs one of these runs under `kind = "open"`.
 - Tests that call out to the internet need `network = true`; prefer fakes.
 - No test reaches a credential of the host, under either executor: a key,
   a sign-in, the system's key store or an agent. A test that needs one gets

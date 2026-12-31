@@ -416,6 +416,9 @@ const KEY_STORE_SERVICES: [&str; 4] = [
 /// program asks with no set-user-id bit of its own.
 const RIGHTS_SERVICE: &str = "com.apple.authd";
 
+/// macOS's program that asks launchd, which a sandboxed run does not start.
+pub const LAUNCHCTL: &str = "/bin/launchctl";
+
 /// One credential of this computer: what sluice calls it, and its paths,
 /// each as given and as it resolves.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -591,8 +594,12 @@ impl Kept {
             }
             return KEY_STORE_SERVICES.contains(&service).then_some(KEY_STORE);
         }
-        // The profile refuses no other program its start.
+        // The sandbox refuses one other program its start, `launchctl`,
+        // which takes nobody's rights.
         if refusal.operation.starts_with("process-exec") {
+            if refusal.target == LAUNCHCTL {
+                return None;
+            }
             return (!self.is_empty()).then_some(RIGHTS);
         }
         let target = Path::new(&refusal.target);
@@ -1436,6 +1443,7 @@ mod tests {
             ("mach-lookup", "com.example.other", None),
             ("mach-lookup", "com.apple.authd (xpc)", Some(RIGHTS)),
             ("process-exec*", "/usr/bin/sudo", Some(RIGHTS)),
+            ("process-exec*", LAUNCHCTL, None),
             (
                 "network-outbound",
                 "/private/tmp/com.apple.launchd.a1/Listeners",

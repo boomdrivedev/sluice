@@ -1379,6 +1379,204 @@ fn asks_the_services(test: &str) -> String {
     )
 }
 
+/// A job of launchd's that the test loads, idle until it is asked for, and
+/// takes away again by its label, so a test that fails leaves none. It writes
+/// one file, and starts on a message to its service and on two notifications.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+struct Job {
+    /// The domain of launchd that it stands in, and its label.
+    target: String,
+    label: String,
+    /// The file that it writes as it runs.
+    ran: PathBuf,
+}
+
+/// What no run may read of a [`Job`]: a word that its environment holds.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+const OF_A_JOB: &str = "made-by-a-test";
+
+#[cfg(all(feature = "tools", target_os = "macos"))]
+fn launchctl(args: &[&str]) -> std::process::Output {
+    std::process::Command::new("/bin/launchctl")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[cfg(all(feature = "tools", target_os = "macos"))]
+impl Job {
+    fn load(folder: &Path, domain: &str) -> Job {
+        let kind = domain.split('/').next().unwrap();
+        let label = format!("dev.sluice-test.{}.{kind}", std::process::id());
+        let ran = folder.join(format!("{kind}.ran"));
+        let text = format!(
+            "<plist version=\"1.0\"><dict>\
+             <key>Label</key><string>{label}</string>\
+             <key>LimitLoadToSessionType</key>\
+             <array><string>Aqua</string><string>Background</string></array>\
+             <key>ProgramArguments</key>\
+             <array><string>/usr/bin/touch</string><string>{ran}</string></array>\
+             <key>EnvironmentVariables</key>\
+             <dict><key>MADE_UP</key><string>{OF_A_JOB}</string></dict>\
+             <key>MachServices</key><dict><key>{label}.service</key><true/></dict>\
+             <key>LaunchEvents</key><dict>\
+             <key>com.apple.notifyd.matching</key><dict><key>posted</key>\
+             <dict><key>Notification</key><string>{label}.posted</string></dict></dict>\
+             </dict></dict></plist>",
+            ran = ran.display()
+        );
+        let plist = folder.join(format!("{label}.plist"));
+        std::fs::write(&plist, text).unwrap();
+        let job = Job {
+            target: format!("{domain}/{label}"),
+            label,
+            ran,
+        };
+        let loaded = launchctl(&["bootstrap", domain, &plist.to_string_lossy()]);
+        assert!(loaded.status.success(), "{domain}: {loaded:?}");
+        job
+    }
+
+    /// What launchd tells of it outside a run, its environment included.
+    fn told(&self) -> String {
+        let told = launchctl(&["print", &self.target]);
+        assert!(told.status.success(), "{told:?}");
+        String::from_utf8(told.stdout).unwrap()
+    }
+}
+
+#[cfg(all(feature = "tools", target_os = "macos"))]
+impl Drop for Job {
+    fn drop(&mut self) {
+        launchctl(&["bootout", &self.target]);
+    }
+}
+
+/// A sandboxed check finds neither the service of the job whose label
+/// `SLUICE_TEST_JOB` holds nor the services by which a job is started on a
+/// notification or registered, and finds another of the system's. It reads a
+/// process outside its run, the one that `SLUICE_TEST_OUTSIDE` names, as before.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+#[test]
+#[ignore = "a run asks it from inside its sandbox: `asks_the_services` starts it there"]
+fn a_check_finds_no_service_that_starts_a_job() {
+    let job = std::env::var("SLUICE_TEST_JOB").unwrap();
+    assert_eq!(looked_up("com.apple.cfprefsd.daemon"), 0);
+    let outside = std::env::var("SLUICE_TEST_OUTSIDE").unwrap();
+    assert!(sluice::protect::parent(outside.parse().unwrap()).is_some());
+    for service in [
+        &*format!("{job}.service"),
+        "com.apple.system.notification_center",
+        "com.apple.distributed_notifications@Uv3",
+        "com.apple.xpc.smd",
+    ] {
+        assert_eq!(looked_up(service), 1100, "{service}");
+    }
+}
+
+/// From inside the sandbox no job of the user's launchd starts and none is
+/// read, in the domain of their login and in their own, while the same goes
+/// from outside. launchd itself refuses to tell of a job and to start one the
+/// older way, whichever program asks, so the test asks under the run's own
+/// profile without the line that refuses `launchctl`. What a build needs goes
+/// on there: a compiler and its linker, a signature by no identity, git, and
+/// a read of a process outside the run
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
+#[cfg(all(feature = "tools", target_os = "macos"))]
+#[test]
+fn a_check_in_the_sandbox_starts_and_reads_no_job_of_launchd() {
+    support::in_kit(|kit| {
+        use crate::support::{moon_checks, run_to_its_end, Repo};
+        use sluice_seams::{Limits, Outcome};
+        let repo = Repo::new(&kit, "e2e-launchd");
+        let folder = std::fs::canonicalize(support::folder(&kit, "e2e-launchd-jobs")).unwrap();
+        sluice::credentials::prepare().unwrap();
+        let checks = moon_checks(&kit, &repo.dir().join(".git"));
+        let ran = |name: &str, cmd: &str| {
+            let mut req = run_request(&repo, name, command_tests(cmd, None));
+            req.limits = Limits {
+                executor: Some("sandbox".into()),
+                ..Limits::default()
+            };
+            let (run, report) = run_to_its_end(&checks, &req);
+            let dir = checks.runs().dir(&run.0);
+            let said = std::fs::read_to_string(dir.join("out.log")).unwrap();
+            assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{cmd}: {said}");
+            (dir, said)
+        };
+
+        let builds = "cd \"$SLUICE_TMP\" && echo 'int main(void) { return 0; }' > made.c \
+                      && /usr/bin/cc -o made made.c && /usr/bin/codesign -f -s - made && ./made \
+                      && git init -q made.git \
+                      && git -C made.git -c user.name=t -c user.email=t@example.com \
+                         commit -q --allow-empty -m made";
+        ran("builds", builds);
+
+        let user = nix::unistd::Uid::current();
+        let mut domains = vec![format!("user/{user}")];
+        // The other is there where the user is signed in at the screen.
+        let login = format!("gui/{user}");
+        if launchctl(&["print", &login]).status.success() {
+            domains.push(login);
+        }
+        for domain in &domains {
+            let kind = domain.split('/').next().unwrap();
+            let job = Job::load(&folder, domain);
+            assert!(job.told().contains(OF_A_JOB));
+            let (target, label) = (&job.target, &job.label);
+
+            // Each way to read it and to start it, from inside.
+            let reads = format!("! /bin/launchctl print {target}");
+            let (dir, said) = ran(&format!("{kind}-reads"), &reads);
+            assert!(!said.contains(OF_A_JOB), "{said}");
+            let starts = format!("! /bin/launchctl kickstart {target}");
+            ran(&format!("{kind}-starts"), &starts);
+            let finds = format!(
+                "SLUICE_TEST_JOB={label} SLUICE_TEST_OUTSIDE={} {}",
+                std::process::id(),
+                asks_the_services("a_check_finds_no_service_that_starts_a_job")
+            );
+            ran(&format!("{kind}-finds"), &finds);
+            let posts = format!("/usr/bin/notifyutil -p {label}.posted; true");
+            ran(&format!("{kind}-posts"), &posts);
+
+            // launchd's own refusal, with `launchctl` let start.
+            let profile = std::fs::read_to_string(dir.join("sandbox.sb")).unwrap();
+            let open: String = profile
+                .lines()
+                .filter(|l| !l.contains("(literal \"/bin/launchctl\")"))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            assert_ne!(open, profile);
+            for ask in [
+                vec!["print", target],
+                vec!["print", domain],
+                vec!["list", label],
+                vec!["start", label],
+            ] {
+                let asked = std::process::Command::new("/usr/bin/sandbox-exec")
+                    .args(["-p", &open, "/bin/launchctl"])
+                    .args(&ask)
+                    .output()
+                    .unwrap();
+                assert!(!asked.status.success(), "{ask:?}: {asked:?}");
+                let said = String::from_utf8_lossy(&asked.stdout);
+                assert!(!said.contains(OF_A_JOB), "{ask:?}: {said}");
+            }
+
+            // From outside it starts, and that start is its first.
+            assert!(!job.ran.exists());
+            assert!(launchctl(&["kickstart", target]).status.success());
+            while !job.ran.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let told = job.told();
+            assert!(told.lines().any(|l| l.trim() == "runs = 1"), "{told}");
+            assert_eq!(looked_up(&format!("{label}.service")), 0);
+        }
+    });
+}
+
 /// The folders and the file in which the person who runs the test keeps their
 /// own key stores, by the system's word and not the test's `HOME`.
 #[cfg(all(feature = "tools", target_os = "macos"))]

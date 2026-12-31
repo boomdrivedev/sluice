@@ -855,6 +855,73 @@ const SYSTEM_SOCKETS: [&str; 3] = [
     "/nix/var/nix/daemon-socket/socket",
 ];
 
+/// The names of the services that a sandboxed run finds, each a filter with
+/// why it stays open; it finds no other. Any other name can be a job's of the
+/// user's launchd, which starts the job on the first message.
+const SERVICES: [&str; 5] = [
+    // macOS's own: a compiler, its linker, a signature, a name lookup, a
+    // simulator and every program's own start ask them.
+    "(global-name-prefix \"com.apple.\")",
+    "(local-name-prefix \"com.apple.\")",
+    // The services inside an app's own bundle or a framework's, which are
+    // no job of the user's.
+    "(xpc-service-name-prefix \"\")",
+    // The two by which Chromium's own processes find each other, each name
+    // made by a browser that the run started and holding a process ID.
+    r#"(global-name-regex #"\.MachPortRendezvousServer\.[0-9]+$")"#,
+    r#"(global-name-regex #"^org\.chromium\.crashpad\.child_port_handshake\.[0-9]+\.")"#,
+];
+
+/// The two services of macOS's that pass on a notification, on which a job of
+/// launchd's can wait. Programs ask them as they start and go on without them,
+/// so they are refused with no report, which would stand beside every fail.
+const NOTIFICATIONS: [&str; 2] = [
+    "(global-name \"com.apple.system.notification_center\")",
+    "(global-name-prefix \"com.apple.distributed_notifications\")",
+];
+
+/// The service of macOS's that registers an app's jobs.
+const REGISTERS_JOBS: &str = "(global-name \"com.apple.xpc.smd\")";
+
+/// The rules that keep a sandboxed run from every job of the user's launchd,
+/// each refusal as `deny` writes it
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`). A job
+/// runs outside the sandbox with rights of its own, and what launchd tells
+/// of one holds its environment. `job-creation`, which the credentials'
+/// rules refuse, keeps a run from loading, stopping or changing one.
+///
+/// macOS's operation for a message to launchd, `mach-bootstrap`, refuses
+/// nothing by itself, and its filter by a message's number is for a program
+/// with an entitlement of Apple's. So each way is shut where it is asked:
+///
+/// - launchd starts a job by `kickstart` only for a program that holds an
+///   entitlement of Apple's. `launchctl` is the one that a run could start,
+///   and macOS ends a copy of it, so its path is all of it.
+/// - Before it tells of a job, or starts one the older way, launchd asks the
+///   sandbox of whoever asked, a program of any name, for
+///   `process-info-pidinfo` with no process named. The three rules after the
+///   refusal give back the read of every process, which names one.
+/// - A message to a job's service starts it, so a run finds [`SERVICES`]
+///   alone, and of macOS's own neither [`NOTIFICATIONS`] nor
+///   [`REGISTERS_JOBS`].
+fn launchd(deny: impl Fn(&str) -> String) -> String {
+    let mut p = deny(&format!(
+        "process-exec* (literal \"{}\")",
+        crate::credentials::LAUNCHCTL
+    ));
+    p.push_str(&deny("process-info-pidinfo"));
+    for whose in ["self", "pgrp", "others"] {
+        p.push_str(&format!("(allow process-info-pidinfo (target {whose}))\n"));
+    }
+    p.push_str(&deny("mach-lookup"));
+    p.push_str(&format!("(allow mach-lookup {})\n", SERVICES.join(" ")));
+    for service in NOTIFICATIONS {
+        p.push_str(&format!("(deny mach-lookup {service} (with no-report))\n"));
+    }
+    p.push_str(&deny(&format!("mach-lookup {REGISTERS_JOBS}")));
+    p
+}
+
 impl Role {
     fn token(&self) -> String {
         match self {
@@ -949,10 +1016,11 @@ impl Reach {
 /// own alone; and, whatever the network, the run's door, on which
 /// sluice's git hook asks,
 /// each of its sockets and the container engine's TCP addresses, by host and
-/// port.
+/// port; and no job of the user's launchd ([`launchd`]).
 ///
-/// Each refusal rule carries the run's mark, `(with message "<mark>")`, so
-/// the kernel's report of what it refused names the run; after the allowed
+/// Each refusal rule but those of the notifications carries the run's mark,
+/// `(with message "<mark>")`, so the kernel's report of what it refused names
+/// the run; after the allowed
 /// writes, a write to `/dev/dtracehelper`, which every program's loader is
 /// refused and goes on from and no check needs, is refused with no report.
 ///
@@ -1075,6 +1143,7 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
             );
         }
     }
+    p.push_str(&launchd(deny));
     // The last rule that matches decides, so these stand after every other.
     p.push_str(&reach.credentials.seatbelt(reach.mark.as_deref(), roles));
     if !roles {
@@ -6271,9 +6340,71 @@ mod tests {
         })
     }
 
+    /// Under each network, and in the profile of the copy of a run's files, a
+    /// sandboxed run is kept from every job of the user's launchd by the same
+    /// lines, which stand before the credentials' own: no service that these
+    /// open is one that those refuse. An open run's hold has none of them.
+    #[test]
+    fn a_runs_profile_keeps_it_from_each_job_of_launchd() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "launchd");
+            let place = host.place("a");
+            let kept = Kept::here(
+                &crate::instance::Instance::from_file(None, 4).unwrap(),
+                Path::new("/repo/.git"),
+            );
+            let lines = launchd(|what| format!("(deny {what})\n"));
+            for refused in [
+                "(deny process-exec* (literal \"/bin/launchctl\"))",
+                "(deny process-info-pidinfo)",
+                "(deny mach-lookup)",
+                "(deny mach-lookup (global-name \"com.apple.system.notification_center\") \
+                 (with no-report))",
+                "(deny mach-lookup (global-name-prefix \"com.apple.distributed_notifications\") \
+                 (with no-report))",
+                "(deny mach-lookup (global-name \"com.apple.xpc.smd\"))",
+            ] {
+                assert!(lines.lines().any(|l| l == refused), "{refused}: {lines}");
+            }
+            let (_, copy) = copy_request("sandbox", &[], &place.tmp, &kept);
+            let runs = [
+                None,
+                Some(Network::Allowed),
+                Some(Network::Localhost),
+                Some(Network::Denied),
+            ]
+            .map(|network| {
+                Reach {
+                    credentials: kept.clone(),
+                    ..sandbox_reach(
+                        &place,
+                        &sandbox(network, false),
+                        &[],
+                        &[],
+                        None,
+                        &[],
+                        Vec::new(),
+                        None,
+                    )
+                }
+                .profile()
+                .text
+            });
+            for text in runs.into_iter().chain(copy) {
+                let (_, after) = text.split_once(&lines).unwrap_or_else(|| panic!("{text}"));
+                assert!(
+                    after.contains("(deny mach-lookup (global-name \"com.apple.SecurityServer\"))"),
+                    "{text}"
+                );
+                assert!(!after.contains("(allow mach-lookup"), "{text}");
+            }
+            assert!(!kept.seatbelt(None, false).contains("launchctl"));
+        })
+    }
+
     /// Under each network, every refusal rule of a run's profile carries
-    /// the run's mark but the one for `/dev/dtracehelper`, which reports
-    /// nothing; two marks give one grant.
+    /// the run's mark but those for `/dev/dtracehelper` and for the services of
+    /// notifications, which report nothing; two marks give one grant.
     #[test]
     fn each_refusal_of_the_profile_carries_the_runs_mark() {
         crate::in_kit(|kit, _| {
@@ -6301,13 +6432,15 @@ mod tests {
                 };
                 let text = reach.profile().text;
                 let denies: Vec<&str> = text.lines().filter(|l| l.starts_with("(deny")).collect();
-                assert_eq!(denies.len(), 3, "{network:?}: {text}");
+                assert_eq!(denies.len(), 9, "{network:?}: {text}");
                 for d in denies {
                     if d.contains("/dev/dtracehelper") {
                         assert_eq!(
                             d,
                             "(deny file-write-data (literal \"/dev/dtracehelper\") (with no-report))"
                         );
+                    } else if NOTIFICATIONS.iter().any(|service| d.contains(service)) {
+                        assert!(d.ends_with(" (with no-report))"), "{network:?}: {d}");
                     } else {
                         assert!(
                             d.ends_with(&format!("(with message \"{mark}\"))")),
