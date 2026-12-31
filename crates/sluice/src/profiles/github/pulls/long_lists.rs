@@ -361,7 +361,8 @@ fn the_newest_run_of_a_name_decides_on_a_long_head() {
 /// Two pull requests into one branch, one with 183 checks and one with 5:
 /// the first costs one query more, and the second none of its own; a draft
 /// and a fork's, which decide nothing by their checks, cost none however
-/// many they have (`a-pull-request-is-read-again-only-once-it-moved`).
+/// many they have. The app's own name is read once for all of them, and no
+/// more in the next round (`a-pull-request-is-read-again-only-once-it-moved`).
 #[test]
 fn a_long_list_costs_its_own_pull_request_one_query() {
     crate::in_kit(|kit, _| {
@@ -384,8 +385,17 @@ fn a_long_list_costs_its_own_pull_request_one_query() {
         assert_eq!(read.len(), 4);
         assert_eq!(g.gh.queries(), 1);
         assert_eq!(g.gh.went_on(), [format!("PR_{}", g.n)]);
-        let reads = |r: &&fake::Request| r.method == "GET" && !r.path.ends_with("/installation");
-        assert_eq!(g.gh.requests()[from..].iter().filter(reads).count(), 0);
+        let reads = |from: usize| -> Vec<String> {
+            let asked = g.gh.requests().split_off(from);
+            let read = |r: &fake::Request| r.method == "GET" && !r.path.ends_with("/installation");
+            asked.into_iter().filter(read).map(|r| r.path).collect()
+        };
+        assert_eq!(reads(from), ["/app"], "the app's own name");
+        let from = g.gh.requests().len();
+        app.requests(&fake::repo(), "main").unwrap();
+        assert_eq!(g.gh.queries(), 2);
+        assert_eq!(g.gh.went_on().len(), 2, "the long list alone, once a round");
+        assert_eq!(reads(from), Vec::<String>::new());
     })
 }
 

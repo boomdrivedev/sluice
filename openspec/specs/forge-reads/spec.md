@@ -143,7 +143,7 @@ moved between two parts SHALL be left for the next round.
 
 #### Scenario: More checks than the query gives
 - **WHEN** main has two open pull requests, one with 183 checks on its head and one with 5
-- **THEN** the first costs one query more, and the second none of its own
+- **THEN** the first costs one query more, and the second none of its own; and the app's own name is read once in the process, for no pull request and no round again
 
 #### Scenario: A condition behind many checks
 - **WHEN** another system passed `qa/approved` on a head behind 120 other checks
