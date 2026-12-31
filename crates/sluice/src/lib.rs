@@ -5057,7 +5057,15 @@ pub fn wait_step(
             )?;
             Ok(WaitStepped::Ended(code))
         }
-        Resolved::Follow(read) => Ok(WaitStepped::Follow(own, read)),
+        Resolved::Follow(read) => {
+            // Said as the wait begins: the branch can have trusted this
+            // computer at the submit, and trust it no more. A wait that goes
+            // on from a submit had it said there.
+            if ask.own.is_none() {
+                warn(s.warns_untrusted(&read.branch), json, out)?;
+            }
+            Ok(WaitStepped::Follow(own, read))
+        }
         // Withdrawn, while its pull request carries its work: the wait
         // follows the request for it
         // (`a-wait-reports-its-own-submissions-end-and-never-anothers`).
@@ -7511,7 +7519,16 @@ pub enum Submitted {
 /// branch, once for the act; under `--json` on stderr.
 fn warn_of_branch(s: &Sluice<'_>, branch: &str, json: bool, out: &mut dyn Write) -> Result<()> {
     let untrusted = s.warns_untrusted(branch);
-    for w in s.names_no_push(branch).into_iter().chain(untrusted) {
+    warn(
+        s.names_no_push(branch).into_iter().chain(untrusted),
+        json,
+        out,
+    )
+}
+
+/// Say each of `warnings`; under `--json` on stderr.
+fn warn(warnings: impl IntoIterator<Item = String>, json: bool, out: &mut dyn Write) -> Result<()> {
+    for w in warnings {
         match json {
             true => telemetry::warn(&format!("sluice: warning: {w}")),
             false => writeln!(out, "warning: {w}")?,

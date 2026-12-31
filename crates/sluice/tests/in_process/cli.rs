@@ -4316,6 +4316,51 @@ fn a_submit_asked_again_names_the_signer_that_nobody_trusts_again() {
     assert!(said.contains("signs as new"), "{out}");
 }
 
+/// The trust goes after the submit: `main` trusted `box` when its work was
+/// queued, and its settings then trust `other` alone. Status and a wait that
+/// begins after that name the signer and the lines, under `--json` too.
+#[test]
+fn a_trust_lost_after_the_submit_is_named_by_status_and_wait() {
+    let f = trusts_box("");
+    f.world.be_host("b");
+    f.world.signs_as("box");
+    let (_, out) = sluice_signing(&f, Some("box"), &["step", "main"]);
+    assert!(!out.contains("untrusted"), "it leads: {out}");
+    work_on_main(&f);
+    let submit = ["submit", "main", "--worktree", "unit/a", "--no-wait"];
+    let (code, out) = sluice_signing(&f, Some("box"), &submit);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("signs as"), "trusted yet: {out}");
+    let policy = "[tests]\nrunner = \"fake\"\n\n[branches.main]\nrequire = []\n\
+                  trust = [\"other\"]\nremote = \"origin\"\n\
+                  \n[signers.other]\nssh = \"other ssh-ed25519 BBBB\"\n";
+    f.world.hand_commit("main", &[(POLICY_PATH, Some(policy))]);
+
+    let words = "This computer signs as box, which main does not trust";
+    let (code, out) = sluice_signing(&f, Some("box"), &["status", "main"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(words), "{out}");
+    let row = out.lines().find(|l| l.contains("#1 ")).expect("its row");
+    assert!(
+        row.contains("waits for a computer that main trusts"),
+        "{row}"
+    );
+    let wait = ["wait", "main", "--worktree", "unit/a", "--timeout", "3s"];
+    let (code, out) = sluice_signing(&f, Some("box"), &wait);
+    assert_eq!(code, sluice::WAITING, "{out}");
+    assert_eq!(out.matches(words).count(), 1, "{out}");
+    assert!(
+        out.contains("trust = [\"other\", \"box\"]"),
+        "the line to add: {out}"
+    );
+    // The document stands alone on stdout; stderr has the words.
+    let json_too = [&wait[..], &["--json"]].concat();
+    let mut out = String::new();
+    let err = stderr_said(|| out = sluice_signing(&f, Some("box"), &json_too).1);
+    assert_eq!(json(&out)["state"], "queued", "{out}");
+    assert_eq!(err.matches(words).count(), 1, "{err}");
+}
+
 /// Only what is missing is named: a table that the branch's trust does not
 /// list, a key that the table does not list, and no signer at all.
 #[test]
@@ -8328,7 +8373,8 @@ fn pulls_setup() -> Fakes {
     f
 }
 
-/// `sluice <args>` over the fakes, its pull requests from `pulls`.
+/// `sluice <args>` over the fakes, its pull requests from `pulls`, on a host
+/// that signs as `a`, which [`pulls_setup`] trusts.
 fn sluice_pulls(
     f: &Fakes,
     pulls: &dyn sluice::PullRequests,
@@ -8337,7 +8383,13 @@ fn sluice_pulls(
 ) -> (i32, String) {
     let cli = Cli::try_parse_from(std::iter::once("sluice").chain(args.iter().copied())).unwrap();
     let mut out = Vec::new();
-    let host = support::FakeHost::new(f.world.clone(), 0);
+    let host = support::FakeHost {
+        peer: sluice_core::Peer {
+            signer: Some("a".into()),
+            ..sluice_core::Peer::default()
+        },
+        ..support::FakeHost::new(f.world.clone(), 0)
+    };
     let code =
         settled(|| run(cli, f.seams(), &host, &(), pulls, &f.clock, pause, &mut out)).unwrap();
     (code, String::from_utf8(out).unwrap())

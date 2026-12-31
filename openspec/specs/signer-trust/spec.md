@@ -35,8 +35,8 @@ name SHALL prove nothing
 
 ### Requirement: A computer that nobody trusts says so
 
-While no computer that a branch trusts leads it, submit, status and step
-SHALL say on an untrusted computer which signer it signs as and what is
+While no computer that a branch trusts leads it, submit, status, step and
+a wait as it begins SHALL say on an untrusted computer which signer it signs as and what is
 missing: its table, its key or its place in `trust`. They SHALL give each
 line to add whole, with the key's public half alone, and say that a person
 pushes it straight to the remote. They SHALL refuse nothing for it
@@ -51,6 +51,15 @@ pushes it straight to the remote. They SHALL refuse nothing for it
   the status says at the submission that it waits for a computer that `main`
   trusts
   (`a_signer_that_nobody_trusts_is_named_by_submit_status_and_step` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+#### Scenario: Trust lost after the submit
+
+- **WHEN** `main` trusted `box` as its work was queued, its settings then
+  trust `other` alone, nobody else leads it, and the computer that signs as
+  `box` runs `sluice status main` or `sluice wait main`
+- **THEN** each names `box` and the lines to add, and the wait says it once
+  (`a_trust_lost_after_the_submit_is_named_by_status_and_wait` in
   `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: Asked again
