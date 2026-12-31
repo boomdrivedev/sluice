@@ -268,7 +268,7 @@ order, or none (125).
 
 #### Scenario: No subject for any
 - **WHEN** an agent runs `sluice submit bolt/x --no-wait --worktree ../a --worktree ../b`
-- **THEN** two submissions are queued with no subject, each named by its branch when it lands
+- **THEN** two submissions are queued, each titled by the first line of its own last commit
 
 ### Requirement: Under pull requests each request is titled by its own subject
 To a branch that takes pull requests, each pull request the act opens

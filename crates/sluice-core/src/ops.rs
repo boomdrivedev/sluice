@@ -66,7 +66,8 @@ pub struct SubmitRequest {
     pub branch: String,
     pub after: Vec<u64>,
     pub priority: i64,
-    /// The submitter's words for what lands.
+    /// The submitter's words for what lands; with none, a worktree's last
+    /// commit titles it.
     pub subject: Option<String>,
     /// The `TRACEPARENT` of the context the submit was started under,
     /// which its submission keeps
@@ -88,7 +89,8 @@ pub struct GroupRequest {
     /// Every submission of the act lands after these, alike.
     pub after: Vec<u64>,
     pub priority: i64,
-    /// Each head's subject, in the heads' order, or none.
+    /// Each head's subject, in the heads' order, or none, where each
+    /// worktree's last commit titles its own.
     pub subjects: Vec<String>,
     /// The `TRACEPARENT` of the context the submit was started under,
     /// which each submission of the act keeps alike.
@@ -900,6 +902,20 @@ impl Sluice<'_> {
         Ok(Err(kept_moving(req)))
     }
 
+    /// The first line of the message of `head`, which titles a worktree's
+    /// submission that was given no title. A branch that sluice lands on keeps
+    /// its name: its last commit is one landing of all that it holds.
+    /// None where the line is empty or can not be read, so that no title
+    /// refuses a submit.
+    fn last_line(&self, head: &Rev) -> Option<String> {
+        let message = self.seams.branch.message(head);
+        let message = message.inspect_err(|e| {
+            debug!("the message of {head} could not be read for a title: {e:#}");
+        });
+        let line = message.ok()?.lines().next()?.trim().to_owned();
+        Some(line).filter(|line| !line.is_empty())
+    }
+
     /// The submission `id` of `branch`, live or finished, which an earlier
     /// delivery of the same submit made.
     fn accepted_before(&self, branch: &str, id: u64) -> Result<Accepted> {
@@ -1058,6 +1074,9 @@ impl Sluice<'_> {
         for (head, named) in submit.heads.iter_mut().zip(&named) {
             if !named {
                 head.submitted = self.submitted_head(&head.session)?;
+                if head.subject.is_none() && !head.submitted.from_remote {
+                    head.subject = self.last_line(&head.submitted.head);
+                }
             }
         }
         // Each head's own settings are read, and each place's runner is
@@ -3084,7 +3103,7 @@ mod tests {
         }
 
         fn message(&self, _: &Rev) -> Result<String> {
-            unreachable!("a submit reads no commit's message")
+            Ok(String::new())
         }
 
         fn lacked(&self, _: &Rev, _: &Rev) -> Result<Vec<Rev>> {

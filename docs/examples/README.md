@@ -111,7 +111,8 @@ Every result records which executor ran it and what it held.
 ### `[landing]`
 
 `subject` is the first line of a landing commit: `{id}` the submission,
-`{from}` the submit's subject, or the agent's branch with none, `{agent}`,
+`{from}` the submit's subject, or with none the first line of the work's last
+commit, `{agent}`,
 `{to}` the branch landed on. The default is the conventional
 `chore(land): #{id} {from}`. Under it, a subject that is a Conventional
 Commit, such as `feat: a place keeps its launch`, is the first line whole, and

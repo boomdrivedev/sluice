@@ -1109,9 +1109,10 @@ impl World {
     }
 
     /// A session's work: a commit on `on` changing `changes` (`None`
-    /// deletes).
+    /// deletes). The first line of its message is empty, so it titles no
+    /// submission, which its branch then names.
     pub fn work(&self, on: &Rev, changes: &[(&str, Option<&str>)]) -> Rev {
-        self.work_saying(on, changes, &format!("work {changes:?}"))
+        self.work_saying(on, changes, &format!("\n\nwork {changes:?}"))
     }
 
     /// [`World::work`], its commit's message `message`.

@@ -1517,9 +1517,69 @@ fn a_conventional_subject_is_its_landings_first_line() {
 }
 
 /// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`:
-/// with no subject, a landing commit is named by its branch.
+/// with no subject, a submission is titled by the first line of its last
+/// commit, as its landing commit and its status then are. Asked again, it is
+/// the same submission, and a subject given is kept.
 #[test]
-fn with_no_subject_a_landing_is_named_by_its_branch() {
+fn with_no_subject_a_submission_is_titled_by_its_last_commit() {
+    let f = setup();
+    let first = f.world.work_saying(
+        &f.world.tip(BRANCH),
+        &[("tests/t_cards.py", Some("x"))],
+        "test: read a card",
+    );
+    let message = "Review the cards in one batch\n\nEach card alone took a minute.\n";
+    let changes = [("tests/t_cards.py", Some("y"))];
+    let head = f.world.work_saying(&first, &changes, message);
+    f.world.session("unit/review", "agent", &head);
+    let submit = ["submit", BRANCH, "--worktree", "unit/review", "--no-wait"];
+    for _ in 0..2 {
+        let (code, out) = sluice(&f, &submit);
+        assert_eq!(code, LANDED, "{out}");
+    }
+    let (_, status) = sluice(&f, &["status", BRANCH, "--json"]);
+    let submissions = json(&status)["submissions"].clone();
+    assert_eq!(
+        submissions.as_array().map(Vec::len),
+        Some(1),
+        "{submissions}"
+    );
+    assert_eq!(submissions[0]["subject"], "Review the cards in one batch");
+
+    let (code, out) = sluice(&f, &submit[..4]);
+    assert_eq!(code, LANDED, "{out}");
+    let m = landing_message(&f, 1);
+    let named = "chore(land): #1 Review the cards in one batch";
+    assert_eq!(m.lines().next(), Some(named));
+
+    f.world.session(
+        "unit/given",
+        "agent",
+        &f.world.work_saying(
+            &f.world.tip(BRANCH),
+            &[("tests/t_other.py", Some("x"))],
+            "test: another",
+        ),
+    );
+    let given = [
+        "submit",
+        BRANCH,
+        "--worktree",
+        "unit/given",
+        "--subject",
+        "Its own words",
+    ];
+    let (code, out) = sluice(&f, &given);
+    assert_eq!(code, LANDED, "{out}");
+    let m = landing_message(&f, 2);
+    assert_eq!(m.lines().next(), Some("chore(land): #2 Its own words"));
+}
+
+/// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`:
+/// with no subject and no first line of its last commit, a landing commit is
+/// named by its branch.
+#[test]
+fn with_no_subject_and_no_commits_line_a_landing_is_named_by_its_branch() {
     let f = setup();
     work(
         &f,

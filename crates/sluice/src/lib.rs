@@ -503,6 +503,8 @@ pub enum Command {
         /// One line saying what lands: the title of the pull request this
         /// submit opens, or of one it opened before, and the name of its
         /// landing; with several worktrees, once for each, in their order.
+        /// With none, a landing with no pull request is named by the first
+        /// line of the worktree's last commit.
         #[arg(long, value_name = "TEXT", conflicts_with_all = ["check", "status"])]
         subject: Vec<String>,
         /// The drive the submission's work belongs to, as its caller names
