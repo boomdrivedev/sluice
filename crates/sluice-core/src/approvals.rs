@@ -12,15 +12,19 @@
 //! `approvers`, or any member where the branch names none. Each approver
 //! counts once, however many approvals of the head they give, and a
 //! submission waits until the approvers counted number the gate's
-//! `approvals`.
+//! `approvals`. Where nothing reads approvals none can come, so a submission
+//! to such a branch is refused, and its status says why nothing lands.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use sluice_seams::{Approvals, Rev};
 
 use crate::deliveries::LOCAL;
-use crate::policy::{Promotion, Rules};
+use crate::ops::SubmitRefusal;
+use crate::policy::{Promotion, Rules, POLICY_PATH};
 use crate::records::{State, Submission};
+use crate::settings::{past_the_queue, Kept};
+use crate::Sluice;
 
 /// Whether a submission in `state` is in its branch's queue on its way to
 /// the gate: queued, waiting on its `after`, under test, or passed and
@@ -79,6 +83,63 @@ pub(crate) fn awaiting_of<'a>(
         }
     }
     Ok(awaiting)
+}
+
+/// That the gate `rules` of `of`, a branch or a pattern of them, asks for
+/// approvals that nothing reads, with the policy's line.
+fn nothing_reads(of: &str, rules: &Rules) -> String {
+    let line = rules.policy_line.map(|line| format!(" line {line}"));
+    format!(
+        "nothing reads approvals yet, so nothing can land here: {of}'s policy is \"manual\" \
+         ({POLICY_PATH}{})",
+        line.unwrap_or_default()
+    )
+}
+
+impl Sluice<'_> {
+    /// Why nothing can land on `branch`, whose gate is `rules`, and the way
+    /// out, where the gate asks for approvals and nothing reads them. No queue
+    /// can land the mend: the gate is read from the branch's own revision
+    /// (`a-branchs-gate-is-read-from-its-current-revision`).
+    pub(crate) fn never_approved(&self, branch: &str, rules: &Rules) -> Option<String> {
+        if rules.policy == Promotion::Auto || self.seams.approvals.reads() {
+            return None;
+        }
+        let kept = match &rules.remote {
+            Some(remote) => Kept::On(remote),
+            None => Kept::Here,
+        };
+        Some(format!(
+            "{}; set policy = \"auto\" there: {}",
+            nothing_reads(branch, rules),
+            past_the_queue(branch, kept)
+        ))
+    }
+
+    /// Refuses a submission to `branch`, whose revision is `tip`, where its
+    /// gate asks for approvals and nothing reads them, so that it does not
+    /// wait for ever. Writes nothing.
+    pub fn check_approvals(
+        &self,
+        branch: &str,
+        tip: &Rev,
+    ) -> anyhow::Result<Result<(), SubmitRefusal>> {
+        let rules = self.rules_in_force(branch, tip)?;
+        let why = rules.and_then(|rules| self.never_approved(branch, &rules));
+        Ok(why.map_or(Ok(()), |why| Err(SubmitRefusal::NeverApproved(why))))
+    }
+
+    /// The warning of the settings check for each table of the policy at
+    /// `rev` whose gate asks for approvals, where nothing reads them. It
+    /// refuses nothing: only a submission to such a branch is.
+    pub(crate) fn warns_never_approved(&self, rev: &Rev) -> anyhow::Result<Vec<String>> {
+        if self.seams.approvals.reads() {
+            return Ok(Vec::new());
+        }
+        let tables = self.policy_at(rev)?.map(|p| p.branches).unwrap_or_default();
+        let manual = tables.iter().filter(|(_, r)| r.policy == Promotion::Manual);
+        Ok(manual.map(|(of, rules)| nothing_reads(of, rules)).collect())
+    }
 }
 
 #[cfg(test)]

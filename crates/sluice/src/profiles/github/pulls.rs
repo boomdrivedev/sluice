@@ -3652,7 +3652,7 @@ fn refusal_word(r: &SubmitRefusal) -> String {
             "the name of its branch has more than {} characters",
             sluice_core::ops::BRANCH_NAME
         ),
-        SubmitRefusal::Unfit(why) => why.clone(),
+        SubmitRefusal::Unfit(why) | SubmitRefusal::NeverApproved(why) => why.clone(),
         SubmitRefusal::NotManaged => "no [branches] table names its branch".into(),
         SubmitRefusal::KeptMoving => "its branch moved each time that it was read".into(),
         SubmitRefusal::UnknownAfter(_) => "it names an unknown submission".into(),
@@ -5866,6 +5866,10 @@ impl Pulls {
         let (Some(t), true) = (target, refused.is_empty()) else {
             return Ok(Err(GroupRefused::Worktrees(refused)));
         };
+        if let Err(why) = s.check_approvals(branch, &t.tip)? {
+            let of = heads.iter().map(|h| (h.name().to_string(), why.clone()));
+            return Ok(Err(GroupRefused::Worktrees(of.collect())));
+        }
         // A branch sluice lands on is asked for as its remote holds it, and
         // nothing is pushed; only a branch it lands on nowhere is. A branch
         // named was read so already.

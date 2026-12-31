@@ -3443,6 +3443,10 @@ pub trait Approvals {
     /// the host's copy of the ledger holds for its approver. Fails, saying
     /// why, where it cannot read them.
     fn approvals(&self, drive: &str, artifact: &str) -> Result<Vec<Approval>>;
+
+    /// Whether anything reads approvals here at all. Where nothing does, no
+    /// approval can ever come, and work that asks for one is refused.
+    fn reads(&self) -> bool;
 }
 
 /// One approval that a reader verified, as its own record holds it: the
@@ -3464,6 +3468,10 @@ impl<T: Approvals + ?Sized> Approvals for &T {
     fn approvals(&self, drive: &str, artifact: &str) -> Result<Vec<Approval>> {
         (**self).approvals(drive, artifact)
     }
+
+    fn reads(&self) -> bool {
+        (**self).reads()
+    }
 }
 
 /// The approvals of a host that reads none. Each read fails, saying so,
@@ -3478,6 +3486,10 @@ pub const NO_APPROVALS: &str = "this host reads no approvals";
 impl Approvals for NoApprovals {
     fn approvals(&self, _drive: &str, _artifact: &str) -> Result<Vec<Approval>> {
         anyhow::bail!(NO_APPROVALS)
+    }
+
+    fn reads(&self) -> bool {
+        false
     }
 }
 
@@ -4521,6 +4533,7 @@ mod tests {
             assert_eq!(said.to_string(), "this host reads no approvals");
         }
         let by_ref: &dyn Approvals = &NoApprovals;
+        assert!(!(&by_ref).reads());
         assert_eq!(
             (&by_ref).approvals("local", "abc").unwrap_err().to_string(),
             NO_APPROVALS

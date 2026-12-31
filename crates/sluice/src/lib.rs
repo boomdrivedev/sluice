@@ -4015,7 +4015,9 @@ fn refusal(
             branch.chars().count(),
             sluice_core::ops::BRANCH_NAME
         ),
-        SubmitRefusal::Unfit(why) => format!("refused: {why}"),
+        SubmitRefusal::Unfit(why) | SubmitRefusal::NeverApproved(why) => {
+            format!("refused: {why}")
+        }
         SubmitRefusal::NotManaged => {
             format!("refused: no [branches] table in .config/sluice.toml on {branch} names it")
         }
@@ -4118,7 +4120,9 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
         SubmitRefusal::ToItself => vec![],
         SubmitRefusal::NotLandedOn => vec!["sluice overview".into()],
         SubmitRefusal::NamedTwice(_) => vec![],
-        SubmitRefusal::KeptOut(_) => vec![format!("sluice status {branch}")],
+        SubmitRefusal::KeptOut(_) | SubmitRefusal::NeverApproved(_) => {
+            vec![format!("sluice status {branch}")]
+        }
         SubmitRefusal::Led(holder) => {
             vec![format!(
                 "sluice branch lead {branch} --from {}",

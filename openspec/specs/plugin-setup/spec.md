@@ -775,3 +775,15 @@ key.
 - **WHEN** the policy's `[branches.main]` writes `required`
 - **THEN** the read-back says the gate's word is `require` and offers
   to rename the key before committing
+
+### Requirement: The read-back says that nothing can land on a manual branch
+
+While nothing reads approvals, the read-back SHALL say of each branch
+whose `policy` is `"manual"` that nothing can land there, and offer
+`policy = "auto"` before the policy is committed.
+
+#### Scenario: Nothing reads approvals
+
+- **WHEN** the policy has `[branches.main]` with `policy = "manual"`
+- **THEN** the read-back says that nothing reads approvals yet, so
+  nothing can land on `main`, and offers to set its policy to `"auto"`

@@ -421,6 +421,9 @@ pub struct Rules {
     /// `policy`: auto, or manual, where a submission waits for an approval
     /// of its head.
     pub policy: Promotion,
+    /// The line of `.config/sluice.toml` that `policy` is written on; `None`
+    /// where the table writes none.
+    pub policy_line: Option<usize>,
     /// `approvers`: the member ids whose approval the gate counts; empty
     /// for any member of the drive (`approver@1740f16fe7e9`). Read under
     /// an auto policy too, where they approve a bolt whose own policy is
@@ -707,6 +710,7 @@ impl Default for Rules {
             require_lines: Vec::new(),
             after_merge: Vec::new(),
             policy: Promotion::Auto,
+            policy_line: None,
             approvers: Vec::new(),
             approvals: 1,
             parallel: 4,
@@ -821,7 +825,8 @@ struct RulesForm {
     /// The gate's old word for `require`, read as it with a warning.
     required: Option<Vec<toml::Spanned<String>>>,
     after_merge: Option<Vec<String>>,
-    policy: Option<String>,
+    /// With where it is written, so what is said of it can name its line.
+    policy: Option<toml::Spanned<String>>,
     approvers: Option<Vec<String>>,
     approvals: Option<i64>,
     parallel: Option<i64>,
@@ -1256,7 +1261,8 @@ impl Policy {
                 }
                 (None, None) => Vec::new(),
             };
-            let policy = match r.policy.as_deref() {
+            let policy_line = r.policy.as_ref().map(|p| line_at(text, p.span().start));
+            let policy = match r.policy.as_ref().map(|p| p.get_ref().as_str()) {
                 None | Some("auto") => Promotion::Auto,
                 Some("manual") => Promotion::Manual,
                 Some(other) => {
@@ -1313,6 +1319,7 @@ impl Policy {
                     require_lines,
                     after_merge,
                     policy,
+                    policy_line,
                     approvers,
                     approvals,
                     parallel,

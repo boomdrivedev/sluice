@@ -238,6 +238,10 @@ pub enum SubmitRefusal {
     /// Its own work changes these workflows, and this computer's access to the
     /// repository may not ([`crate::workflows::BARRED`]).
     Workflows(Vec<String>),
+    /// The branch's gate asks for approvals and nothing reads them, so the
+    /// submission would wait for ever: these words name the branch, the
+    /// policy's line and the way out.
+    NeverApproved(String),
     /// The place is on no branch.
     Detached,
     NoBranch,
@@ -1069,6 +1073,11 @@ impl Sluice<'_> {
         let Some(tip) = submit.read.tip.clone() else {
             bail!("{} has no revision", req.branch);
         };
+        if let Err(why) = self.check_approvals(&req.branch, &tip)? {
+            let heads = submit.heads.iter();
+            let refused = heads.map(|h| (h.name.clone(), why.clone()));
+            return Ok(Some(Err(refused.collect())));
+        }
         // From a worktree on a branch sluice lands on, the remote's revision
         // of it; a branch named, as it was read.
         for (head, named) in submit.heads.iter_mut().zip(&named) {
@@ -1352,9 +1361,25 @@ impl Sluice<'_> {
     /// no refusal but a warning, since the submission waits on the branch
     /// (`a-branch-already-naming-a-check-nothing-gives-blames-no-one`).
     /// Since the head may lack what the branch has landed, it is read beside
-    /// the revision it was cut from too, which no round's reading is.
-    /// Writes nothing.
+    /// the revision it was cut from too, which no round's reading is. A
+    /// table of the head that asks for approvals which nothing reads is a
+    /// warning too. Writes nothing.
     pub fn check_settings(
+        &self,
+        session: &Session,
+        head: &Rev,
+        branch: &str,
+        tip: &Rev,
+    ) -> Result<std::result::Result<Vec<String>, SubmitRefusal>> {
+        let mut read = self.check_tree(session, head, branch, tip)?;
+        if let Ok(warnings) = &mut read {
+            warnings.extend(self.warns_never_approved(head)?);
+        }
+        Ok(read)
+    }
+
+    /// [`Sluice::check_settings`] of what a round's settings check reads.
+    fn check_tree(
         &self,
         session: &Session,
         head: &Rev,
@@ -2446,6 +2471,8 @@ impl Sluice<'_> {
             }
             warnings.extend(crate::settings::left_no_place(branch, policy, &checks));
         }
+        let lands = rules.as_ref().filter(|_| !gone);
+        warnings.extend(lands.and_then(|r| self.never_approved(branch, r)));
         warnings.extend(policy.map(|p| p.warnings).unwrap_or_default());
         warnings.extend(kept_out.iter().map(|t| kept_out_warning(branch, t)));
         warnings.extend(self.take_waits(&line, rules.as_ref()));

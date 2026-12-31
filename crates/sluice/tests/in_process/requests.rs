@@ -8690,6 +8690,30 @@ fn submit_refuses_a_gate_requiring_a_task_kept_out_of_ci() {
     });
 }
 
+/// satisfies: branch-gate, "A manual branch that takes pull requests": where
+/// nothing reads approvals, a submit to a manual branch is refused before
+/// anything is pushed, and opens no pull request.
+#[test]
+fn submit_to_a_manual_branch_that_nothing_approves_opens_no_request() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::with_lines(&kit, "", "policy = \"manual\"\n");
+        g.f.approvals.unbound();
+        let w = g.session("asks", &[("a.txt", "a\n")]);
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        assert!(
+            said.starts_with(
+                "refused: nothing reads approvals yet, so nothing can land here: main's policy \
+                 is \"manual\" (.config/sluice.toml line 15); set policy = \"auto\" there: no \
+                 queue can land the mend; whoever the rules of origin let push to main"
+            ),
+            "{said}"
+        );
+        assert_eq!(g.pushed("unit/asks"), None);
+        assert!(g.forge.held().unwrap().pulls.is_empty());
+    });
+}
+
 /// `main` takes pull requests, and this host's `bolt/x` stands two landings
 /// behind GitHub's. `sluice submit main --head bolt/x` opens the request
 /// from `bolt/x` into `main`, ready, titled `bolt/x`, at GitHub's revision;

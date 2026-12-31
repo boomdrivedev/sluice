@@ -45,6 +45,7 @@ use sluice_seams::{
     Session, SessionPlace, Setting, Settings, SettingsRefusal, Signed, SignedRun, Snapshot, Source,
     StartFailed, State, Stopped, StoreCommit, StoreEvent, Submitter, Taken, TaskLog, TaskProgress,
     TaskResult, TaskState, Tests, Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written,
+    NO_APPROVALS,
 };
 
 thread_local! {
@@ -845,6 +846,8 @@ struct Inner {
     approvals: BTreeMap<(String, String), Vec<Approval>>,
     /// The words each read of the approvals fails with, while set.
     approvals_unread: Option<String>,
+    /// Nothing reads approvals here ([`FakeApprovals::unbound`]).
+    approvals_unbound: bool,
     // the list of quarantined tests
     /// The repository's list, a row for each test on it.
     quarantine: Vec<sluice_seams::QuarantineRow>,
@@ -4570,6 +4573,12 @@ impl FakeApprovals {
     pub fn unread(&self, why: Option<&str>) {
         self.0 .0.locked().approvals_unread = why.map(str::to_string);
     }
+
+    /// Nothing reads approvals from now, as where a build binds no reader.
+    pub fn unbound(&self) {
+        self.unread(Some(NO_APPROVALS));
+        self.0 .0.locked().approvals_unbound = true;
+    }
 }
 
 impl Approvals for FakeApprovals {
@@ -4583,6 +4592,10 @@ impl Approvals for FakeApprovals {
             .get(&(drive.into(), artifact.into()))
             .cloned()
             .unwrap_or_default())
+    }
+
+    fn reads(&self) -> bool {
+        !self.0 .0.locked().approvals_unbound
     }
 }
 

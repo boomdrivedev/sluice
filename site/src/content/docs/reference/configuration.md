@@ -1029,9 +1029,13 @@ counts, such as one by an approver the branch no longer names, waits
 again, untested, and its combination is dropped.
 
 Approvals are Rollway's: a member approves a head in Rollway, signed with
-their own key, and sluice checks that signature. A host that reads no
-approvals holds every submission to a manual branch, and `sluice status`
-says so. When a round can't read the approvals, it starts, drops and
+their own key, and sluice checks that signature. Nothing reads approvals
+yet, so nothing can land on a manual branch: `sluice submit` refuses each
+submission to one, and `sluice status` warns of it, both with the line of
+`.config/sluice.toml` that sets the policy. Work whose own policy sets any
+branch to `"manual"` is taken with a warning.
+
+When a round can't read the approvals, it starts, drops and
 lands nothing on the branch, and `sluice status` says why.
 
 The policy is read from the branch, so a submission that sets `policy`

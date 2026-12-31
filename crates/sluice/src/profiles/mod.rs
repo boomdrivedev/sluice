@@ -461,9 +461,9 @@ impl Bound {
             driver: &self.driver,
             state: &*self.state,
             deliveries: &*self.deliveries,
-            // No reader of Rollway's approvals is bound yet: every process
-            // reads none, so a manual branch's submissions wait and
-            // `sluice status` says why (design.md D5).
+            // No reader of approvals is bound yet: every process reads none,
+            // so a submission to a manual branch is refused, and the settings
+            // check and `sluice status` say why.
             approvals: &sluice_seams::NoApprovals,
             quarantine: &*self.quarantine,
         }

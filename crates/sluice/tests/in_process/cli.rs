@@ -16532,6 +16532,109 @@ fn a_submit_to_a_branch_with_no_push_is_warned() {
     }
 }
 
+/// What a branch whose policy asks for approvals that nothing reads says, with
+/// the policy's line and the way out.
+fn asks_for_what_nothing_reads(branch: &str, line: usize) -> String {
+    format!(
+        "nothing reads approvals yet, so nothing can land here: {branch}'s policy is \"manual\" \
+         (.config/sluice.toml line {line}); set policy = \"auto\" there: no queue can land the \
+         mend; whoever keeps this repository moves {branch} to the mend past the queue: sluice \
+         protect --remove && git update-ref refs/heads/{branch} <commit> && sluice protect"
+    )
+}
+
+/// satisfies: branch-gate, "A submission that nothing could approve": a submit
+/// to a manual branch where nothing reads approvals exits 2 with why, the
+/// branch, the policy's line and the way out, and queues nothing. Where they
+/// are read, it is taken.
+#[test]
+fn a_submit_to_a_manual_branch_is_refused_where_nothing_reads_approvals() {
+    let manual = format!("{POLICY}policy = \"manual\"\n");
+    let f = Fakes::new();
+    f.world
+        .init(BRANCH, &[(POLICY_PATH, &manual), ("lib", "1")]);
+    f.approvals.unbound();
+    work(&f, "unit/a", "agent", &[("lib", Some("2"))]);
+    let submit = ["submit", BRANCH, "--worktree", "unit/a", "--no-wait"];
+    let why = asks_for_what_nothing_reads(BRANCH, 5);
+    let (code, out) = sluice(&f, &submit);
+    assert_eq!((code, out), (CONFLICT, format!("refused: {why}\n")));
+
+    let (code, out) = sluice(&f, &[&submit[..], &["--json"]].concat());
+    assert_eq!(code, CONFLICT, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["error"]["kind"], "refused");
+    assert_eq!(v["error"]["message"], why);
+    let (_, status) = sluice(&f, &["status", BRANCH, "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(v["submissions"], serde_json::json!([]), "{status}");
+
+    let f = Fakes::new();
+    f.world
+        .init(BRANCH, &[(POLICY_PATH, &manual), ("lib", "1")]);
+    work(&f, "unit/a", "agent", &[("lib", Some("2"))]);
+    let (code, out) = sluice(&f, &submit);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("nothing reads approvals"), "{out}");
+}
+
+/// satisfies: branch-gate, "The status of a branch that nothing can land on":
+/// the status of a manual branch warns where nothing reads approvals, with
+/// nothing submitted to it. That of an auto branch beside it, and of a manual
+/// one whose approvals are read, says nothing.
+#[test]
+fn the_status_of_a_manual_branch_says_that_nothing_reads_approvals() {
+    let policy = "[branches.main]\nrequire = [\"#gate\"]\npolicy = \"manual\"\n\n\
+                  [branches.x]\nrequire = [\"#gate\"]\n";
+    let why = asks_for_what_nothing_reads("main", 3);
+    for (reads, branch, warned) in [
+        (false, "main", true),
+        (false, "x", false),
+        (true, "main", false),
+    ] {
+        let f = Fakes::new();
+        f.world.init(branch, &[(POLICY_PATH, policy)]);
+        if !reads {
+            f.approvals.unbound();
+        }
+        let (code, out) = sluice(&f, &["status", branch]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(
+            out.contains(&format!("warning: {why}\n")),
+            warned,
+            "{reads} {branch}: {out}"
+        );
+        assert_eq!(out.contains("nothing reads approvals"), warned, "{out}");
+        let (_, status) = sluice(&f, &["status", branch, "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&status).unwrap();
+        let said = v["warnings"].as_array().unwrap();
+        assert_eq!(said.contains(&why.clone().into()), warned, "{status}");
+    }
+}
+
+/// satisfies: settings-check, "A gate that asks for approvals nothing reads":
+/// work whose policy sets another branch to manual is warned of that table and
+/// its line, and lands all the same. Nothing is said where approvals are read.
+#[test]
+fn work_whose_policy_sets_a_branch_to_manual_is_warned_and_lands() {
+    let sets = format!("{POLICY}\n[branches.\"release/*\"]\npolicy = \"manual\"\n");
+    let warning = "warning: nothing reads approvals yet, so nothing can land here: release/*'s \
+                   policy is \"manual\" (.config/sluice.toml line 7)\n";
+    for reads in [false, true] {
+        let f = setup();
+        if !reads {
+            f.approvals.unbound();
+        }
+        work(&f, "unit/a", "agent", &[(POLICY_PATH, Some(&sets))]);
+        let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out.contains(warning), !reads, "{out}");
+        assert_eq!(out.contains("nothing reads approvals"), !reads, "{out}");
+        let (_, status) = sluice(&f, &["status", BRANCH]);
+        assert!(!status.contains("nothing reads approvals"), "{status}");
+    }
+}
+
 /// satisfies: `a-read-of-sluice-changes-nothing`: `sluice check --status`
 /// prints where each named check stands, in the form that an ask prints, and
 /// exits 0 wherever that is; it asks for none and writes nothing; and each

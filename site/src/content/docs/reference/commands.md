@@ -2382,12 +2382,16 @@ or `from any other member of the drive` once a head has one.
 
 When the approvals can't be read, the branch's rounds start, drop and
 land nothing until they can, and `sluice status` says why under the
-branch, with every queued submission waiting. A host that reads no
-approvals says so:
+branch, with every queued submission waiting.
+
+Nothing reads approvals yet, so `sluice submit` refuses each submission
+to a manual branch and exits 2. `sluice status` warns of the branch in
+the same words, and what was queued there before waits:
 
 ```console
 $ sluice status main
 main at b7d2e94 · 2 in the queue · testing 0 at once (up to 2)
+warning: nothing reads approvals yet, so nothing can land here: main's policy is "manual" (.config/sluice.toml line 3); set policy = "auto" there: no queue can land the mend; whoever the rules of origin let push to main pushes the mend past the queue: git push origin <commit>:main
 the approvals could not be read: this host reads no approvals
 #4 waits for an approval of abc1234 by one of member-7f3a, member-91c2
 #5 waits for an approval of 9f2c1e0 by one of member-7f3a, member-91c2
