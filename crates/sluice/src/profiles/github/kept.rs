@@ -63,7 +63,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::app::Repo;
-use super::forge::Posted;
+use super::forge::{Posted, Timeline, Whole};
+use super::pulls::Judged;
 
 /// How long an answer no call used is kept.
 const UNUSED: Duration = Duration::from_secs(24 * 60 * 60);
@@ -132,7 +133,9 @@ pub struct Reading {
     pub entry: Option<(u64, String)>,
     /// What it lacked of its conditions when they were last read.
     pub missing: Option<Vec<String>>,
-    /// When it was marked ready for review, as its timeline last said.
+    /// The ready marks its timeline last said that count for its latest
+    /// submission: sluice's app's, which only a submit makes, and those of
+    /// somebody who may push where one brings that submission back.
     pub readied: Option<Vec<DateTime<Utc>>>,
     /// Whether a pull request held its head as a draft, once a check that
     /// skipped asked and GitHub said.
@@ -152,10 +155,24 @@ pub struct Reading {
     /// The notifications a comment on it delivered.
     #[serde(default)]
     pub said: Vec<String>,
-    /// Whether this pass's one query read it whole, so that what it lacks
-    /// stands for the pass, whatever it is; never kept.
+    /// Its reviews and checks, where this pass's one query read it whole;
+    /// never kept.
     #[serde(skip)]
-    pub whole: bool,
+    pub lists: Option<Whole>,
+    /// Its timeline, once this pass read it; never kept.
+    #[serde(skip)]
+    pub timeline: Option<Timeline>,
+    /// Whether this pass read what sluice's app holds on its head, so that
+    /// `posted` is GitHub's word and no copy of it; never kept.
+    #[serde(skip)]
+    pub posted_now: bool,
+    /// Whether its head moved, while it was out of draft, since it was last
+    /// read; never kept.
+    #[serde(skip)]
+    pub head_moved: bool,
+    /// What this pass makes of it, once judged; never kept.
+    #[serde(skip)]
+    pub(super) judged: Option<Judged>,
     /// Whether its head moved while this pass read it, so that it is left
     /// for the next; never kept.
     #[serde(skip)]

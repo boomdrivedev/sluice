@@ -5,11 +5,11 @@
 //! and the container engine are, sluice's own settings, and what sets where
 //! git's configuration comes from and whether it may prompt. It keeps
 //! nothing else: no variable that names a repository, worktree, index or
-//! object store, no multiplexer session's, and none of what the check
-//! profile names as a development shell's own. A run is equipped from its
-//! repository's policy.
+//! object store, no multiplexer session's, no mark of a run, and none of
+//! what the check profile names as a development shell's own. A run is
+//! equipped from its repository's policy.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 use crate::profiles::checks::{run_keeps, SHELL_ONLY};
 
@@ -27,6 +27,67 @@ const PREFIXED: [&str; 4] = ["XDG_", "OTEL_", "DOCKER_", "SLUICE_"];
 
 /// The command's own agent, which names the session it runs in.
 const AGENT: &str = "SLUICE_AGENT";
+
+/// Whether `name` marks what a run started, a preview's among them: the
+/// release of the run's place ends each process that carries it. The host
+/// process is no run's, whoever starts it.
+fn is_a_mark(name: &OsStr) -> bool {
+    crate::runs::left::MARKS.iter().any(|mark| name == *mark)
+}
+
+/// Start this process afresh in place without the mark of a run, where it is
+/// the host process, `sluice host` or `sluice daemon`, and a process of a
+/// run started it. Its environment as it started is what a release
+/// reads, so the mark goes only with its image. Called first in `main`,
+/// before anything is taken out of the environment or any thread starts.
+/// Where the start fails it is said, and nothing this process starts
+/// carries the mark.
+pub fn leave_the_run() {
+    let marked = std::env::vars_os().any(|(name, _)| is_a_mark(&name));
+    if !marked || !is_a_host(std::env::args_os().skip(1)) {
+        return;
+    }
+    let failed = match std::env::current_exe() {
+        Ok(program) => {
+            let mut command = std::process::Command::new(program);
+            command
+                .args(std::env::args_os().skip(1))
+                .env_clear()
+                .envs(std::env::vars_os().filter(|(name, _)| !is_a_mark(name)));
+            crate::hand_over::replace(&command)
+        }
+        Err(e) => e.into(),
+    };
+    eprintln!("sluice: warning: the host process keeps the mark of a run: {failed:#}");
+    for mark in crate::runs::left::MARKS {
+        std::env::remove_var(mark);
+    }
+}
+
+/// The options that sluice takes before a command, each with its value in the
+/// argument after it. Any other takes none, or takes it after a `=`.
+const VALUED: [&str; 4] = [
+    "--worktree",
+    "--otel-service-name",
+    "--otel-logs",
+    "--otel-logs-limit",
+];
+
+/// Whether sluice's `arguments`, its program's name not among them, run it as
+/// the host process: the first that is no option, nor an option's value, is
+/// `host` or `daemon`.
+pub(crate) fn is_a_host(arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> bool {
+    let mut arguments = arguments.into_iter();
+    while let Some(argument) = arguments.next() {
+        let argument = argument.as_ref();
+        if VALUED.iter().any(|option| argument == *option) {
+            arguments.next();
+        } else if !argument.as_encoded_bytes().starts_with(b"-") {
+            return argument == "host" || argument == "daemon";
+        }
+    }
+    false
+}
 
 /// Of `vars`, the starting command's environment, what the host process
 /// starts with, in their order.
@@ -48,7 +109,10 @@ fn names_a_folder(name: &str) -> bool {
 
 /// Whether the host process keeps `name` of its starter's environment.
 fn keeps(name: &str) -> bool {
-    if name == AGENT || SHELL_ONLY.iter().any(|p| name.starts_with(p)) && !run_keeps(name) {
+    if name == AGENT
+        || is_a_mark(OsStr::new(name))
+        || SHELL_ONLY.iter().any(|p| name.starts_with(p)) && !run_keeps(name)
+    {
         return false;
     }
     run_keeps(name) || NAMED.contains(&name) || PREFIXED.iter().any(|p| name.starts_with(p))
@@ -70,7 +134,7 @@ mod tests {
 
     /// Nothing of the command that started it: its repository, worktree,
     /// index and object store, its multiplexer's session, its development
-    /// shell and its agent.
+    /// shell, its agent and the mark of its run.
     #[test]
     fn the_host_process_keeps_none_of_its_starters_place() {
         let mut started_from: Vec<(String, &str)> = [
@@ -84,6 +148,8 @@ mod tests {
             ("TMUX", "/tmp/tmux-501/default,1,0"),
             ("TMUX_PANE", "%1"),
             ("SLUICE_AGENT", "agent-1"),
+            ("SLUICE_PREVIEW", "one"),
+            ("SLUICE_RUN_ID", "one"),
             ("PWD", "/work/repo"),
             ("OLDPWD", "/work"),
             ("GIT_ASKPASS", "/bin/askpass"),
@@ -101,6 +167,35 @@ mod tests {
         }
         let vars: Vec<(&str, &str)> = started_from.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         assert_eq!(of(&vars), Vec::<String>::new());
+    }
+
+    /// The host process is told whatever options stand before its command, and
+    /// each option of sluice's that takes a value apart is one of [`VALUED`].
+    #[test]
+    fn the_host_process_is_told_behind_its_options() {
+        for (arguments, host) in [
+            (&["host"][..], true),
+            (&["daemon", "--otel"], true),
+            (&["--otel", "daemon"], true),
+            (&["--otel=false", "host"], true),
+            (&["--otel-logs", "off", "daemon"], true),
+            (&["--otel-logs-limit=1", "daemon"], true),
+            (&["--otel-service-name", "host", "status"], false),
+            (&["--otel", "status", "host"], false),
+            (&["supervise", "host"], false),
+            (&["--otel-logs"], false),
+            (&[], false),
+        ] {
+            assert_eq!(is_a_host(arguments), host, "{arguments:?}");
+        }
+        use clap::CommandFactory as _;
+        for option in crate::Cli::command().get_arguments() {
+            let valued = option.get_action().takes_values() && !option.is_require_equals_set();
+            if let Some(long) = option.get_long() {
+                let named = VALUED.contains(&format!("--{long}").as_str());
+                assert_eq!(named, valued, "--{long}");
+            }
+        }
     }
 
     /// A folder that git's hook gives as empty is none to the host process that

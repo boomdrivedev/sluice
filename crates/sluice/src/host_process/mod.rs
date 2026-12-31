@@ -3158,7 +3158,8 @@ async fn answer(
     }
     // A session's command runs here, its output sent as it comes.
     if commands::is_command(&request) {
-        return commands::answer(hosting, request, asking, lines, writer).await;
+        let sender = claims::Kernel::sender(&kernel);
+        return commands::answer(hosting, request, sender, asking, lines, writer).await;
     }
     // `sluice host` makes each change, and says it is still being made
     // until it answers.

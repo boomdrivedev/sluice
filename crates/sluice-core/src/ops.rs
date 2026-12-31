@@ -248,6 +248,15 @@ pub enum SubmitRefusal {
     NotLandedOn,
     /// A group names this place already, as the place given.
     NamedTwice(String),
+    /// The head does not hold what its branch holds on the remote, whose
+    /// commits a push would take off the branch: the pull request open from
+    /// it, where one is, how many commits it lacks, and the first ten, each by
+    /// its id and its message's first line.
+    LacksHead {
+        request: Option<u64>,
+        missing: usize,
+        first: Vec<(Rev, String)>,
+    },
     /// The branch's gate requires checks the runner, in the submitting
     /// worktree, keeps out of CI, so the branch cannot pass
     /// (`a-submit-is-refused-while-its-gate-requires-a-check-the-runner-never-runs`).
@@ -2105,6 +2114,21 @@ impl Sluice<'_> {
             }
         }
         Ok(out)
+    }
+
+    /// The submission before `sub` from its worktree on its branch, live or
+    /// finished, from one read of the live records and one file at most.
+    pub fn before(&self, sub: &Submission) -> Result<Option<Submission>> {
+        let line = self.read_line(&sub.branch)?;
+        let ours = |id: u64, worktree: &str| id < sub.id && worktree == sub.from.worktree;
+        let live = line.subs.values().rfind(|s| ours(s.id, &s.from.worktree));
+        let finished = line.finished.values();
+        let finished = finished.filter(|f| ours(f.id, &f.worktree)).map(|f| f.id);
+        match (live, finished.max()) {
+            (Some(s), f) if f.is_none_or(|f| f < s.id) => Ok(Some(s.clone())),
+            (_, Some(f)) => self.finished_sub(&sub.branch, f),
+            (_, None) => Ok(None),
+        }
     }
 
     /// Every submission the branch has had, live and finished, in order:

@@ -20,6 +20,7 @@ use clap::Parser;
 use serde_json::Value;
 use sluice::profiles::github::forge::{
     Check, Comment, Forge, Listed, Posted, Posting, Pull, Request, Review, Standing, Status,
+    Timeline,
 };
 use sluice::profiles::github::kept::Kept;
 use sluice::profiles::github::pulls::{self, Pulls};
@@ -86,6 +87,12 @@ struct FakeRefs {
     moved: Mutex<BTreeMap<String, Rev>>,
     /// The next push of a branch reaches GitHub and gets no answer.
     unanswered: Mutex<bool>,
+    /// Each commit a worktree's own branch stood at on this host, by the
+    /// branch.
+    reflogs: Mutex<BTreeMap<String, Vec<Rev>>>,
+    /// A commit that somebody else pushes to a branch just before this
+    /// host's next push of it arrives.
+    racing: Mutex<BTreeMap<String, Rev>>,
 }
 
 impl FakeRefs {
@@ -160,6 +167,11 @@ impl RequestRefs for FakeRefs {
         Ok(out)
     }
 
+    fn held_by_branch(&self, branch: &str, rev: &Rev) -> Result<bool> {
+        let logs = self.reflogs.locked();
+        Ok(logs.get(branch).is_some_and(|l| l.contains(rev)))
+    }
+
     fn remote(&self, remote: &str) -> Result<Box<dyn ForgeRefs + '_>> {
         self.remote_url(remote)?;
         Ok(Box::new(FakeRemote(self)))
@@ -193,7 +205,16 @@ impl ForgeRefs for FakeRemote<'_> {
         Ok(Some(rev.clone()))
     }
 
-    fn push_branch(&self, rev: &Rev, branch: &str) -> Result<()> {
+    fn push_branch(&self, rev: &Rev, branch: &str, lease: Option<&Rev>) -> Result<()> {
+        if let Some(theirs) = self.0.racing.locked().remove(branch) {
+            self.0.forge.pushed(branch, &theirs.0)?;
+        }
+        if let Some(lease) = lease {
+            let at = self.0.on_github(&format!("refs/heads/{branch}"))?;
+            if at.unwrap_or_else(|| Rev::new("")) != *lease {
+                bail!("pushing {branch} to origin failed: [rejected] {branch} (stale info)");
+            }
+        }
         self.0.pushed.locked().push((branch.into(), rev.clone()));
         self.0.forge.pushed(branch, &rev.0)?;
         if std::mem::take(&mut *self.0.unanswered.locked()) {
@@ -257,8 +278,14 @@ impl Forge for Stamped {
     fn checks(&self, repo: &GitHubRepo, rev: &str) -> Result<Vec<Check>> {
         self.now()?.checks(repo, rev)
     }
-    fn readied(&self, repo: &GitHubRepo, number: u64) -> Result<Vec<DateTime<Utc>>> {
-        self.now()?.readied(repo, number)
+    fn timeline(&self, repo: &GitHubRepo, number: u64) -> Result<Timeline> {
+        self.now()?.timeline(repo, number)
+    }
+    fn login_may_push(&self, repo: &GitHubRepo, login: &str) -> Result<bool> {
+        self.now()?.login_may_push(repo, login)
+    }
+    fn described_by_another(&self, repo: &GitHubRepo, number: u64) -> Result<bool> {
+        self.now()?.described_by_another(repo, number)
     }
     fn at_head(&self, repo: &GitHubRepo, head_ref: &str, rev: &str) -> Result<Vec<Pull>> {
         self.now()?.at_head(repo, head_ref, rev)
@@ -550,6 +577,8 @@ impl OnGitHub {
             lagging: Mutex::default(),
             moved: Mutex::default(),
             unanswered: Mutex::default(),
+            reflogs: Mutex::default(),
+            racing: Mutex::default(),
         });
         let pulls = Pulls::new(
             refs.clone(),
@@ -775,10 +804,22 @@ impl OnGitHub {
 
     /// [`OnGitHub::sluice`], each of its pauses `pause`.
     fn sluice_pausing(&self, args: &[&str], pause: &dyn Pause) -> (i32, String) {
+        self.sluice_from(".", args, pause)
+    }
+
+    /// `sluice withdraw <id>` by `who` in worktree `w`.
+    fn withdraw_in(&self, w: &str, id: &str, who: &str) -> (i32, String) {
+        let args = ["withdraw", id, "--as", who];
+        self.sluice_from(w, &args, &Rounds(Cell::new(0)))
+    }
+
+    /// [`OnGitHub::sluice_pausing`], run in the folder `at`.
+    fn sluice_from(&self, at: &str, args: &[&str], pause: &dyn Pause) -> (i32, String) {
         self.github_merges();
         self.forge.stamp_at(self.f.world.now());
-        let cli =
+        let mut cli =
             Cli::try_parse_from(std::iter::once("sluice").chain(args.iter().copied())).unwrap();
+        cli.worktree = at.into();
         let here = self.host();
         let mut host = support::FakeHost::new(self.f.world.clone(), 0);
         host.peer = here.peer.clone();
@@ -887,7 +928,38 @@ impl OnGitHub {
     fn commit(&self, w: &str, changes: &[(&str, Option<&str>)], message: &str) -> Rev {
         let at = self.f.seams().driver.session(w).unwrap().head;
         let head = self.f.world.work_saying(&at, changes, message);
-        self.f.world.session(w, w, &head);
+        self.moves(w, &head);
+        head
+    }
+
+    /// The worktree `w`'s branch stands at `head` from now on, as this
+    /// host's reflog of it says.
+    fn moves(&self, w: &str, head: &Rev) {
+        self.f.world.session(w, w, head);
+        let host = self.host();
+        let mut logs = host.refs.reflogs.locked();
+        logs.entry(w.into()).or_default().push(head.clone());
+    }
+
+    /// The worktree `w` rebased: its work is one commit of `changes` on
+    /// `main`, which holds none of what its branch held. Returns its head.
+    fn rebase(&self, w: &str, changes: &[(&str, Option<&str>)]) -> Rev {
+        let main = self.f.world.tip("main");
+        let head = self
+            .f
+            .world
+            .work_saying(&main, changes, "The same, rebased");
+        self.moves(w, &head);
+        head
+    }
+
+    /// Somebody else pushes a commit of `message` on top of pull request
+    /// `n`'s head to its branch; returns it.
+    fn pushed_by_another(&self, n: u64, message: &str) -> Rev {
+        let at = Rev::new(self.forge.pull(&repo(), n).unwrap().unwrap().head);
+        let theirs = [("lock.txt", Some("fixed\n"))];
+        let head = self.f.world.work_saying(&at, &theirs, message);
+        self.gh().push(n, &head.0).unwrap();
         head
     }
 
@@ -997,6 +1069,14 @@ impl OnGitHub {
         (n, head)
     }
 
+    /// [`OnGitHub::by_hand`], out of draft and offered: somebody who may
+    /// push approved it at its head.
+    fn by_hand_offered(&self, name: &str, changes: &[(&str, Option<&str>)]) -> (u64, Rev) {
+        let (n, head) = self.by_hand(name, changes, false);
+        self.approve(n);
+        (n, head)
+    }
+
     /// A commit on top of pull request `n`'s head, pushed to its branch;
     /// returns the new head.
     fn push_more(&self, n: u64, path: &str) -> Rev {
@@ -1038,9 +1118,115 @@ impl OnGitHub {
 // pull-request-intake
 // ---------------------------------------------------------------------------
 
+/// The check that holds a submit's word for a head into `main`.
+const WORD: &str = "sluice / submit into main";
+
+impl OnGitHub {
+    /// The fields of the word a submit left on `head`, as sluice's check
+    /// there holds them; `null` where none does.
+    fn word(&self, head: &Rev) -> Value {
+        let held = self.forge.held().unwrap();
+        let mut on = held.posted.get(&head.0).into_iter().flatten();
+        let word = on.rfind(|p| p.name == WORD);
+        word.map_or(Value::Null, |p| {
+            let (_, block) = p.posting.summary.split_once("<!-- sluice:submit ").unwrap();
+            serde_json::from_str(block.strip_suffix(" -->").unwrap()).unwrap()
+        })
+    }
+
+    /// The worktree `w` is `agent`'s from now on, at the head it has.
+    fn agent(&self, w: &str, agent: &str) -> Rev {
+        let head = self.f.seams().driver.session(w).unwrap().head;
+        self.f.world.session(w, agent, &head);
+        head
+    }
+}
+
+/// A submit's word: the head submitted has one check of sluice's, neutral,
+/// titled by who submitted, whose block holds the head, the branch, the
+/// submitter and the priority, and offers it. The same submit again writes
+/// it no second time, one at another priority writes the same check anew,
+/// and a new head has a word of its own.
+#[test]
+fn a_submit_writes_its_word_on_the_head() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("word", &[("w.txt", "w\n")]);
+        let head = g.agent(&w, "crw-1");
+        g.submitted(&w, &["--no-wait", "--priority", "5"]);
+        assert_eq!(
+            g.check(&head, WORD),
+            Some((Status::Neutral, "submitted by crw-1".to_string()))
+        );
+        let word = |head: &Rev, priority: i64| {
+            serde_json::json!({
+                "head": head.0, "into": "main", "by": "crw-1", "priority": priority,
+                "group": null, "offers": true,
+            })
+        };
+        assert_eq!(g.word(&head), word(&head, 5));
+        let words = |g: &OnGitHub| {
+            let posts = g.forge.held().unwrap().posts;
+            posts.iter().filter(|(_, name, _)| name == WORD).count()
+        };
+        assert_eq!(words(&g), 1);
+        g.submitted(&w, &["--no-wait", "--priority", "5"]);
+        assert_eq!(words(&g), 1, "it stands as it was");
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!((words(&g), g.word(&head)), (2, word(&head, 0)));
+        let held = g.forge.held().unwrap().posted[&head.0].clone();
+        assert_eq!(held.iter().filter(|p| p.name == WORD).count(), 1);
+
+        // A draft is marked ready once its head's word stands.
+        let n = g.pull_from(&w).number;
+        g.gh().set_draft(n, true).unwrap();
+        g.commit_in(&w, &[("w2.txt", "w\n")]);
+        let next = g.agent(&w, "crw-1");
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.word(&next), word(&next, 0));
+        assert!(!g.is_draft(n));
+    });
+}
+
+/// GitHub refuses the check that holds a submit's word: the submit fails,
+/// saying that the head was pushed and is not offered, and marks nothing
+/// ready, so no round takes the head; the same submit again offers it.
+#[test]
+fn a_submit_whose_word_github_refuses_offers_nothing() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (w, n) = opened_by(&g, "person", "refused", "Renew the lock", "By hand");
+        g.gh().set_draft(n, true).unwrap();
+        let head = g.commit_in(&w, &[("r2.txt", "r\n")]);
+        g.forge.refuse_posts_named(Some("sluice / submit into"));
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, sluice::INTERNAL, "{said}");
+        for part in [
+            "is not offered",
+            "GitHub refused sluice's record of the submit",
+            "the same submit again offers it",
+            &head.0[..7],
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert_eq!(g.pull_from(&w).head, head.0, "it was pushed");
+        assert!(g.is_draft(n));
+        g.step();
+        assert!(g.of(n).is_empty(), "{:?}", g.subs());
+
+        g.forge.refuse_posts_named(None);
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.word(&head)["offers"], true);
+        assert!(!g.is_draft(n));
+        g.step();
+        assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+    });
+}
+
 /// Waiting for QA: approved and out of draft, it waits while `qa/approved`
 /// has not passed on its head; once it passes, the next round submits it,
-/// its agent the request's author where its body names none.
+/// its agent the one who approved it.
 #[test]
 fn waiting_for_qa() {
     support::in_kit(|kit| {
@@ -1059,7 +1245,7 @@ fn waiting_for_qa() {
         let subs = g.of(n);
         assert_eq!(subs.len(), 1, "{subs:?}");
         assert_eq!(subs[0]["head"], head.0.as_str());
-        assert_eq!(subs[0]["from"]["agent"], "person");
+        assert_eq!(subs[0]["from"]["agent"], "reviewer");
     });
 }
 
@@ -1076,6 +1262,7 @@ fn a_check_that_skipped_a_draft_counts_for_nothing() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "checks = [\"qa/approved\"]");
         let (n, head) = g.by_hand("unit/skipped", &[("s.txt", Some("s\n"))], true);
+        g.approve(n);
         g.gh()
             .check(&head.0, "qa/approved", Standing::Skipped)
             .unwrap();
@@ -1138,6 +1325,7 @@ fn a_check_run_again_after_the_draft_counts() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "checks = [\"qa/approved\"]");
         let (n, head) = g.by_hand("unit/again", &[("a.txt", Some("a\n"))], true);
+        g.approve(n);
         g.gh()
             .check(&head.0, "qa/approved", Standing::Skipped)
             .unwrap();
@@ -1166,6 +1354,7 @@ fn of_two_systems_the_one_that_skipped_is_waited_for() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "checks = [\"ci\", \"qa/approved\"]");
         let (n, head) = g.by_hand("unit/two", &[("t.txt", Some("t\n"))], true);
+        g.approve(n);
         g.gh().check(&head.0, "ci", Standing::Passed).unwrap();
         g.gh()
             .check(&head.0, "qa/approved", Standing::Skipped)
@@ -1187,7 +1376,7 @@ fn of_two_systems_the_one_that_skipped_is_waited_for() {
 fn a_skip_on_a_request_never_a_draft_counts_as_passed() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "checks = [\"qa/approved\"]");
-        let (n, head) = g.by_hand("unit/never", &[("n.txt", Some("n\n"))], false);
+        let (n, head) = g.by_hand_offered("unit/never", &[("n.txt", Some("n\n"))]);
         g.gh()
             .check(&head.0, "qa/approved", Standing::Skipped)
             .unwrap();
@@ -1210,6 +1399,7 @@ fn a_skip_on_a_commit_pushed_after_the_draft_counts_as_passed() {
         g.gh().set_draft(n, false).unwrap();
         g.a_second_passes();
         let new = g.push_more(n, "o2.txt");
+        g.approve(n);
         g.gh()
             .check(&new.0, "qa/approved", Standing::Skipped)
             .unwrap();
@@ -1229,6 +1419,7 @@ fn a_skip_waits_where_github_does_not_say_when_the_commit_arrived() {
         g.gh().set_draft(n, false).unwrap();
         g.a_second_passes();
         let new = g.push_more(n, "u2.txt");
+        g.approve(n);
         g.gh()
             .check(&new.0, "qa/approved", Standing::Skipped)
             .unwrap();
@@ -1262,18 +1453,21 @@ fn a_skip_of_an_earlier_requests_draft_counts_for_nothing() {
             .gh()
             .open_by("person", "main", "unit/twice", &head.0, false, None)
             .unwrap();
+        g.approve(n);
         g.step();
         assert!(g.of(n).is_empty(), "{:?}", g.subs());
         assert_eq!(g.shows(n), format!("waiting: needs qa/approved {SKIPPED}"));
     });
 }
 
-/// A draft waits, every condition holding, until it is marked ready.
+/// A draft waits, approved and every condition holding, until it is marked
+/// ready.
 #[test]
 fn a_draft_waits() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
         let (n, head) = g.by_hand("unit/draft", &[("d.txt", Some("d\n"))], true);
+        g.approve(n);
         g.step();
         g.step();
         assert!(g.of(n).is_empty(), "{:?}", g.subs());
@@ -1284,9 +1478,39 @@ fn a_draft_waits() {
     });
 }
 
-/// A pull request opened by hand, ready, is submitted by the next round
-/// with no `sluice submit` run for it, its agent the one its body names,
-/// from the place `pull/<n>` and the branch it was opened from
+/// The words of a request that waits for its head's word.
+const NEEDS_A_WORD: &str = "waiting: needs a submit or an approval";
+
+/// A pull request opened by hand, ready, whose description names an agent as
+/// a submit writes it: no round submits it with every condition holding,
+/// whoever wrote the mark, and its check says what offers it
+/// (`sluice-submits-in-a-submitters-name-only-on-that-submitters-act`).
+#[test]
+fn a_request_marked_by_hand_waits_for_a_word() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 0");
+        let (n, head) = g.by_hand("unit/marked", &[("m.txt", Some("m\n"))], false);
+        g.gh()
+            .edit(&repo(), n, None, "Work.\n\n<!-- sluice: agent=crw-1 -->")
+            .unwrap();
+        let subs = g.of_after(n, 3);
+        assert!(subs.is_empty(), "{subs:?}");
+        let (status, title, summary) = g.posted(&head).unwrap();
+        assert_eq!((status, title.as_str()), (Status::Queued, NEEDS_A_WORD));
+        assert!(
+            summary.contains("`sluice submit main` from `unit/marked`")
+                && summary.contains("somebody who may push approves it")
+                && summary.contains(r#""waits_for":["a submit or an approval"]"#),
+            "{summary}"
+        );
+        assert!(!g.is_draft(n), "sluice drafts no request a person opened");
+    });
+}
+
+/// A pull request opened by hand, ready, waits, and once somebody who may
+/// push approves its head the next round submits it with no `sluice submit`
+/// run for it, in the approver's name, from the place `pull/<n>` and the
+/// branch it was opened from
 /// (`a-pull-requests-submission-is-the-worktrees-on-the-branch-it-was-opened-from`),
 /// with no path.
 #[test]
@@ -1294,22 +1518,417 @@ fn a_pull_request_opened_by_hand() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "reviews = 0");
         let (n, head) = g.by_hand("unit/hand", &[("h.txt", Some("h\n"))], false);
-        g.forge
-            .edit(
-                &repo(),
-                n,
-                None,
-                "Hand work.\n\n<!-- sluice: agent=crw-1-unit-1 -->",
-            )
-            .unwrap();
+        g.step();
+        assert!(g.of(n).is_empty(), "{:?}", g.subs());
+        assert_eq!(g.shows(n), NEEDS_A_WORD);
+        g.approve(n);
         g.step();
         let subs = g.of(n);
         assert_eq!(subs.len(), 1, "{subs:?}");
         assert_eq!(subs[0]["head"], head.0.as_str());
-        assert_eq!(subs[0]["from"]["agent"], "crw-1-unit-1");
+        assert_eq!(subs[0]["from"]["agent"], "reviewer");
         assert_eq!(subs[0]["from"]["worktree"], format!("pull/{n}"));
         assert_eq!(subs[0]["from"]["head"], "unit/hand");
         assert!(subs[0]["from"].get("path").is_none());
+    });
+}
+
+/// A description names neither the agent nor the priority: marks added by
+/// hand give a request offered by an approval neither, and a submit's marks
+/// taken out leave its word as it was.
+#[test]
+fn a_description_names_neither_the_agent_nor_the_priority() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let (hand, _) = g.by_hand("unit/hand", &[("h.txt", Some("h\n"))], false);
+        g.gh()
+            .describe(
+                hand,
+                "Work.\n\n<!-- sluice: agent=crw-9 -->\n<!-- sluice: priority=9 -->",
+            )
+            .unwrap();
+        let w = g.session("own", &[("own.txt", "own\n")]);
+        g.agent(&w, "crw-1");
+        g.submitted(&w, &["--no-wait", "--priority", "5"]);
+        let own = g.pull_from(&w).number;
+        g.gh().describe(own, "Work.").unwrap();
+        for (n, agent, priority) in [(hand, "reviewer", 0), (own, "crw-1", 5)] {
+            g.approve(n);
+            g.step();
+            let subs = g.of(n);
+            assert_eq!(subs.len(), 1, "{subs:?}");
+            assert_eq!(subs[0]["from"]["agent"], agent, "{subs:?}");
+            assert_eq!(priority_of(&subs[0]), priority, "{subs:?}");
+        }
+    });
+}
+
+/// A bot's request that a submit offered at one head is taken there, and
+/// not at the next head the bot pushes, which nobody offered.
+#[test]
+fn a_bots_request_submitted_at_one_head_is_not_taken_at_the_next() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (w, n) = opened_by(&g, "renewer[bot]", "renew", "Renew the lock", "Renew");
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+        g.push_from(&w, &[("next.txt", "next\n")]);
+        let subs = g.of_after(n, 3);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0]["state"], "withdrawn", "{subs:?}");
+        assert_eq!(g.shows(n), NEEDS_A_WORD);
+        assert!(
+            !g.is_draft(n),
+            "another bot's request is no draft of sluice's"
+        );
+    });
+}
+
+/// A ready mark offers no new head: a commit no submit pushed moves the head
+/// of a submit's request, and a person marks it ready. It waits for a word,
+/// ready, until an approval of that head is one.
+#[test]
+fn a_ready_mark_on_a_new_head_offers_nothing() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 0");
+        g.f.world.hold_runs(true);
+        let w = g.session("moved", &[("m.txt", "m\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from(&w).number;
+        let new = g.push_from(&w, &[("fix.txt", "a fix\n")]);
+        g.step();
+        assert!(g.is_draft(n));
+        g.a_second_passes();
+        g.gh().set_draft(n, false).unwrap();
+        let subs = g.of_after(n, 3);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(g.shows(n), NEEDS_A_WORD);
+        assert!(!g.is_draft(n), "the person's ready mark stands");
+        g.approve(n);
+        let subs = g.of_after(n, 1);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_eq!(subs[1]["head"], new.0.as_str());
+        assert_eq!(subs[1]["from"]["agent"], "reviewer");
+    });
+}
+
+/// A word is for one branch: a request whose base a person changes to `main`
+/// has none there by a submit's record into `bolt/x`, nor by an approval
+/// given before the change, which GitHub keeps. A new approval is one.
+#[test]
+fn another_base_has_no_word() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::with_bolt(&kit);
+        let open = |name: &str, file: &str| {
+            let head = g.branch(&[(file, Some("x\n"))]);
+            let n = g
+                .gh()
+                .open_by("person", "bolt/x", name, &head.0, false, None)
+                .unwrap();
+            (n, head)
+        };
+        let (submitted, head) = open("unit/submitted", "s.txt");
+        g.gh()
+            .post_named(
+                &repo(),
+                &head.0,
+                "sluice / submit into bolt/x",
+                None,
+                &word_posting(submitted, &head, "bolt/x"),
+            )
+            .unwrap();
+        let (approved, _) = open("unit/approved", "a.txt");
+        g.approve(approved);
+        g.a_second_passes();
+        for n in [submitted, approved] {
+            g.gh().set_base(n, "main").unwrap();
+        }
+        for _ in 0..2 {
+            g.step();
+        }
+        for n in [submitted, approved] {
+            assert!(g.of(n).is_empty(), "{:?}", g.subs());
+            assert_eq!(g.shows(n), NEEDS_A_WORD, "#{n}");
+        }
+        g.a_second_passes();
+        g.approve(approved);
+        g.step();
+        assert_eq!(g.of(approved).len(), 1, "{:?}", g.subs());
+        assert!(g.of(submitted).is_empty(), "{:?}", g.subs());
+    });
+}
+
+/// A word is for one pull request: a submit offered `#1`'s head, the
+/// operator withdrew it and `#1` was closed. A second request that somebody
+/// opens from the same branch at the same head has no word until it is
+/// offered itself.
+#[test]
+fn a_second_request_at_a_submitted_head_has_no_word() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("twice", &[("t.txt", "t\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let first = g.pull_from(&w);
+        let id = g.of_after(first.number, 1)[0]["id"]
+            .as_u64()
+            .unwrap()
+            .to_string();
+        let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
+        assert_eq!(code, 0, "{said}");
+        g.step();
+        g.gh().close(first.number).unwrap();
+        g.step();
+        let again = g
+            .gh()
+            .open_by("reader", "main", &w, &first.head, false, None)
+            .unwrap();
+        assert!(g.of_after(again, 2).is_empty(), "{:?}", g.subs());
+        assert_eq!(g.shows(again), NEEDS_A_WORD);
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.of_after(again, 1).len(), 1, "{:?}", g.subs());
+    });
+}
+
+/// A submit's word as its check holds it, for pull request `n` at `head`
+/// into `branch`.
+fn word_posting(n: u64, head: &Rev, branch: &str) -> Posting {
+    let word = serde_json::json!({
+        "request": n, "head": head.0, "into": branch, "by": "crw-1", "priority": 0, "group": null,
+        "offers": true,
+    });
+    Posting {
+        status: Status::Neutral,
+        title: "submitted by crw-1".into(),
+        summary: format!("Submitted.\n\n<!-- sluice:submit {word} -->"),
+        text: None,
+    }
+}
+
+/// A submit whose request waits for a review and for another system's check
+/// keeps its word: once both hold the next round takes it, in the
+/// submitter's name and at its priority, with no other submit.
+#[test]
+fn a_submit_that_waits_for_a_review_keeps_its_word() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1\nchecks = [\"qa/approved\"]");
+        g.f.world.hold_runs(true);
+        let w = g.session("kept", &[("k.txt", "k\n")]);
+        let head = g.agent(&w, "crw-1");
+        g.submitted(&w, &["--no-wait", "--priority", "5"]);
+        let n = g.pull_from(&w).number;
+        g.step();
+        assert_eq!(g.shows(n), "waiting: needs 1 review, qa/approved");
+        g.approve(n);
+        g.step();
+        assert_eq!(g.shows(n), "waiting: needs qa/approved");
+        assert!(g.of(n).is_empty(), "{:?}", g.subs());
+        g.gh()
+            .check(&head.0, "qa/approved", Standing::Passed)
+            .unwrap();
+        g.step();
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0]["from"]["agent"], "crw-1");
+        assert_eq!(priority_of(&subs[0]), 5);
+    });
+}
+
+/// Host B leads main, and host A submits: B takes the request by the word on
+/// its head, in A's submitter's name.
+#[test]
+fn the_host_that_leads_reads_another_hosts_word() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        g.f.world.hold_runs(true);
+        let (w, pull) = g.opened_here_held_by_b("told");
+        assert!(g.of(pull.number).is_empty(), "{:?}", g.subs());
+        assert_eq!(g.word(&Rev::new(&pull.head))["by"], w.as_str());
+        g.be("b");
+        g.step();
+        let subs = g.of(pull.number);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0]["head"], pull.head.as_str());
+        assert_eq!(subs[0]["from"]["agent"], w.as_str());
+    });
+}
+
+/// A check of the word's name that another app posted, its block whole, is
+/// no word, by the one query and where the request is read alone.
+#[test]
+fn another_apps_check_of_the_same_name_is_no_word() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let (n, head) = g.by_hand("unit/forged", &[("f.txt", Some("f\n"))], false);
+        g.gh()
+            .post_by_another_app(&head.0, WORD, &word_posting(n, &head, "main"))
+            .unwrap();
+        for alone in [false, true] {
+            g.forge.refuse_query(alone);
+            g.round();
+            assert!(g.of(n).is_empty(), "alone: {alone}: {:?}", g.subs());
+            assert_eq!(g.shows(n), NEEDS_A_WORD, "alone: {alone}");
+        }
+    });
+}
+
+/// A request from `bolt/x`, a branch sluice lands on, is offered by a submit
+/// alone: approved and marked ready it waits, its check naming the submit,
+/// and `sluice submit main --head bolt/x` offers it.
+#[test]
+fn a_bolts_request_is_offered_by_a_submit_alone() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::with_bolt(&kit);
+        g.f.world.hold_runs(true);
+        let head = g.moved_on_github(&[("one.txt", Some("1\n"))]);
+        let n = g
+            .gh()
+            .open_by("person", "main", "bolt/x", &head.0, true, None)
+            .unwrap();
+        g.approve(n);
+        g.a_second_passes();
+        g.gh().set_draft(n, false).unwrap();
+        let subs = g.of_after(n, 2);
+        assert!(subs.is_empty(), "{subs:?}");
+        let (_, title, summary) = g.posted(&head).unwrap();
+        assert_eq!(title, "waiting: needs a submit");
+        assert!(
+            summary.contains("`sluice submit main --head bolt/x`")
+                && summary.contains("an approval does not offer it"),
+            "{summary}"
+        );
+        let (code, said) = g.submit_by_name("bolt/x", &["--no-wait"]);
+        assert_eq!(code, 0, "{said}");
+        g.step();
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0]["head"], head.0.as_str());
+    });
+}
+
+/// A pull request that no person opened, a bot's or one whose author GitHub
+/// no longer names, waits for a word as a person's does: read by the one
+/// query while it is ready and by the list alone while it is a draft, and
+/// never submitted with every condition holding. A submit from its branch
+/// offers it, in the submitter's name; so does an approval
+/// (`a-ready-pull-request-is-its-persons-standing-offer`).
+#[test]
+fn a_request_no_person_opened_waits_for_a_submit() {
+    for (author, draft) in [("renewer[bot]", false), ("renewer[bot]", true), ("", false)] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, "reviews = 0\nchecks = [\"qa/approved\"]");
+            g.f.world.hold_runs(true);
+            let (w, n) = opened_by(&g, author, "renew", "Renew the lock", "Renew");
+            let head = Rev::new(g.pull_from(&w).head);
+            g.gh().set_draft_by(author, n, draft).unwrap();
+            g.gh()
+                .check(&head.0, "qa/approved", Standing::Passed)
+                .unwrap();
+            for _ in 0..3 {
+                g.step();
+            }
+            assert!(g.of(n).is_empty(), "{author:?}: {:?}", g.subs());
+            let (shows, queries) = match draft {
+                true => ("waiting: a draft", 0),
+                false => (NEEDS_A_WORD, 3),
+            };
+            assert_eq!(g.shows(n), shows, "{author:?}");
+            assert_eq!(
+                (g.calls("query/main"), g.beside_reads(n, &head)),
+                (queries, 0),
+                "{author:?}"
+            );
+
+            g.submitted(&w, &["--no-wait"]);
+            g.step();
+            let subs = g.of(n);
+            assert_eq!(subs.len(), 1, "{author:?}: {subs:?}");
+            assert_eq!(subs[0]["head"], head.0.as_str());
+            assert_eq!(subs[0]["from"]["agent"], w.as_str());
+            assert_eq!(g.pull_from(&w).number, n);
+
+            let (_, m) = opened_by(&g, author, "again", "Renew it again", "Renew");
+            let head = g.forge.pull(&repo(), m).unwrap().unwrap().head;
+            g.gh().set_draft(m, false).unwrap();
+            g.gh()
+                .check(&head, "qa/approved", Standing::Passed)
+                .unwrap();
+            g.approve(m);
+            g.step();
+            assert_eq!(g.of(m).len(), 1, "{author:?}: {:?}", g.subs());
+        })
+    }
+}
+
+/// Requests that wait for a word cost one query at each asking, whoever
+/// opened them: nothing of any one is read alone, neither its reviews, its
+/// checks nor its timeline.
+#[test]
+fn requests_that_wait_for_a_word_cost_one_query() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let waiting: Vec<(u64, Rev)> = ["person", "ann", "renewer[bot]"]
+            .iter()
+            .enumerate()
+            .map(|(k, author)| {
+                let head = g.branch(&[(&format!("{k}.txt"), Some("x\n"))]);
+                let n = g
+                    .gh()
+                    .open_by(author, "main", &format!("unit/w{k}"), &head.0, false, None)
+                    .unwrap();
+                (n, head)
+            })
+            .collect();
+        for asked in 1..=3 {
+            g.step();
+            assert_eq!(g.calls("query/main"), asked);
+        }
+        for (n, head) in &waiting {
+            assert_eq!(g.shows(*n), NEEDS_A_WORD, "#{n}");
+            assert_eq!(g.beside_reads(*n, head), 0, "#{n} read alone");
+            assert_eq!(g.calls(&format!("posted/{head}")), 0, "#{n}");
+        }
+        // The query refused, each is read alone, past what the host keeps
+        // as posted, so a word that arrived since is found.
+        let (n, head) = &waiting[1];
+        g.forge
+            .post_named(
+                &repo(),
+                &head.0,
+                WORD,
+                None,
+                &word_posting(*n, head, "main"),
+            )
+            .unwrap();
+        g.forge.refuse_query(true);
+        g.round();
+        assert_eq!(g.of(*n).len(), 1, "{:?}", g.subs());
+        assert_eq!(g.of(*n)[0]["from"]["agent"], "crw-1");
+    });
+}
+
+/// A pull request that a submit opened, by sluice's own app, is the
+/// submitter's offer: it waits for its conditions alone, and goes on once
+/// they hold (`a-ready-pull-request-is-its-persons-standing-offer`).
+#[test]
+fn a_request_a_submit_opened_waits_for_its_conditions_alone() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let w = g.session("own", &[("own.txt", "own\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from(&w);
+        assert_eq!(pull.author, "sluice", "{pull:?}");
+        g.step();
+        let head = Rev::new(&pull.head);
+        assert_eq!(g.posted(&head).unwrap().1, "waiting: needs 1 review");
+        g.gh()
+            .review(pull.number, "reviewer", "APPROVED", &pull.head)
+            .unwrap();
+        g.step();
+        assert_eq!(g.of(pull.number).len(), 1, "{:?}", g.subs());
     });
 }
 
@@ -1325,6 +1944,52 @@ fn reviews_on_an_older_head_do_not_count() {
         g.step();
         assert!(g.of(n).is_empty(), "{:?}", g.subs());
         assert_eq!(g.posted(&new).unwrap().1, "waiting: needs 1 review");
+    });
+}
+
+/// The policy's `reviews`: an approval by somebody who may not push to the
+/// repository counts for nothing, and one by somebody who may push counts,
+/// where the one query reads them and where each request is read alone.
+#[test]
+fn an_approval_counts_only_from_one_who_may_push() {
+    for alone in [false, true] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, "reviews = 1");
+            g.f.world.hold_runs(true);
+            g.forge.refuse_query(alone);
+            g.gh().may_only_read("reader").unwrap();
+            let (n, head) = g.by_hand("unit/read", &[("r.txt", Some("r\n"))], false);
+            g.gh().review(n, "reader", "APPROVED", &head.0).unwrap();
+            g.round();
+            assert!(g.of(n).is_empty(), "alone: {alone}: {:?}", g.subs());
+            assert_eq!(g.posted(&head).unwrap().1, "waiting: needs 1 review");
+            g.gh().review(n, "writer", "APPROVED", &head.0).unwrap();
+            g.round();
+            assert_eq!(g.of(n).len(), 1, "alone: {alone}: {:?}", g.subs());
+        })
+    }
+}
+
+/// Under `reviews = 0` a pull request that a submit offered, read alone, is
+/// submitted with nothing asked of its reviews, nor of who gave them. One
+/// with no submit has its reviews read, and a reader's approval is no word.
+#[test]
+fn a_policy_that_asks_for_no_review_reads_none() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "reviews = 0", "");
+        g.f.world.hold_runs(true);
+        let (_, pull) = g.opened_here_held_by_b("free");
+        g.approve(pull.number);
+        g.gh().may_only_read("reader").unwrap();
+        let (hand, head) = g.by_hand("unit/hand", &[("h.txt", Some("h\n"))], false);
+        g.gh().review(hand, "reader", "APPROVED", &head.0).unwrap();
+        g.be("b");
+        g.forge.refuse_query(true);
+        g.round();
+        assert_eq!(g.of(pull.number).len(), 1, "{:?}", g.subs());
+        assert_eq!(g.calls(&format!("reviews/{}", pull.number)), 0);
+        assert!(g.of(hand).is_empty(), "{:?}", g.subs());
+        assert_eq!(g.shows(hand), NEEDS_A_WORD);
     });
 }
 
@@ -1386,7 +2051,7 @@ fn closed_while_queued() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
         g.f.world.hold_runs(true);
-        let (n, _) = g.by_hand("unit/closed", &[("c.txt", Some("x\n"))], false);
+        let (n, _) = g.by_hand_offered("unit/closed", &[("c.txt", Some("x\n"))]);
         g.step();
         assert_eq!(g.of(n).len(), 1);
         g.gh().close(n).unwrap();
@@ -1404,7 +2069,7 @@ fn a_request_closed_under_test_drops_its_combination() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
         g.f.world.hold_runs(true);
-        let (n, _) = g.by_hand("unit/closing", &[("c.txt", Some("x\n"))], false);
+        let (n, _) = g.by_hand_offered("unit/closing", &[("c.txt", Some("x\n"))]);
         g.step();
         let id = g.of(n)[0]["id"].clone();
         assert_eq!(g.of(n)[0]["state"], "testing", "{:?}", g.subs());
@@ -1422,13 +2087,13 @@ fn a_request_closed_under_test_drops_its_combination() {
     });
 }
 
-/// A blamed pull request whose author marks it a draft and then ready
-/// again, with no new commits, is submitted again on the same head.
+/// A blamed pull request that somebody who may push marks a draft and then
+/// ready again, with no new commits, is submitted again on the same head.
 #[test]
 fn blamed_then_retried() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
-        let (n, head) = g.by_hand("unit/retried", &[("broken", Some("x\n"))], false);
+        let (n, head) = g.by_hand_offered("unit/retried", &[("broken", Some("x\n"))]);
         g.step_until("blamed", |g| {
             g.of(n).first().is_some_and(|s| s["state"] == "failed")
         });
@@ -1451,7 +2116,7 @@ fn blamed_then_retried() {
 fn blamed_and_left_alone() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
-        let (n, head) = g.by_hand("unit/alone", &[("broken", Some("x\n"))], false);
+        let (n, head) = g.by_hand_offered("unit/alone", &[("broken", Some("x\n"))]);
         g.step_until("blamed", |g| {
             g.of(n).first().is_some_and(|s| s["state"] == "failed")
         });
@@ -1500,8 +2165,8 @@ fn an_equip_that_fails_blames_no_one_and_posts_nothing() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
         g.f.world.start_fails(Some(EQUIP_FAILS));
-        let (one, first) = g.by_hand("unit/equip-a", &[("a.txt", Some("a\n"))], false);
-        let (two, second) = g.by_hand("unit/equip-b", &[("b.txt", Some("b\n"))], false);
+        let (one, first) = g.by_hand_offered("unit/equip-a", &[("a.txt", Some("a\n"))]);
+        let (two, second) = g.by_hand_offered("unit/equip-b", &[("b.txt", Some("b\n"))]);
         // Each round past a wait tries the branch once more.
         for round in 0..6 {
             if round > 0 {
@@ -1587,7 +2252,7 @@ fn withdrawn_by_the_operator_opened_by_hand() {
         );
         assert!(
             summary.contains("by the operator")
-                && summary.contains("New commits, or marking it a draft and then ready for review")
+                && summary.contains("or a new approval by somebody who may push, submits it again")
                 && summary.contains("Forecast:"),
             "{summary}"
         );
@@ -1599,24 +2264,511 @@ fn withdrawn_by_the_operator_opened_by_hand() {
     });
 }
 
-/// Withdrawn by the operator, then retried by its author: marked draft and
-/// then ready, with no new commits, the same head is submitted again; a
-/// draft waits.
+/// Withdrawn by the operator, then marked a draft and ready again by its
+/// author, with no new commits: a ready mark brings back nothing withdrawn,
+/// so it waits, its check still naming who withdrew it.
 #[test]
 fn withdrawn_by_the_operator_then_retried_by_its_author() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "reviews = 1");
-        let (n, head) = withdrawn_by_hand(&g, "unit/rests-retried");
+        let (n, _) = withdrawn_by_hand(&g, "unit/rests-retried");
+        assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
+        for draft in [true, false] {
+            g.a_second_passes();
+            g.gh().set_draft(n, draft).unwrap();
+            assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
+            assert_eq!(g.shows(n), "waiting: withdrawn by the operator");
+            assert_eq!(g.is_draft(n), draft);
+        }
+    });
+}
+
+/// An approval after a withdrawal is a new word: the same head is submitted
+/// again, in its approver's name, though it was approved before. So it is by
+/// a submit from its branch.
+#[test]
+fn an_approval_after_a_withdrawal_brings_it_back() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let (n, head) = withdrawn_by_hand(&g, "unit/rests-approved");
         assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
         g.a_second_passes();
-        g.gh().set_draft(n, true).unwrap();
-        g.step();
-        assert_eq!(g.of(n).len(), 1, "a draft waits: {:?}", g.subs());
-        g.gh().set_draft(n, false).unwrap();
+        g.gh().review(n, "second", "APPROVED", &head.0).unwrap();
         let subs = g.of_after(n, 1);
         assert_eq!(subs.len(), 2, "{subs:?}");
         assert_eq!(subs[1]["head"], head.0.as_str());
+        assert_eq!(subs[1]["from"]["agent"], "second");
         assert_ne!(subs[1]["state"], "withdrawn", "{subs:?}");
+    });
+}
+
+/// A request whose own agent withdrew its submission is taken no more for
+/// standing open, approved and ready: neither a round nor a ready mark
+/// brings it back. A submit from its branch does.
+#[test]
+fn a_request_its_own_agent_withdrew_is_not_taken_again() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let (w, n) = opened_by(&g, "person", "own", "Own work", "Own work");
+        g.gh().set_draft(n, false).unwrap();
+        g.approve(n);
+        g.step();
+        // Closed and opened again, and drafted and marked ready, while it
+        // was queued: neither took it out, and neither excuses the
+        // withdrawal.
+        g.a_second_passes();
+        g.gh().close(n).unwrap();
+        g.gh().reopen(n).unwrap();
+        g.a_second_passes();
+        g.gh().set_draft(n, true).unwrap();
+        g.gh().set_draft(n, false).unwrap();
+        g.step();
+        let id = g.of(n)[0]["id"].as_u64().unwrap().to_string();
+        let (code, said) = g.sluice(&["withdraw", &id, "--as", "reviewer"]);
+        assert_eq!(code, 0, "{said}");
+        let subs = g.of_after(n, 3);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0]["state"], "withdrawn", "{subs:?}");
+        assert!(!g.is_draft(n), "it stays ready");
+        assert_eq!(g.shows(n), "waiting: withdrawn by reviewer");
+        g.a_second_passes();
+        g.gh().set_draft(n, true).unwrap();
+        g.gh().set_draft(n, false).unwrap();
+        assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
+        g.a_second_passes();
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.of_after(n, 1).len(), 2, "{:?}", g.subs());
+    });
+}
+
+/// A person who takes a queued request out by GitHub's own means gives it
+/// back so: one turned into a draft is submitted again once somebody who
+/// may push marks it ready, and one closed once it is open again, whether a
+/// person or a submit opened it.
+#[test]
+fn a_request_drafted_or_closed_by_a_person_keeps_its_way_back() {
+    for by_submit in [false, true] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, "");
+            g.f.world.hold_runs(true);
+            let open = |name: &str| match by_submit {
+                true => {
+                    let w = g.session(name, &[(&format!("{name}.txt"), "x\n")]);
+                    g.submitted(&w, &["--no-wait"]);
+                    g.pull_from(&w).number
+                }
+                false => {
+                    let file = format!("{name}.txt");
+                    let changes = [(file.as_str(), Some("x\n"))];
+                    g.by_hand_offered(&format!("unit/{name}"), &changes).0
+                }
+            };
+            let (drafted, closed) = (open("drafted"), open("closed"));
+            g.step();
+            g.a_second_passes();
+            g.gh().set_draft(drafted, true).unwrap();
+            g.gh().close(closed).unwrap();
+            g.step();
+            g.step();
+            for n in [drafted, closed] {
+                let subs = g.of(n);
+                assert_eq!(subs.len(), 1, "{subs:?}");
+                assert_eq!(subs[0]["state"], "withdrawn", "{subs:?}");
+            }
+            g.a_second_passes();
+            g.gh().set_draft(drafted, false).unwrap();
+            g.gh().reopen(closed).unwrap();
+            g.step();
+            for n in [drafted, closed] {
+                let subs = g.of(n);
+                assert_eq!(subs.len(), 2, "by a submit: {by_submit}: {subs:?}");
+                assert_ne!(subs[1]["state"], "withdrawn", "{subs:?}");
+                assert!(!g.is_draft(n), "by a submit: {by_submit}: #{n}");
+            }
+        })
+    }
+}
+
+/// The summary of sluice's check on pull request `n`'s head.
+fn says(g: &OnGitHub, n: u64) -> String {
+    let head = g.forge.pull(&repo(), n).unwrap().unwrap().head;
+    g.posted(&Rev::new(head)).unwrap().2
+}
+
+/// The state of each submission from `n`, oldest first.
+fn states(g: &OnGitHub, n: u64) -> Vec<String> {
+    let state = |s: &Value| s["state"].as_str().unwrap().to_string();
+    g.of(n).iter().map(state).collect()
+}
+
+/// The words of a request whose approval `reviewer` took back.
+const TAKEN_BACK: &str =
+    "reviewer took the approval back. It waits for a new approval or a submit.";
+
+/// The one approval that offered a queued request is dismissed, or followed
+/// by the same person's request for changes: it leaves the queue with no
+/// blame and no comment, stays open and out of draft, and says whose
+/// approval went. No draft, ready mark, close or reopening brings it back;
+/// a new approval does.
+#[test]
+fn an_approval_taken_back_takes_its_request_out() {
+    for asks_changes in [false, true] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, "");
+            g.f.world.hold_runs(true);
+            let (n, head) = g.by_hand_offered("ann/fix", &[("f.txt", Some("f\n"))]);
+            assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
+            g.a_second_passes();
+            match asks_changes {
+                true => {
+                    let changes = "CHANGES_REQUESTED";
+                    g.gh().review(n, "reviewer", changes, &head.0).unwrap();
+                }
+                false => g.gh().dismiss(n, "reviewer").unwrap(),
+            }
+            g.step();
+            assert_eq!(states(&g, n), ["withdrawn"], "{:?}", g.subs());
+            assert!(!g.is_draft(n));
+            assert_eq!(g.shows(n), NEEDS_A_WORD);
+            assert!(says(&g, n).contains(TAKEN_BACK), "{}", says(&g, n));
+            assert!(g.comments(n).is_empty(), "{:?}", g.comments(n));
+            g.a_second_passes();
+            g.gh().set_draft(n, true).unwrap();
+            g.step();
+            g.gh().set_draft(n, false).unwrap();
+            g.step();
+            g.gh().close(n).unwrap();
+            g.gh().reopen(n).unwrap();
+            assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
+            g.a_second_passes();
+            g.approve(n);
+            assert_eq!(g.of_after(n, 1).len(), 2, "{:?}", g.subs());
+            assert_ne!(states(&g, n)[1], "withdrawn");
+        });
+    }
+}
+
+/// The approval goes after intake read the requests and before the merge is
+/// written, so their list says nothing of it: the count is read once more
+/// there, and nothing lands. While GitHub does not answer that read the
+/// merge waits, whatever was read before, and is asked again.
+#[test]
+fn an_approval_taken_back_right_before_the_merge_stops_it() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (n, _) = g.by_hand_offered("ann/fix", &[("f.txt", Some("f\n"))]);
+        g.step();
+        g.step();
+        let tip = g.f.world.tip("main");
+        g.forge.fail_reviews(n, true);
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        for _ in 0..3 {
+            g.round();
+            assert_eq!(g.f.world.tip("main"), tip, "GitHub did not answer");
+            assert_ne!(states(&g, n), ["withdrawn"], "{:?}", g.subs());
+        }
+        g.gh().dismiss_unlisted(n, "reviewer").unwrap();
+        g.forge.fail_reviews(n, false);
+        g.round();
+        assert_eq!(g.f.world.tip("main"), tip, "{:?}", g.subs());
+        g.step();
+        assert_eq!(states(&g, n), ["withdrawn"], "{:?}", g.subs());
+        assert_eq!(g.f.world.tip("main"), tip);
+        assert!(says(&g, n).contains(TAKEN_BACK), "{}", says(&g, n));
+        g.a_second_passes();
+        g.approve(n);
+        g.step_until("landed", |g| {
+            states(g, n).last().is_some_and(|s| s == "landed")
+        });
+    });
+}
+
+/// GitHub does not answer the read right before the merge, and nobody took
+/// anything back: the request lands once GitHub answers.
+#[test]
+fn a_merge_waits_for_githubs_answer() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let (n, _) = g.by_hand_offered("ann/fix", &[("f.txt", Some("f\n"))]);
+        g.step();
+        g.step();
+        g.forge.fail_reviews(n, true);
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        g.round();
+        g.round();
+        assert_ne!(states(&g, n), ["landed"]);
+        g.forge.fail_reviews(n, false);
+        g.step_until("landed", |g| states(g, n) == ["landed"]);
+    });
+}
+
+/// GitHub does not answer for the first of two requests as they are to land:
+/// that one sits out, and the other is tested without it and lands. The first
+/// lands once GitHub answers.
+#[test]
+fn a_request_behind_an_unreadable_one_lands() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (first, _) = g.by_hand_offered("ann/first", &[("f.txt", Some("f\n"))]);
+        g.step();
+        let (behind, _) = g.by_hand_offered("bob/behind", &[("b.txt", Some("b\n"))]);
+        g.step();
+        g.step();
+        g.forge.fail_reviews(first, true);
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        for _ in 0..10 {
+            g.round();
+        }
+        assert_eq!(states(&g, behind), ["landed"], "{:?}", g.subs());
+        let waits = states(&g, first);
+        assert_eq!(waits.len(), 1, "{:?}", g.subs());
+        assert!(!["landed", "withdrawn"].contains(&waits[0].as_str()));
+        g.forge.fail_reviews(first, false);
+        g.step_until("landed", |g| states(g, first) == ["landed"]);
+    });
+}
+
+/// GitHub's one query counts an approval that its reads of one request do
+/// not: what let the request into the queue lets it land.
+#[test]
+fn an_approval_only_the_query_counts_lands() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.forge.counted_by_the_query_alone("reviewer");
+        let (n, _) = g.by_hand_offered("ann/fix", &[("f.txt", Some("f\n"))]);
+        g.step_until("landed", |g| states(g, n) == ["landed"]);
+    });
+}
+
+/// The host stops once the landing is written and before its push, and the
+/// approval goes then, which no list says. The next round asks before it
+/// pushes: nothing lands, and the request leaves the queue, saying whose
+/// approval went.
+#[test]
+fn an_approval_taken_back_after_its_landing_was_written() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (n, _) = g.by_hand_offered("ann/fix", &[("f.txt", Some("f\n"))]);
+        g.step();
+        g.step();
+        let tip = g.f.world.tip("main");
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        g.f.world.crash(sluice_fakes::Crash::BeforeMove);
+        let (code, said) = g.sluice(&["step", "main"]);
+        assert_eq!(code, sluice::INTERNAL, "{said}");
+        assert_eq!(states(&g, n), ["landing"], "{:?}", g.subs());
+        g.gh().dismiss_unlisted(n, "reviewer").unwrap();
+        for _ in 0..3 {
+            g.round();
+            assert_eq!(g.f.world.tip("main"), tip, "{:?}", g.subs());
+        }
+        assert_eq!(states(&g, n), ["withdrawn"], "{:?}", g.subs());
+        assert!(says(&g, n).contains(TAKEN_BACK), "{}", says(&g, n));
+    });
+}
+
+/// One of two approvals is taken back: with `reviews = 1` the other holds
+/// the request in the queue, in its place; with `reviews = 2` it leaves, and
+/// one new approval beside the one that stands brings it back.
+#[test]
+fn one_of_two_approvals_taken_back() {
+    for needed in [1, 2] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, &format!("reviews = {needed}"));
+            g.f.world.hold_runs(true);
+            let (n, head) = g.by_hand("ann/fix", &[("f.txt", Some("f\n"))], false);
+            g.gh().review(n, "bob", "APPROVED", &head.0).unwrap();
+            g.a_second_passes();
+            g.approve(n);
+            let queued = g.of_after(n, 2);
+            assert_eq!(queued.len(), 1, "{:?}", g.subs());
+            g.a_second_passes();
+            g.gh().dismiss(n, "reviewer").unwrap();
+            g.step();
+            if needed == 1 {
+                let still = g.of_after(n, 1);
+                assert_eq!(still.len(), 1, "{still:?}");
+                assert_eq!(still[0]["id"], queued[0]["id"]);
+                assert_eq!(still[0]["submitted"], queued[0]["submitted"]);
+                assert_ne!(still[0]["state"], "withdrawn");
+                return;
+            }
+            assert_eq!(states(&g, n), ["withdrawn"], "{:?}", g.subs());
+            assert_eq!(g.shows(n), "waiting: needs 1 review");
+            assert!(says(&g, n).contains(TAKEN_BACK), "{}", says(&g, n));
+            g.a_second_passes();
+            g.gh().review(n, "cid", "APPROVED", &head.0).unwrap();
+            assert_eq!(g.of_after(n, 1).len(), 2, "{:?}", g.subs());
+        });
+    }
+}
+
+/// A submit is the word. With no review asked for, an approval that goes
+/// changes nothing, and no review is read before the merge. With one asked
+/// for, the count holds all the same: the request leaves the queue.
+#[test]
+fn a_submitted_request_whose_approval_goes() {
+    for needed in [0, 1] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, &format!("reviews = {needed}"));
+            g.f.world.hold_runs(true);
+            let w = g.session("counted", &[("c.txt", "c\n")]);
+            g.submitted(&w, &["--no-wait"]);
+            let n = g.pull_from(&w).number;
+            g.approve(n);
+            assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
+            g.a_second_passes();
+            g.gh().dismiss(n, "reviewer").unwrap();
+            g.step();
+            assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+            if needed == 1 {
+                assert_eq!(states(&g, n), ["withdrawn"], "{:?}", g.subs());
+                assert!(!g.is_draft(n));
+                assert!(says(&g, n).contains(TAKEN_BACK), "{}", says(&g, n));
+                return;
+            }
+            let read = g.calls(&format!("reviews/{n}"));
+            g.f.world.hold_runs(false);
+            g.f.world.complete_all();
+            g.step_until("landed", |g| states(g, n) == ["landed"]);
+            assert_eq!(g.calls(&format!("reviews/{n}")), read);
+        });
+    }
+}
+
+/// An older sluice queued a request that nobody offered. A host that starts
+/// with this one reads its word once and takes it out, with nothing landed;
+/// one that a submit offered stays, across a restart too.
+#[test]
+fn a_request_queued_with_no_word_leaves_the_queue() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("offered", &[("o.txt", "o\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let offered = g.pull_from(&w).number;
+        let (n, _) = g.by_hand_offered("ann/fix", &[("f.txt", Some("f\n"))]);
+        assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
+        g.forge.forget_reviews(n).unwrap();
+        g.restart();
+        g.step();
+        assert_eq!(states(&g, n), ["withdrawn"], "{:?}", g.subs());
+        assert_eq!(g.shows(n), NEEDS_A_WORD);
+        let words = says(&g, n);
+        assert!(
+            words.contains("No submit offers this commit now"),
+            "{words}"
+        );
+        assert_ne!(states(&g, offered), ["withdrawn"], "{:?}", g.subs());
+        g.a_second_passes();
+        g.approve(n);
+        assert_eq!(g.of_after(n, 1).len(), 2, "{:?}", g.subs());
+    });
+}
+
+/// A request that somebody closed and opened again, or drafted and marked
+/// ready, between two askings never left the queue by it. Its own agent's
+/// withdrawal later is a withdrawal: nothing brings it back but a new word.
+#[test]
+fn an_act_undone_before_the_withdrawal_excuses_nothing() {
+    for closes in [true, false] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, "");
+            g.f.world.hold_runs(true);
+            let w = g.session("undone", &[("u.txt", "u\n")]);
+            g.submitted(&w, &["--no-wait"]);
+            let n = g.pull_from(&w).number;
+            let id = g.of_after(n, 1)[0]["id"].as_u64().unwrap().to_string();
+            g.a_second_passes();
+            match closes {
+                true => g.gh().close(n).unwrap(),
+                false => g.gh().set_draft(n, true).unwrap(),
+            }
+            g.a_second_passes();
+            match closes {
+                true => g.gh().reopen(n).unwrap(),
+                false => g.gh().set_draft(n, false).unwrap(),
+            }
+            let subs = g.of_after(n, 1);
+            assert_eq!(subs.len(), 1, "closes: {closes}: {subs:?}");
+            assert_ne!(subs[0]["state"], "withdrawn", "closes: {closes}");
+            let (code, said) = g.sluice(&["withdraw", &id, "--as", &w]);
+            assert_eq!(code, 0, "{said}");
+            for _ in 0..2 {
+                g.step();
+                g.a_second_passes();
+                g.gh().set_draft(n, false).unwrap();
+            }
+            let subs = g.of_after(n, 1);
+            assert_eq!(subs.len(), 1, "closes: {closes}: {subs:?}");
+            assert_eq!(subs[0]["state"], "withdrawn", "{subs:?}");
+        })
+    }
+}
+
+/// GitHub refuses the timeline that would say a person drafted a queued
+/// request: it reads as withdrawn, so their ready mark brings back nothing,
+/// and each round names what it could not read. An approval given since is a
+/// word once GitHub answers.
+#[test]
+fn a_timeline_that_cannot_be_read_is_a_withdrawal() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (n, _) = g.by_hand_offered("unit/unread", &[("u.txt", Some("u\n"))]);
+        g.step();
+        assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+        g.forge.fail_timeline(n, true);
+        g.a_second_passes();
+        g.gh().set_draft(n, true).unwrap();
+        g.round();
+        g.a_second_passes();
+        g.gh().set_draft(n, false).unwrap();
+        for _ in 0..2 {
+            let warned = g.round();
+            let named = format!("reading pull/{n}'s timeline");
+            assert!(warned.iter().any(|w| w.contains(&named)), "{warned:?}");
+            assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+        }
+        assert_eq!(g.shows(n), "waiting: withdrawn by reviewer");
+        g.forge.fail_timeline(n, false);
+        g.approve(n);
+        let subs = g.of_after(n, 1);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+    });
+}
+
+/// A ready mark by somebody who may only read brings back no blamed request,
+/// whose check goes on saying that it failed; one by somebody who may push
+/// does.
+#[test]
+fn a_ready_mark_by_a_reader_brings_nothing_back() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.gh().may_only_read("reader").unwrap();
+        let (n, _) = g.by_hand_offered("unit/read", &[("broken", Some("x\n"))]);
+        g.step_until("blamed", |g| {
+            g.of(n).first().is_some_and(|s| s["state"] == "failed")
+        });
+        for (who, submissions) in [("reader", 1), ("writer", 2)] {
+            g.a_second_passes();
+            g.gh().set_draft_by(who, n, true).unwrap();
+            g.gh().set_draft_by(who, n, false).unwrap();
+            let subs = g.of_after(n, 1);
+            assert_eq!(subs.len(), submissions, "{who}: {subs:?}");
+            if who == "reader" {
+                assert_eq!(g.shows(n), "failed: app:test");
+            }
+        }
     });
 }
 
@@ -1647,7 +2799,7 @@ fn withdrawn_by_the_operator_then_a_new_commit() {
 fn one_report_comment_edited_until_landed() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
-        let (n, head) = g.by_hand("unit/fine", &[("fine", Some("x\n"))], false);
+        let (n, head) = g.by_hand_offered("unit/fine", &[("fine", Some("x\n"))]);
         g.step_until("landed", |g| {
             g.of(n).first().is_some_and(|s| s["state"] == "landed")
         });
@@ -1681,8 +2833,8 @@ fn one_report_comment_edited_until_landed() {
 fn behind_a_blamed_pull_request_no_failure_is_shown() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
-        let (one, _) = g.by_hand("unit/broken", &[("broken", Some("x\n"))], false);
-        let (two, head) = g.by_hand("unit/fine", &[("fine", Some("x\n"))], false);
+        let (one, _) = g.by_hand_offered("unit/broken", &[("broken", Some("x\n"))]);
+        let (two, head) = g.by_hand_offered("unit/fine", &[("fine", Some("x\n"))]);
         g.step_until("blamed", |g| {
             g.of(one).first().is_some_and(|s| s["state"] == "failed")
         });
@@ -1716,8 +2868,8 @@ fn s63_a_request_sluice_cannot_fetch_holds_no_other() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "reviews = 0");
         g.f.world.hold_runs(true);
-        let (gone, gone_head) = g.by_hand("unit/gone", &[("gone.txt", Some("g\n"))], false);
-        let (fine, fine_head) = g.by_hand("unit/fine", &[("fine.txt", Some("x\n"))], false);
+        let (gone, gone_head) = g.by_hand_offered("unit/gone", &[("gone.txt", Some("g\n"))]);
+        let (fine, fine_head) = g.by_hand_offered("unit/fine", &[("fine.txt", Some("x\n"))]);
         g.headless(gone, true);
         let warned = g.round();
         assert!(names_no_head(&warned, gone), "{warned:?}");
@@ -1738,7 +2890,7 @@ fn s63_a_request_sluice_cannot_fetch_holds_no_other() {
         let subs = g.of(gone);
         assert_eq!(subs.len(), 1, "{subs:?}");
         assert_eq!(subs[0]["head"], gone_head.0.as_str());
-        let (third, _) = g.by_hand("unit/third", &[("third.txt", Some("t\n"))], false);
+        let (third, _) = g.by_hand_offered("unit/third", &[("third.txt", Some("t\n"))]);
         g.headless(third, true);
         assert!(names_no_head(&g.round(), third));
         g.gh().close(third).unwrap();
@@ -1766,6 +2918,7 @@ fn a_request_is_taken_in_at_its_apis_head_while_its_pull_ref_lags() {
         let (n, first) = g.by_hand("unit/lagging", &[("lag.txt", Some("1\n"))], false);
         g.lags(n, &first);
         let head = g.push_more(n, "lag.txt");
+        g.approve(n);
         let warned = g.round();
         assert!(!names(&warned, n), "{warned:?}");
         let subs = g.of(n);
@@ -1782,7 +2935,7 @@ fn a_request_whose_branch_moved_on_is_taken_in_at_its_apis_head() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "reviews = 0");
         g.f.world.hold_runs(true);
-        let (n, head) = g.by_hand("unit/ahead", &[("a.txt", Some("1\n"))], false);
+        let (n, head) = g.by_hand_offered("unit/ahead", &[("a.txt", Some("1\n"))]);
         let later = g.f.world.work(&head, &[("a.txt", Some("2\n"))]);
         g.branch_moved("unit/ahead", &later);
         let warned = g.round();
@@ -1895,7 +3048,7 @@ fn a_draft_whose_head_cannot_be_fetched_is_only_a_draft() {
         let g = OnGitHub::new(&kit, "");
         g.f.world.hold_runs(true);
         let (draft, draft_head) = g.by_hand("unit/drafted", &[("d.txt", Some("d\n"))], true);
-        let (ready, _) = g.by_hand("unit/ready", &[("r.txt", Some("r\n"))], false);
+        let (ready, _) = g.by_hand_offered("unit/ready", &[("r.txt", Some("r\n"))]);
         g.headless(draft, true);
         let warned = g.round();
         assert!(
@@ -2118,9 +3271,9 @@ fn a_request_opened_before_titles_changed_is_retitled() {
     });
 }
 
-/// A request a person opened keeps their title, whatever the
-/// subject; the submit still writes its description and marks it
-/// ready at the head submitted.
+/// A request a person opened keeps their title and the text of their
+/// description, whatever the subject; the submit adds its marks beneath,
+/// once however often it runs, and marks it ready at the head submitted.
 #[test]
 fn a_subject_on_a_request_opened_by_hand_leaves_its_title() {
     support::in_kit(|kit| {
@@ -2132,15 +3285,16 @@ fn a_subject_on_a_request_opened_by_hand_leaves_its_title() {
             "Change r.txt",
             "Review cards, first pass",
         );
+        g.gh().describe(n, "Reviewers: start at cards.rs").unwrap();
         let head = g.pull_from("unit/review").head;
+        g.submitted(&w, &["--no-wait"]);
         let said = g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
         let pull = g.pull_from("unit/review");
         assert_eq!(pull.number, n);
         assert_eq!(pull.title, "Review cards, first pass");
-        assert!(
-            pull.body.starts_with("Change r.txt\n\n<!-- sluice: agent="),
-            "{}",
-            pull.body
+        assert_eq!(
+            pull.body,
+            "Reviewers: start at cards.rs\n\n<!-- sluice: agent=unit/review -->"
         );
         assert!(!pull.draft && pull.head == head, "{pull:?}");
         assert!(
@@ -2148,6 +3302,578 @@ fn a_subject_on_a_request_opened_by_hand_leaves_its_title() {
             "{said}"
         );
     });
+}
+
+/// The description of a request a submit opened, once a person edited it,
+/// keeps their text at every later submit, whose marks take the place of the
+/// last; where GitHub would not hold the text and the marks, the text stays
+/// alone.
+#[test]
+fn a_description_a_person_edited_stays() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("edited", &[("e.txt", "e\n")]);
+        g.submitted(&w, &["--no-wait", "--priority", "5"]);
+        let n = g.pull_from(&w).number;
+        g.gh()
+            .describe(n, "Read e.txt first.\n\n<!-- sluice: priority=5 -->")
+            .unwrap();
+        let head = g.commit_in(&w, &[("e2.txt", "e\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from(&w);
+        assert_eq!(pull.head, head.0);
+        assert_eq!(
+            pull.body,
+            "Read e.txt first.\n\n<!-- sluice: agent=unit/edited -->"
+        );
+        let long = "x".repeat(pulls::DESCRIPTION_LIMIT);
+        g.gh().describe(n, &long).unwrap();
+        g.commit_in(&w, &[("e3.txt", "e\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        assert!(g.pull_from(&w).body == long, "the text alone");
+    });
+}
+
+/// Somebody else pushed a commit to the branch of an agent's request, and
+/// the agent's worktree lacks it: its submit is refused, alone and in a
+/// group, naming the commit, and nothing is pushed, edited, marked or
+/// withdrawn for any worktree. Once the worktree takes the commit in, the
+/// submit goes on.
+#[test]
+fn a_submit_that_lacks_the_requests_head_is_refused_and_pushes_nothing() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("lacks", &[("l.txt", "l\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from(&w).number;
+        let theirs = g.pushed_by_another(n, "Fix the lock\n\nIt was open.");
+        let own = g.commit_in(&w, &[("more.txt", "more\n")]);
+        let other = g.session("other", &[("o.txt", "o\n")]);
+        let stands = || -> Vec<(Value, Value)> {
+            let subs = g.of(n);
+            subs.iter()
+                .map(|s| (s["head"].clone(), s["state"].clone()))
+                .collect()
+        };
+        let (pull, subs) = (g.pull_from(&w), stands());
+
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        for part in [
+            "refused: ",
+            &format!("lacks 1 commit of pull request #{n}"),
+            &format!("{} Fix the lock", theirs.short()),
+            "takes it into its branch and submits again",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(!said.contains("It was open"), "its subject alone: {said}");
+        let (code, out) = g.submit_group(&[other.clone(), w.clone()], &["--no-wait", "--json"]);
+        assert_eq!(code, 2, "{out}");
+        let doc = last_document(&out);
+        assert_eq!(doc["error"]["worktrees"], serde_json::json!([w]), "{doc}");
+        assert_eq!(doc["error"]["kind"], "refused", "{doc}");
+        assert!(
+            doc["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("Fix the lock")),
+            "{doc}"
+        );
+        assert_eq!(g.pushed(&other), None);
+        assert_eq!(g.pull_from(&w), pull);
+        assert_eq!(stands(), subs, "its submission stands");
+        assert_eq!(g.word(&own), Value::Null);
+
+        let taken_in = g.f.world.merge_ours(&own, &theirs, "Take the fix in");
+        g.moves(&w, &taken_in);
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.pull_from(&w).head, taken_in.0);
+        assert_eq!(g.word(&taken_in)["offers"], true);
+    });
+}
+
+/// The request from the agent's branch is into `bolt/x`, and another person
+/// pushed a commit to it. A submit into `main`, where the branch has no
+/// request, is refused as one into `bolt/x` is, and pushes nothing. With the
+/// commit taken in it goes through, its push leased on the head read.
+#[test]
+fn a_submit_into_another_branch_overwrites_no_commit_either() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::with_bolt(&kit);
+        g.f.world.hold_runs(true);
+        let w = g.session("two-bases", &[("t.txt", "t\n")]);
+        let own = g.f.seams().driver.session(&w).unwrap().head;
+        let n = g
+            .gh()
+            .open_by("person", "bolt/x", &w, &own.0, false, None)
+            .unwrap();
+        let theirs = g.pushed_by_another(n, "Fix the lock");
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        for part in [
+            &format!("lacks 1 commit of pull request #{n}"),
+            &format!("{} Fix the lock", theirs.short()),
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert_eq!(g.pushed(&w), None);
+        assert_eq!(g.pull_from(&w).head, theirs.0);
+
+        let taken_in = g.f.world.merge_ours(&own, &theirs, "Take the fix in");
+        g.moves(&w, &taken_in);
+        let raced = g.f.world.work(&theirs, &[("late.txt", Some("late\n"))]);
+        let host = g.host();
+        host.refs.racing.locked().insert(w.clone(), raced.clone());
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, sluice::INTERNAL, "{said}");
+        assert_eq!(g.pull_from(&w).head, raced.0, "the late commit stays");
+    });
+}
+
+/// An agent rebases the branch it submitted, in the worktree it submitted it
+/// from: the next submit replaces its own head and offers the rebased one.
+#[test]
+fn an_agent_rebases_its_own_submitted_branch() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("rebased", &[("r.txt", "r\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from(&w).number;
+        let head = g.rebase(&w, &[("r.txt", Some("r\n"))]);
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.pull_from(&w).head, head.0);
+        assert_eq!(g.word(&head)["offers"], true);
+        let subs = g.of_after(n, 1);
+        assert_eq!(subs.last().unwrap()["head"], head.0.as_str(), "{subs:?}");
+    });
+}
+
+/// A refused group act offers nothing, and its heads are its submitter's own
+/// all the same: each is amended or rebased and submitted again.
+#[test]
+fn a_refused_groups_heads_are_their_submitters_to_amend() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let ws = g.sessions(&["g1", "g2"]);
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let head = g.rebase(&ws[0], &[("g1.txt", Some("amended\n"))]);
+        g.submitted(&ws[0], &["--no-wait"]);
+        assert_eq!(g.pull_from(&ws[0]).head, head.0);
+        assert_eq!(g.word(&head)["offers"], true);
+    });
+}
+
+/// A submitter whose only name is an address, as `ann@laptop`, is named
+/// nowhere on GitHub, and its work is its own all the same: it rebases what
+/// it submitted, and withdraws it by its own name, which nobody else does.
+#[test]
+fn a_submitter_the_public_may_not_read_keeps_its_own_work() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("nameless", &[("n.txt", "n\n")]);
+        let own = g.agent(&w, "ann@laptop");
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.word(&own)["by"], Value::Null);
+        let n = g.pull_from(&w).number;
+        g.step();
+        let head = g.rebase(&w, &[("n.txt", Some("n again\n"))]);
+        g.agent(&w, "ann@laptop");
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.pull_from(&w).head, head.0);
+        let subs = g.of_after(n, 1);
+        let last = subs.last().unwrap();
+        assert_eq!(last["head"], head.0.as_str(), "{subs:?}");
+        let id = last["id"].as_u64().unwrap().to_string();
+        let (code, said) = g.withdraw_in(&w, &id, "bob@laptop");
+        assert_ne!(code, 0, "{said}");
+        let (code, said) = g.withdraw_in(&w, &id, "ann@laptop");
+        assert_eq!(code, 0, "{said}");
+        let subs = g.of(n);
+        assert_eq!(subs.last().unwrap()["state"], "withdrawn", "{subs:?}");
+    });
+}
+
+/// A person's commit on top of an agent's submitted work is not the agent's
+/// to overwrite: its rebase, which lacks the commit, is refused, and the
+/// branch stays where the person put it.
+#[test]
+fn a_rebase_over_a_persons_commit_is_refused() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("over", &[("o.txt", "o\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from(&w).number;
+        let theirs = g.pushed_by_another(n, "Fix the lock");
+        g.rebase(&w, &[("o.txt", Some("o\n"))]);
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        assert!(
+            said.contains(&format!("{} Fix the lock", theirs.short())),
+            "{said}"
+        );
+        assert_eq!(g.pull_from(&w).head, theirs.0);
+    });
+}
+
+/// Two people on `unit/review` in two repositories, no agent named, go by
+/// one name, their branch's: the second, whose own branch never held what
+/// the first submitted, is refused, naming the first one's commit.
+#[test]
+fn two_submitters_of_one_name_overwrite_nothing() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("review", &[("first.txt", "1\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let first = g.pull_from(&w).head;
+        g.be("b");
+        g.rebase(&w, &[("second.txt", Some("2\n"))]);
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        assert!(said.contains("Change first.txt"), "{said}");
+        assert_eq!(g.pull_from(&w).head, first);
+        assert_eq!(g.word(&Rev::new(&first))["by"], w.as_str());
+    });
+}
+
+/// A commit that reaches the branch after a submit read its head and before
+/// its push arrives refuses the push: the commit stays on the branch, and
+/// the submit's own head is offered to nobody.
+#[test]
+fn a_commit_pushed_during_a_submit_stays_on_the_branch() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("raced", &[("r.txt", "r\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let at = Rev::new(g.pull_from(&w).head);
+        let own = g.commit_in(&w, &[("own.txt", "own\n")]);
+        let theirs = g.f.world.work(&at, &[("theirs.txt", Some("theirs\n"))]);
+        let host = g.host();
+        host.refs.racing.locked().insert(w.clone(), theirs.clone());
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, sluice::INTERNAL, "{said}");
+        assert!(
+            said.contains(&format!("pushing {w} to origin failed")),
+            "{said}"
+        );
+        assert_eq!(g.pull_from(&w).head, theirs.0);
+        assert_eq!(g.word(&own), Value::Null);
+        assert_eq!(g.word(&theirs), Value::Null);
+    });
+}
+
+/// The branch holds another person's commit on GitHub and no request is open
+/// from it, since none was opened yet or somebody closed it: a submit that
+/// lacks the commit is refused, naming it, and pushes and opens nothing. With
+/// the commit taken in it goes through.
+#[test]
+fn a_submit_with_no_open_request_overwrites_no_commit() {
+    for closed in [false, true] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::new(&kit, "reviews = 1");
+            let w = g.session("shared", &[("s.txt", "s\n")]);
+            let own = g.f.seams().driver.session(&w).unwrap().head;
+            if closed {
+                g.submitted(&w, &["--no-wait"]);
+                g.gh().close(g.pull_from(&w).number).unwrap();
+            }
+            let before = (g.pushed(&w), g.forge.held().unwrap().pulls.len());
+            let lock = [("lock.txt", Some("fixed\n"))];
+            let theirs = g.f.world.work_saying(&own, &lock, "Fix the lock");
+            let host = g.host();
+            host.refs.moved.locked().insert(w.clone(), theirs.clone());
+            let (code, said) = g.submit(&w, &["--no-wait"]);
+            assert_eq!(code, 2, "{said}");
+            for part in [
+                "lacks 1 commit that its branch on the remote holds",
+                &format!("{} Fix the lock", theirs.short()),
+            ] {
+                assert!(said.contains(part), "{part}: {said}");
+            }
+            let after = (g.pushed(&w), g.forge.held().unwrap().pulls.len());
+            assert_eq!(after, before, "nothing pushed or opened");
+
+            let taken_in = g.f.world.merge_ours(&own, &theirs, "Take the fix in");
+            g.moves(&w, &taken_in);
+            g.submitted(&w, &["--no-wait"]);
+            assert_eq!(g.pushed(&w), Some(taken_in));
+        })
+    }
+}
+
+/// An agent whose request was closed amends what it submitted, and submits
+/// it again: the branch holds its own work alone, which it may replace.
+#[test]
+fn an_agent_amends_the_work_of_a_closed_request() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("amended", &[("a.txt", "a\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from(&w);
+        g.gh().close(pull.number).unwrap();
+        let host = g.host();
+        let held = Rev::new(&pull.head);
+        host.refs.moved.locked().insert(w.clone(), held);
+        let head = g.rebase(&w, &[("a.txt", Some("better\n"))]);
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.pushed(&w), Some(head));
+    });
+}
+
+/// What `wt submit` run again makes of the worktree `w`'s request: whether
+/// it stands, by what `sluice submit --status --json` says of it.
+fn stands(g: &OnGitHub, w: &str) -> bool {
+    use sluice::profiles::worktrunk::{standing, Standing};
+    let (code, out) = g.submit(w, &["--status", "--json"]);
+    match standing(Some(code), out.as_bytes(), b"") {
+        Ok(Standing::Nothing) => false,
+        Ok(_) => true,
+        Err(e) => panic!("{e}: {out}"),
+    }
+}
+
+/// A request with no word does not stand, so a run again of `wt submit`
+/// submits it: one a person opened, whether it waits for a word alone or
+/// for a review as well, on the host that leads the branch and on another,
+/// before the lead read it and after. Offered by a submit, or approved, it
+/// stands while it waits, and not once it was withdrawn.
+#[test]
+fn a_request_with_no_word_does_not_stand() {
+    for (lead, conditions) in [
+        ("a", ""),
+        ("a", "reviews = 1"),
+        ("b", ""),
+        ("b", "reviews = 1"),
+    ] {
+        support::in_kit(move |kit| {
+            let conditions = format!("{conditions}\nchecks = [\"qa/approved\"]");
+            let g = OnGitHub::unled(&kit, &conditions, "");
+            let case = format!("{lead} leads, {conditions}");
+            g.leads(lead);
+            g.be("a");
+            let opened = |name: &str| {
+                let (w, n) = opened_by(&g, "person", name, "By hand", "By hand");
+                g.gh().set_draft(n, false).unwrap();
+                (w, n)
+            };
+            let read_by_the_lead = || {
+                g.be(lead);
+                g.step();
+                g.be("a");
+                g.interval_passes();
+            };
+            let (w, _) = opened("submitted");
+            assert!(!stands(&g, &w), "{case}: not read by the lead");
+            read_by_the_lead();
+            assert!(!stands(&g, &w), "{case}");
+            g.submitted(&w, &["--no-wait"]);
+            assert!(stands(&g, &w), "{case}: offered by a submit");
+            read_by_the_lead();
+            assert!(stands(&g, &w), "{case}: offered by a submit");
+
+            let (w, n) = opened("approved");
+            g.approve(n);
+            assert!(stands(&g, &w), "{case}: approved");
+
+            let (w, n) = opened("approved-late");
+            read_by_the_lead();
+            assert!(!stands(&g, &w), "{case}: read by the lead with no word");
+            g.approve(n);
+            assert!(stands(&g, &w), "{case}: approved since the lead read it");
+        })
+    }
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (w, n) = opened_by(&g, "person", "withdrawn", "By hand", "By hand");
+        g.gh().set_draft(n, false).unwrap();
+        g.approve(n);
+        g.step();
+        let id = g.of(n)[0]["id"].as_u64().unwrap().to_string();
+        assert!(stands(&g, &w));
+        let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
+        assert_eq!(code, 0, "{said}");
+        g.step();
+        assert!(!stands(&g, &w));
+    });
+}
+
+/// The state `sluice submit --status --json` gives the worktree `w`'s
+/// request.
+fn state_of(g: &OnGitHub, w: &str) -> String {
+    let doc = last_document(&g.submitted(w, &["--status", "--json"]));
+    doc["state"].as_str().unwrap_or_default().to_string()
+}
+
+/// Host B leads main and posted that a request opened by hand has no word,
+/// or that its submission was withdrawn; a submit on A offers the head. Until
+/// B's next pass its check says so still, and the request stands on A, its
+/// state saying who takes it in.
+#[test]
+fn an_offer_the_lead_has_not_read_stands() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        g.f.world.hold_runs(true);
+        g.leads("b");
+        g.be("a");
+        let opened = |name: &str| {
+            let (w, n) = opened_by(&g, "person", name, "By hand", "By hand");
+            g.gh().set_draft(n, false).unwrap();
+            (w, n)
+        };
+        let (waits, n) = opened("waits");
+        let (withdrawn, m) = opened("withdrawn");
+        g.approve(m);
+        g.be("b");
+        g.step();
+        let id = g.of(m)[0]["id"].as_u64().unwrap().to_string();
+        let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
+        assert_eq!(code, 0, "{said}");
+        g.interval_passes();
+        g.step();
+        g.be("a");
+        g.interval_passes();
+        for (w, n, says) in [
+            (waits, n, NEEDS_A_WORD),
+            (withdrawn, m, "waiting: withdrawn by the operator"),
+        ] {
+            assert_eq!(g.shows(n), says);
+            assert_eq!(state_of(&g, &w), says);
+            assert!(!stands(&g, &w), "{says}");
+            g.submitted(&w, &["--no-wait", "--priority", "5"]);
+            g.interval_passes();
+            assert_eq!(g.shows(n), says, "B has not read it since");
+            assert_eq!(state_of(&g, &w), "waiting to be taken in by b", "{says}");
+            assert!(stands(&g, &w), "{says}");
+        }
+    });
+}
+
+/// A request that a submit opened, withdrawn, and which GitHub would not
+/// mark a draft, is held out of draft: it stands nowhere, on the host that
+/// leads the branch either, until somebody offers its head again.
+#[test]
+fn a_request_held_out_of_draft_does_not_stand() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("undrafted", &[("u.txt", "u\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from(&w).number;
+        g.step();
+        let id = g.of(n)[0]["id"].as_u64().unwrap().to_string();
+        g.forge.refuse_drafts(true);
+        let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
+        assert_eq!(code, 0, "{said}");
+        g.round();
+        assert!(!g.is_draft(n));
+        assert_eq!(state_of(&g, &w), "waiting: the next submit");
+        assert!(!stands(&g, &w));
+        g.a_second_passes();
+        g.approve(n);
+        assert!(stands(&g, &w), "approved since");
+    });
+}
+
+/// How a request that host B holds for the next submit came out of draft with
+/// no word for its head.
+#[derive(Clone, Copy, Debug)]
+enum OutOfDraft {
+    /// Withdrawn, and GitHub refused the draft mark.
+    DraftRefused,
+    /// Withdrawn, and a person marked it ready.
+    WithdrawnThenReadied,
+    /// At a head that no submit pushed, and a person marked it ready.
+    MovedThenReadied,
+}
+
+/// Host B leads main and holds a request that a submit on A opened, its check
+/// saying that it waits for the next submit, and the request is out of draft
+/// though nobody offered its head. It does not stand on A, until a submit on A
+/// offers the head, which stands before B's next pass.
+#[test]
+fn a_request_another_host_holds_out_of_draft_does_not_stand() {
+    for how in [
+        OutOfDraft::DraftRefused,
+        OutOfDraft::WithdrawnThenReadied,
+        OutOfDraft::MovedThenReadied,
+    ] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::unled(&kit, "", "");
+            g.f.world.hold_runs(true);
+            let (w, pull) = g.opened_here_held_by_b("held-there");
+            let n = pull.number;
+            g.be("b");
+            g.step_until("taken in by B", |g| !g.of(n).is_empty());
+            if let OutOfDraft::MovedThenReadied = how {
+                g.push_from(&w, &[("fix.txt", "a fix\n")]);
+            } else {
+                g.forge
+                    .refuse_drafts(matches!(how, OutOfDraft::DraftRefused));
+                let id = g.of(n)[0]["id"].as_u64().unwrap().to_string();
+                let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
+                assert_eq!(code, 0, "{said}");
+            }
+            g.round();
+            g.round();
+            assert_eq!(g.shows(n), "waiting: the next submit", "{how:?}");
+            if !matches!(how, OutOfDraft::DraftRefused) {
+                assert!(g.is_draft(n), "{how:?}");
+                g.a_second_passes();
+                g.gh().set_draft(n, false).unwrap();
+            }
+            g.forge.refuse_drafts(false);
+            assert!(!g.is_draft(n), "{how:?}");
+
+            g.be("a");
+            g.interval_passes();
+            assert_eq!(state_of(&g, &w), "waiting: the next submit", "{how:?}");
+            assert!(!stands(&g, &w), "{how:?}");
+
+            g.submitted(&w, &["--no-wait"]);
+            g.interval_passes();
+            assert_eq!(
+                g.shows(n),
+                "waiting: the next submit",
+                "{how:?}: B has not read it since"
+            );
+            assert_eq!(state_of(&g, &w), "waiting to be taken in by b", "{how:?}");
+            assert!(stands(&g, &w), "{how:?}");
+        })
+    }
+}
+
+/// Another person pushed a commit to the branch of a request, and the
+/// agent's host, which does not lead the branch, lacks it. Whether the
+/// request stands is answered, the commit fetched, and the submit that
+/// follows is refused, naming it.
+#[test]
+fn the_status_of_a_head_this_host_lacks_is_read() {
+    for conditions in ["", "reviews = 1"] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::unled(&kit, conditions, "");
+            let (w, pull) = g.opened_here_held_by_b("behind");
+            let theirs = g.pushed_by_another(pull.number, "Fix the lock");
+            let kept = format!("refs/sluice/origin/pull/{}", pull.number);
+            let host = g.host();
+            let held = || host.refs.own.locked().get(&kept).cloned();
+            assert_ne!(held().as_ref(), Some(&theirs), "A lacks it");
+            g.interval_passes();
+            assert!(!stands(&g, &w), "{conditions}");
+            assert_eq!(held().as_ref(), Some(&theirs), "fetched for its policy");
+            let (code, said) = g.submit(&w, &["--no-wait"]);
+            assert_eq!(code, 2, "{said}");
+            assert!(
+                said.contains(&format!("{} Fix the lock", theirs.short())),
+                "{said}"
+            );
+            assert_eq!(g.pull_from(&w).head, theirs.0);
+        })
+    }
 }
 
 /// Step until pull request `n`'s submission lands; returns it.
@@ -2196,7 +3922,7 @@ fn a_request_sluice_opened_with_a_subject_lands_named_by_it() {
 fn a_request_a_person_opened_lands_named_by_its_title() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
-        let (n, _) = g.by_hand("unit/hand", &[("h.txt", Some("h\n"))], false);
+        let (n, _) = g.by_hand_offered("unit/hand", &[("h.txt", Some("h\n"))]);
         g.gh()
             .edit(&repo(), n, Some("Review cards, first pass"), "Hand work.")
             .unwrap();
@@ -2216,7 +3942,7 @@ fn a_request_a_person_opened_lands_named_by_its_title() {
 fn a_request_titled_by_a_conventional_commit_lands_with_that_line() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
-        let (n, _) = g.by_hand("unit/hand", &[("h.txt", Some("h\n"))], false);
+        let (n, _) = g.by_hand_offered("unit/hand", &[("h.txt", Some("h\n"))]);
         g.gh()
             .edit(&repo(), n, Some("feat: batch review cards"), "Hand work.")
             .unwrap();
@@ -2339,7 +4065,7 @@ fn submitted_again_at_the_same_head_edits_nothing() {
 /// The crew #127/#128 case: a pull request a submit opened is queued, and a
 /// commit no submit pushed moves its head. Its submission is withdrawn,
 /// sluice marks it a draft, and no round submits it in its agent's name,
-/// whatever its conditions
+/// whatever its conditions and whatever its description says
 /// (`sluice-submits-in-a-submitters-name-only-on-that-submitters-act`).
 #[test]
 fn a_new_head_no_submit_pushed() {
@@ -2350,6 +4076,7 @@ fn a_new_head_no_submit_pushed() {
         g.submitted(&w, &["--no-wait"]);
         let n = g.pull_from("unit/held").number;
         assert_eq!(g.of(n).len(), 1, "queued: {:?}", g.subs());
+        g.gh().describe(n, "A person's own words.").unwrap();
         let main = g.f.world.tip("main");
         let new = g.push_from(&w, &[("fix.txt", "a fix\n")]);
         let subs = g.of_after(n, 4);
@@ -2368,7 +4095,9 @@ fn a_new_head_no_submit_pushed() {
 
 /// Withdrawn by the operator: a pull request a submit opened, its
 /// submission withdrawn with `sluice withdraw`, is marked a draft, and no
-/// later round submits it.
+/// later round submits it, a person's ready mark alone neither, which
+/// sluice takes back; approved since and marked ready, it is submitted
+/// again.
 #[test]
 fn withdrawn_by_the_operator() {
     support::in_kit(|kit| {
@@ -2384,17 +4113,30 @@ fn withdrawn_by_the_operator() {
         assert_eq!(subs.len(), 1, "never submitted again: {subs:?}");
         assert_eq!(subs[0]["state"], "withdrawn");
         assert!(g.pull_from("unit/pulled").draft);
-        assert_eq!(
-            g.posted(&Rev::new(pull.head.clone())).unwrap().1,
-            "waiting: the next submit"
+        let (_, title, summary) = g.posted(&Rev::new(pull.head.clone())).unwrap();
+        assert_eq!(title, "waiting: the next submit");
+        assert!(
+            summary.contains("A ready mark alone does not."),
+            "{summary}"
         );
+        let n = pull.number;
+        g.a_second_passes();
+        g.gh().set_draft(n, false).unwrap();
+        assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
+        assert!(g.is_draft(n));
+        g.a_second_passes();
+        g.approve(n);
+        g.gh().set_draft(n, false).unwrap();
+        let subs = g.of_after(n, 1);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_eq!(subs[1]["from"]["agent"], "reviewer");
     });
 }
 
 /// Marked ready by a person: a pull request a submit opened, held and
-/// marked a draft after its head moved, is submitted at its new head once
-/// a person marks it ready for review on GitHub, later to the second than
-/// the withdrawal.
+/// marked a draft after its head moved, is not submitted at its new head,
+/// which nobody offered, for a person's ready mark; it stays ready, and is
+/// submitted once somebody who may push approves that head.
 #[test]
 fn held_then_marked_ready_by_a_person() {
     support::in_kit(|kit| {
@@ -2408,6 +4150,10 @@ fn held_then_marked_ready_by_a_person() {
         assert!(g.pull_from("unit/readied").draft);
         g.a_second_passes();
         g.gh().set_draft(n, false).unwrap();
+        assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
+        assert!(!g.is_draft(n));
+        assert_eq!(g.shows(n), NEEDS_A_WORD);
+        g.approve(n);
         let subs = g.of_after(n, 1);
         assert_eq!(subs.len(), 2, "{subs:?}");
         assert_eq!(subs[1]["head"], new.0.as_str());
@@ -3193,6 +4939,115 @@ fn a_group_submit_one_short_of_a_review_is_refused() {
     });
 }
 
+/// A group act refused for want of `qa/approved` leaves on each head a word
+/// that names its place in the group and offers the head to nobody, so once
+/// the check passes and a person marks both ready, no round takes either.
+/// The same act again offers both. One that ends on GitHub's refusal of a
+/// ready mark, after it offered them, takes each offer back.
+#[test]
+fn a_refused_group_act_offers_nothing() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "checks = [\"qa/approved\"]");
+        g.f.world.hold_runs(true);
+        let names = ["o1", "o2"];
+        let ws = g.sessions(&names);
+        let (code, said) = g.submit_group(&ws, &["--no-wait", "--priority", "5"]);
+        assert_eq!(code, 2, "{said}");
+        let pulls = names.map(|n| g.pull_of(n));
+        let heads = pulls.each_ref().map(|p| Rev::new(&p.head));
+        let words = |offers: bool| {
+            for (k, head) in heads.iter().enumerate() {
+                let word = g.word(head);
+                assert_eq!(word["offers"], offers, "{word}");
+                assert_eq!(word["priority"], 5, "{word}");
+                assert_eq!(word["group"]["place"], k + 1, "{word}");
+                assert_eq!(word["group"]["of"], 2, "{word}");
+                assert_eq!(word["group"]["id"], g.word(&heads[0])["group"]["id"]);
+            }
+        };
+        words(false);
+        for p in &pulls {
+            g.gh()
+                .check(&p.head, "qa/approved", Standing::Passed)
+                .unwrap();
+        }
+        g.forge.refuse_drafts(true);
+        let (code, said) = g.submit_group(&ws, &["--no-wait", "--priority", "5"]);
+        assert_eq!(code, sluice::INTERNAL, "{said}");
+        words(false);
+        g.forge.refuse_drafts(false);
+        for p in &pulls {
+            g.gh().set_draft(p.number, false).unwrap();
+        }
+        for _ in 0..3 {
+            g.step();
+        }
+        for p in &pulls {
+            assert!(g.of(p.number).is_empty(), "{:?}", g.subs());
+            assert_eq!(
+                g.shows(p.number),
+                "waiting: needs a submit or an approval",
+                "#{}",
+                p.number
+            );
+        }
+        let (code, said) = g.submit_group(&ws, &["--no-wait", "--priority", "5"]);
+        assert_eq!(code, 0, "{said}");
+        words(true);
+        for p in &pulls {
+            assert_eq!(g.of(p.number).len(), 1, "{:?}", g.subs());
+        }
+    });
+}
+
+/// GitHub does not say whether the approver of one of three may push: the
+/// act ends on that error, naming the pull request and its approver, and
+/// queues none. The two that were ready are drafts again, so no round takes
+/// one of them alone, and once GitHub says, the same act takes all three.
+#[test]
+fn a_group_submit_ends_where_one_approvers_right_cannot_be_read() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let names = ["p1", "p2", "p3"];
+        let ws = g.sessions(&names);
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let pulls = names.map(|n| g.pull_of(n));
+        let ns = pulls.each_ref().map(|p| p.number);
+        g.approve(ns[0]);
+        g.gh()
+            .review(ns[1], "unread", "APPROVED", &pulls[1].head)
+            .unwrap();
+        g.approve(ns[2]);
+        for n in &ns[..2] {
+            g.gh().set_draft(*n, false).unwrap();
+        }
+        g.forge.refuse_right("unread", true);
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, sluice::INTERNAL, "{said}");
+        for part in [
+            "nothing submitted: its pull requests are drafts at their heads",
+            &format!("reading pull/{}'s reviews", ns[1]),
+            "whether unread may push",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        g.step();
+        for n in &ns {
+            assert!(g.is_draft(*n), "#{n}");
+            assert!(g.of(*n).is_empty(), "{:?}", g.subs());
+        }
+
+        g.forge.refuse_right("unread", false);
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 0, "{said}");
+        for n in &ns {
+            assert_eq!(g.of(*n).len(), 1, "{:?}", g.subs());
+        }
+    });
+}
+
 /// Refused, reviewed, submitted again: an act over two worktrees refused
 /// for want of reviews leaves two drafts; once a reviewer approves each at
 /// its head, the same act leaves both ready and queues both, in the order
@@ -3431,47 +5286,121 @@ fn two_of_a_group_ready_submits_none() {
     });
 }
 
-/// A round between the opens: with two of a group of three open, no round
-/// submits either; once the third is open, the next round submits all
+/// One of a refused group had a submission at its head before the act, as
+/// one withdrawn has: it is bound to its group all the same, so its new
+/// approval takes it with the others and never alone.
+#[test]
+fn a_group_binds_one_submitted_at_its_head_before() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::batched(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let names = ["b1", "b2"];
+        let ws = g.sessions(&names);
+        g.submitted(&ws[0], &["--no-wait"]);
+        let first = g.pull_of("b1").number;
+        g.approve(first);
+        g.step();
+        let id = g.of(first)[0]["id"].as_u64().unwrap().to_string();
+        g.a_second_passes();
+        let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
+        assert_eq!(code, 0, "{said}");
+        g.step();
+        g.gh().dismiss(first, "reviewer").unwrap();
+        g.a_second_passes();
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let ns: Vec<u64> = names.iter().map(|n| g.pull_of(n).number).collect();
+        for n in &ns {
+            g.gh().set_draft(*n, false).unwrap();
+        }
+        g.a_second_passes();
+        g.approve(ns[0]);
+        assert_eq!(g.of_after(ns[0], 2).len(), 1, "alone: {:?}", g.subs());
+        assert_eq!(g.shows(ns[0]), format!("waiting for its group: #{}", ns[1]));
+        g.approve(ns[1]);
+        g.step();
+        let again: Vec<Value> = ns.iter().map(|n| g.of(*n).pop().unwrap()).collect();
+        assert_eq!(g.of(ns[0]).len(), 2, "{:?}", g.subs());
+        assert_eq!(again[0]["submitted"], again[1]["submitted"], "one write");
+    });
+}
+
+/// GitHub does not say whether the approver of one of a group may push,
+/// each pull request read alone: the round names that one, and takes none
+/// of the group, the other saying that it waits for it. Once GitHub says,
+/// the next round takes both in the group's order.
+#[test]
+fn a_group_waits_whole_where_one_approvers_right_cannot_be_read() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let names = ["v1", "v2"];
+        let (code, said) = g.submit_group(&g.sessions(&names), &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let pulls = names.map(|n| g.pull_of(n));
+        let ns = pulls.each_ref().map(|p| p.number);
+        g.approve(ns[0]);
+        g.gh()
+            .review(ns[1], "unread", "APPROVED", &pulls[1].head)
+            .unwrap();
+        for n in &ns {
+            g.gh().set_draft(*n, false).unwrap();
+        }
+        g.forge.refuse_query(true);
+        g.forge.refuse_right("unread", true);
+        for _ in 0..2 {
+            let warned = g.round();
+            let named = format!("reading pull/{}'s reviews", ns[1]);
+            assert!(
+                warned
+                    .iter()
+                    .any(|w| w.contains(&named) && w.contains("whether unread may push")),
+                "{warned:?}"
+            );
+            for n in &ns {
+                assert!(g.of(*n).is_empty(), "{:?}", g.subs());
+            }
+            assert_eq!(g.shows(ns[0]), format!("waiting for its group: #{}", ns[1]));
+        }
+
+        g.forge.refuse_right("unread", false);
+        g.round();
+        let ids = ns.map(|n| {
+            let subs = g.of(n);
+            assert_eq!(subs.len(), 1, "{subs:?}");
+            subs[0]["id"].as_u64().unwrap()
+        });
+        assert!(ids[0] < ids[1], "in the group's order: {ids:?}");
+    });
+}
+
+/// A round between the opens: a group act of three was refused, and two of
+/// its requests are open, approved and ready, the third not open: no round
+/// submits either. Once the third is open, the next round submits all
 /// three, and the first combination formed holds all three.
 #[test]
 fn a_round_between_a_groups_opens_submits_none() {
     support::in_kit(|kit| {
-        let g = OnGitHub::batched(&kit, "");
-        let mut ns = Vec::new();
-        let mark = |k: usize, n: u64, head: &Rev| {
-            g.gh()
-                .edit(
-                    &repo(),
-                    n,
-                    None,
-                    &format!(
-                        "<!-- sluice: agent=ops -->\n<!-- sluice: group=t {k}/3 head={head} -->"
-                    ),
-                )
-                .unwrap();
-        };
-        for k in 1..=2 {
-            let (n, head) = g.by_hand(
-                &format!("unit/o{k}"),
-                &[(&format!("o{k}.txt"), Some("o\n"))],
-                false,
-            );
-            mark(k, n, &head);
-            ns.push(n);
+        let g = OnGitHub::batched(&kit, "reviews = 1");
+        let names = ["o1", "o2", "o3"];
+        let (code, said) = g.submit_group(&g.sessions(&names), &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let ns = names.map(|n| g.pull_of(n).number);
+        for n in ns {
+            g.approve(n);
+            g.gh().set_draft(n, false).unwrap();
         }
+        g.gh().close(ns[2]).unwrap();
         g.step();
         g.step();
-        for n in &ns {
+        for n in &ns[..2] {
             assert!(g.of(*n).is_empty(), "{:?}", g.subs());
             assert_eq!(
                 g.shows(*n),
                 "waiting for its group: the request marked 3/3, not open"
             );
         }
-        let (n, head) = g.by_hand("unit/o3", &[("o3.txt", Some("o\n"))], false);
-        mark(3, n, &head);
-        ns.push(n);
+        g.gh().reopen(ns[2]).unwrap();
         g.f.world.hold_runs(true);
         g.step();
         let ids: Vec<u64> = ns
@@ -3486,6 +5415,27 @@ fn a_round_between_a_groups_opens_submits_none() {
         });
         for n in &ns {
             assert_eq!(g.of(*n)[0]["tested"]["submissions"], serde_json::json!(ids));
+        }
+    });
+}
+
+/// A group mark written by hand binds nothing: two requests whose
+/// descriptions say they are two of a group of three, each offered by an
+/// approval, are each submitted, with no wait for a third.
+#[test]
+fn a_group_written_by_hand_binds_nothing() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        for k in 1..=2 {
+            let file = format!("w{k}.txt");
+            let changes = [(file.as_str(), Some("w\n"))];
+            let (n, head) = g.by_hand_offered(&format!("unit/w{k}"), &changes);
+            let marks =
+                format!("<!-- sluice: agent=ops -->\n<!-- sluice: group=t {k}/3 head={head} -->");
+            g.gh().describe(n, &marks).unwrap();
+            g.step();
+            assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
         }
     });
 }
@@ -3658,7 +5608,7 @@ fn records_on_the_remote_only_the_lead_asks() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
         g.f.world.hold_runs(true);
-        let (n, _) = g.by_hand("unit/signed", &[("s.txt", Some("s\n"))], false);
+        let (n, _) = g.by_hand_offered("unit/signed", &[("s.txt", Some("s\n"))]);
         g.step();
         let id = g.of(n)[0]["id"].as_u64().unwrap().to_string();
         g.be("b");
@@ -3679,7 +5629,7 @@ fn a_request_keeps_one_number_while_other_hosts_pass() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
         g.f.world.hold_runs(true);
-        let (n, head) = g.by_hand("unit/one", &[("o.txt", Some("o\n"))], false);
+        let (n, head) = g.by_hand_offered("unit/one", &[("o.txt", Some("o\n"))]);
         g.step();
         let id = g.of(n)[0]["id"].clone();
         for host in ["b", "c"] {
@@ -3709,7 +5659,7 @@ fn another_host_keeps_main_and_this_hosts_step_takes_nothing_in() {
         let g = OnGitHub::unled(&kit, "", "");
         g.leads("b");
         g.be("a");
-        let (n, _) = g.by_hand("unit/taken", &[("t.txt", Some("t\n"))], false);
+        let (n, _) = g.by_hand_offered("unit/taken", &[("t.txt", Some("t\n"))]);
         let lists = g.calls("list");
         g.step();
         assert!(g.of(n).is_empty());
@@ -3796,7 +5746,7 @@ fn a_submit_that_does_not_wait_fails_at_once_on_the_pause() {
 fn a_round_lands_through_the_pause_and_says_it_once() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
-        let (n, head) = g.by_hand("unit/through", &[("t.txt", Some("t\n"))], false);
+        let (n, head) = g.by_hand_offered("unit/through", &[("t.txt", Some("t\n"))]);
         g.step();
         assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
         let until = g.spent_for(20);
@@ -3909,6 +5859,7 @@ fn blamed_on_another_host() {
             .gh()
             .open_by("person", "main", &w, &head.0, false, None)
             .unwrap();
+        g.approve(n);
         g.be("b");
         g.step_until("blamed by B", |g| {
             g.of(n).first().is_some_and(|s| s["state"] == "failed")
@@ -4498,7 +6449,7 @@ fn landed_by_another_queue_while_queued() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
         g.f.world.hold_runs(true);
-        let (n, head) = g.by_hand("unit/elsewhere", &[("e.txt", Some("x\n"))], false);
+        let (n, head) = g.by_hand_offered("unit/elsewhere", &[("e.txt", Some("x\n"))]);
         g.step();
         let id = g.of(n)[0]["id"].as_u64().unwrap();
         assert_eq!(g.of(n)[0]["state"], "testing", "{:?}", g.of(n));
@@ -4611,7 +6562,7 @@ fn a_wait_on_a_request_the_operator_withdrew_exits_withdrawn() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
         g.f.world.hold_runs(true);
-        let (n, _) = g.by_hand("unit/rested", &[("r.txt", Some("x\n"))], false);
+        let (n, _) = g.by_hand_offered("unit/rested", &[("r.txt", Some("x\n"))]);
         g.step();
         let id = g.of(n)[0]["id"].as_u64().unwrap();
         let (code, said) = g.sluice(&["withdraw", &id.to_string()]);
@@ -4825,7 +6776,7 @@ fn a_submits_pull_request_sent_back_says_so() {
 fn landed_and_merged_by_landing() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
-        let (n, head) = g.by_hand("unit/lands", &[("l.txt", Some("l\n"))], false);
+        let (n, head) = g.by_hand_offered("unit/lands", &[("l.txt", Some("l\n"))]);
         g.step_until("landed", |g| {
             g.of(n).first().is_some_and(|s| s["state"] == "landed")
         });
@@ -4863,7 +6814,7 @@ fn landed_and_merged_by_landing() {
 fn a_requests_post_confirms_its_outcome_on_receipt() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
-        let (n, head) = g.by_hand("unit/delivered", &[("t.txt", Some("t\n"))], false);
+        let (n, head) = g.by_hand_offered("unit/delivered", &[("t.txt", Some("t\n"))]);
         g.step_until("landed", |g| {
             g.of(n).first().is_some_and(|s| s["state"] == "landed")
         });
@@ -4904,7 +6855,7 @@ fn a_requests_post_confirms_its_outcome_on_receipt() {
         let doc: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(doc, serde_json::json!({ "outcomes": [] }));
 
-        let (m, _) = g.by_hand("unit/broken", &[("broken", Some("x\n"))], false);
+        let (m, _) = g.by_hand_offered("unit/broken", &[("broken", Some("x\n"))]);
         g.forge.refuse_posts(true);
         // Each step whose post GitHub refuses fails, as it says.
         let step = || {
@@ -5016,8 +6967,8 @@ fn the_queue_block_moves_with_the_queue_ahead() {
         let g = OnGitHub::unled(&kit, "", "parallel = 1\n");
         g.leads("b");
         g.f.world.hold_runs(true);
-        let (a, _) = g.by_hand("unit/first", &[("f.txt", Some("f\n"))], false);
-        let (b, b_head) = g.by_hand("unit/second", &[("s.txt", Some("s\n"))], false);
+        let (a, _) = g.by_hand_offered("unit/first", &[("f.txt", Some("f\n"))]);
+        let (b, b_head) = g.by_hand_offered("unit/second", &[("s.txt", Some("s\n"))]);
         g.step();
         let (ahead, behind) = (id_of(&g.of(a)), id_of(&g.of(b)));
         let before = block(&g.posted(&b_head).unwrap().2);
@@ -5057,9 +7008,9 @@ fn the_queue_block_follows_the_queues_order() {
         let g = OnGitHub::unled(&kit, "", "parallel = 1\n");
         g.leads("b");
         g.f.world.hold_runs(true);
-        let (a, _) = g.by_hand("unit/tested", &[("t.txt", Some("t\n"))], false);
-        let (b, b_head) = g.by_hand("unit/second", &[("b.txt", Some("b\n"))], false);
-        let (c, c_head) = g.by_hand("unit/third", &[("c.txt", Some("c\n"))], false);
+        let (a, _) = g.by_hand_offered("unit/tested", &[("t.txt", Some("t\n"))]);
+        let (b, b_head) = g.by_hand_offered("unit/second", &[("b.txt", Some("b\n"))]);
+        let (c, c_head) = g.by_hand_offered("unit/third", &[("c.txt", Some("c\n"))]);
         g.step();
         let (first, second, third) = (id_of(&g.of(a)), id_of(&g.of(b)), id_of(&g.of(c)));
         let amend = |args: &[&str]| {
@@ -5477,7 +7428,7 @@ fn a_request_naming_no_priority_is_queued_at_0() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
         g.f.world.hold_runs(true);
-        let (n, _) = g.by_hand("unit/hand", &[("h.txt", Some("h\n"))], false);
+        let (n, _) = g.by_hand_offered("unit/hand", &[("h.txt", Some("h\n"))]);
         g.step();
         assert_eq!(priority_of(&g.of(n)[0]), 0);
         let w = g.session("plain", &[("p.txt", "p\n")]);
@@ -5759,7 +7710,7 @@ impl OnGitHub {
         [
             format!("reviews/{n}"),
             format!("checks/{head}"),
-            format!("readied/{n}"),
+            format!("timeline/{n}"),
             format!("comments/{n}"),
         ]
         .iter()
@@ -5893,7 +7844,7 @@ fn a_landing_asks_at_once() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
         g.discovery(HOUR);
-        let (n, _) = g.by_hand("unit/lands", &[("l.txt", Some("l\n"))], false);
+        let (n, _) = g.by_hand_offered("unit/lands", &[("l.txt", Some("l\n"))]);
         g.interval_passes();
         for _ in 0..20 {
             if g.of(n).first().is_some_and(|s| s["state"] == "landed") {
@@ -5965,7 +7916,7 @@ fn the_state_moves_and_is_posted_unread() {
         let g = OnGitHub::new(&kit, "");
         g.discovery(HOUR);
         g.f.world.hold_runs(true);
-        let (n, head) = g.by_hand("unit/moves", &[("m.txt", Some("m\n"))], false);
+        let (n, head) = g.by_hand_offered("unit/moves", &[("m.txt", Some("m\n"))]);
         g.interval_passes();
         g.steps();
         assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
@@ -6003,7 +7954,7 @@ fn a_draft_is_read_from_the_list_alone() {
 fn a_pull_request_waiting_on_a_check_is_read_at_each_asking() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "checks = [\"qa/approved\"]");
-        let (n, head) = g.by_hand("unit/qa", &[("q.txt", Some("q\n"))], false);
+        let (n, head) = g.by_hand_offered("unit/qa", &[("q.txt", Some("q\n"))]);
         g.step();
         assert!(g.of(n).is_empty(), "{:?}", g.subs());
         let (before, queries) = (g.calls(&format!("checks/{head}")), g.calls("query/main"));
@@ -6293,6 +8244,7 @@ fn a_submit_marks_ready_a_request_another_host_sent_back_not_a_draft() {
             .gh()
             .open_by("person", "main", &w, &head.0, false, None)
             .unwrap();
+        g.approve(n);
         g.be("b");
         g.step_until("blamed by B", |g| {
             g.of(n).first().is_some_and(|s| s["state"] == "failed")
@@ -6342,7 +8294,7 @@ fn a_submit_leaves_a_request_queued_on_another_host() {
         g.leads("b");
         g.be("a");
         g.f.world.hold_runs(true);
-        let (ahead, _) = g.by_hand("unit/ahead", &[("ahead.txt", Some("x\n"))], false);
+        let (ahead, _) = g.by_hand_offered("unit/ahead", &[("ahead.txt", Some("x\n"))]);
         let w = g.session("queued", &[("q.txt", "q\n")]);
         g.submitted(&w, &["--no-wait"]);
         let pull = g.pull_from("unit/queued");
@@ -6482,8 +8434,8 @@ fn a_request_whose_head_moves_while_it_is_read_waits_for_the_next_round() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "reviews = 0");
         g.f.world.hold_runs(true);
-        let (one, one_head) = g.by_hand("unit/moving", &[("1.txt", Some("1\n"))], false);
-        let (two, _) = g.by_hand("unit/standing", &[("2.txt", Some("2\n"))], false);
+        let (one, one_head) = g.by_hand_offered("unit/moving", &[("1.txt", Some("1\n"))]);
+        let (two, _) = g.by_hand_offered("unit/standing", &[("2.txt", Some("2\n"))]);
         g.forge.moves_while_read(one, true);
         let warned = g.round().join("\n");
         assert!(warned.contains("its head moved while"), "{warned}");
@@ -6845,7 +8797,7 @@ fn a_refused_main_leaves_a_bolt_landing() {
 fn status_shows_this_hosts_standing_intake_refusal() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
-        let (n, _) = g.by_hand("unit/headless", &[("h.txt", Some("h\n"))], false);
+        let (n, _) = g.by_hand_offered("unit/headless", &[("h.txt", Some("h\n"))]);
         g.headless(n, true);
         for _ in 0..2 {
             g.interval_passes();
@@ -6883,7 +8835,7 @@ fn a_failed_list_ends_intake_and_the_queue_still_lands() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
         g.f.world.hold_runs(true);
-        let (n, head) = g.by_hand("unit/listed", &[("l.txt", Some("x\n"))], false);
+        let (n, head) = g.by_hand_offered("unit/listed", &[("l.txt", Some("x\n"))]);
         g.step();
         assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
         g.forge.fail_pulls(true);

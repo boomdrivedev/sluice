@@ -44,6 +44,9 @@ this host needs:
     pgid               the run's process group, so the whole of it can be ended;
                        when each of its processes started and the machine's boot,
                        so a later group given the same number never is
+    left/<group>       on macOS, and for a preview, each process group its command
+                       left or made, named as pgid names the run's, so the release
+                       ends it
     out.log            what the run printed
     out.times          when out.log grew: its length and the time, at most once a second
     result.json        how the run ended, once it has

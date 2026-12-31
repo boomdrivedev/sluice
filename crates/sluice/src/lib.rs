@@ -77,7 +77,7 @@ use sluice_core::{
     Lookup, Owed, Requester, Seams, Several, Sluice, Status, SubmitHead, SubmitRefusal,
     SubmitRequest, Unread, WithdrawRefusal, Withdrew,
 };
-use sluice_seams::{Decided, Rev, SessionPlace, Submitter};
+use sluice_seams::{Decided, Rev, Session, SessionPlace, Submitter};
 use told::Kind;
 
 /// Exits of a waiting submit and `sluice wait`.
@@ -1383,6 +1383,27 @@ pub trait PullRequests {
         Ok(Intake::default())
     }
 
+    /// Those of `subs`, a landing of `branch`, that may not land now, each
+    /// with why, asked right before the landing is written and again before a
+    /// later round pushes it: a pull request that has no word any more, and one
+    /// whose word cannot be read. The next intake takes the first out of the
+    /// queue, and reads the second again.
+    fn withheld(
+        &self,
+        _seams: Seams<'_>,
+        _clock: &dyn Clock,
+        _branch: &str,
+        _subs: &[&Submission],
+    ) -> BTreeMap<u64, String> {
+        BTreeMap::new()
+    }
+
+    /// Those of `subs`, queued on `branch`, that [`PullRequests::withheld`]
+    /// gave and that no intake settled since, with nothing asked.
+    fn sitting_out(&self, _branch: &str, _subs: &[&Submission]) -> BTreeSet<u64> {
+        BTreeSet::new()
+    }
+
     /// Whether another host keeps `branch` on its remote and takes its pull
     /// requests in, as this process last found it, by its intake or by
     /// following a request into it.
@@ -1445,6 +1466,46 @@ pub trait PullRequests {
     /// (`a-pull-requests-wait-is-named-by-its-number`).
     fn holds(&self, seams: Seams<'_>, clock: &dyn Clock, branch: &str, number: u64)
         -> Result<bool>;
+
+    /// The act that pull request `number` into `branch`, open and ready,
+    /// waits for where nobody offered its head, as its state names it:
+    /// neither a submit nor enough approvals by those who may push. `None`
+    /// where its head has a word.
+    fn unoffered(
+        &self,
+        _seams: Seams<'_>,
+        _clock: &dyn Clock,
+        _branch: &str,
+        _number: u64,
+    ) -> Result<Option<&'static str>> {
+        Ok(None)
+    }
+
+    /// Whether `sub`, a pull request's submission, is `session`'s own work,
+    /// submitted under a name that the public may not read: the request
+    /// names it nowhere, so the submission is in its author's name.
+    fn unnamed_own(
+        &self,
+        _seams: Seams<'_>,
+        _clock: &dyn Clock,
+        _sub: &Submission,
+        _session: &Session,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Whether pull request `number` into `branch`, whose submission left
+    /// the queue at the head it has now, was brought back since, by this
+    /// host's records. `false` where they hold no such leaving.
+    fn offered_again(
+        &self,
+        _seams: Seams<'_>,
+        _clock: &dyn Clock,
+        _branch: &str,
+        _number: u64,
+    ) -> Result<bool> {
+        Ok(false)
+    }
 
     /// Where pull request `number` into `branch` stands, as the last
     /// intake read it.
@@ -2981,6 +3042,16 @@ fn dispatch(
                 }
                 (amended, _) => amended,
             };
+            let amended = match amended {
+                Err(AmendRefusal::NotYours) => {
+                    let own = named_there(&s, seams, clock, pulls, &cli.worktree, &by, id, &branch);
+                    match own? {
+                        Some((b, own)) => s.amend_on(&b, id, &own, after.clone(), priority)?,
+                        None => Err(AmendRefusal::NotYours),
+                    }
+                }
+                amended => amended,
+            };
             match amended {
                 Ok(()) if json => {
                     serve();
@@ -3086,6 +3157,16 @@ fn dispatch(
                     }
                 }
                 (withdrew, _) => withdrew,
+            };
+            let withdrew = match withdrew {
+                Err(WithdrawRefusal::NotYours) => {
+                    let own = named_there(&s, seams, clock, pulls, &cli.worktree, &by, id, &branch);
+                    match own? {
+                        Some((b, own)) => s.withdraw_on(&b, id, &own)?,
+                        None => Err(WithdrawRefusal::NotYours),
+                    }
+                }
+                withdrew => withdrew,
             };
             match withdrew {
                 Ok(withdrew) => {
@@ -3955,6 +4036,11 @@ fn refusal(
         SubmitRefusal::NamedTwice(earlier) => {
             format!("refused: {worktree} is {earlier}'s worktree, named twice")
         }
+        SubmitRefusal::LacksHead {
+            request,
+            missing,
+            first,
+        } => words::lacks_head_refusal(named, request.as_ref(), *missing, first),
         SubmitRefusal::KeptOut(kept) => words::kept_out_refusal(branch, named, kept),
         SubmitRefusal::Settings { refusals, behind } => {
             words::settings_refusal(branch, named, refusals, *behind)
@@ -3996,7 +4082,9 @@ fn tell_refusal(
 /// The commands that move a refused submit on.
 fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
     match r {
-        SubmitRefusal::Dirty(_) | SubmitRefusal::Settings { .. } => {
+        SubmitRefusal::Dirty(_)
+        | SubmitRefusal::Settings { .. }
+        | SubmitRefusal::LacksHead { .. } => {
             vec![format!("sluice submit {branch}")]
         }
         SubmitRefusal::Detached | SubmitRefusal::LongName | SubmitRefusal::Unfit(_) => vec![],
@@ -7128,6 +7216,31 @@ fn submitted_here(
     })
 }
 
+/// The branch of submission `id`, and who asks for it there, where `by` is
+/// the agent of the session in `worktree` and the submission is its own
+/// pull request's, submitted under a name that no pull request may name:
+/// the submission then has another's name, its request's author's.
+#[allow(clippy::too_many_arguments)]
+fn named_there(
+    s: &Sluice<'_>,
+    seams: Seams<'_>,
+    clock: &dyn Clock,
+    pulls: &dyn PullRequests,
+    worktree: &str,
+    by: &str,
+    id: u64,
+    branch: &Option<String>,
+) -> Result<Option<(String, Requester)>> {
+    let Ok(session) = s.seams().driver.session(worktree) else {
+        return Ok(None);
+    };
+    let Some(sub) = state(s, id, branch.as_deref())? else {
+        return Ok(None);
+    };
+    let own = session.from.agent == by && pulls.unnamed_own(seams, clock, &sub, &session)?;
+    Ok(own.then(|| (sub.branch.clone(), Requester::Session(sub.from.agent))))
+}
+
 /// Submission `id`, looked up as [`lookup`] does, and where more than one
 /// branch holds the number and the command named none, on the one branch
 /// whose submission `id` the worktree at `worktree` made
@@ -7502,6 +7615,45 @@ fn submit_pull(
     })
 }
 
+/// How the state of a pull request that waits for something begins.
+const WAITING_FOR: &str = "waiting: needs ";
+
+/// The state of a pull request that sluice holds until its head is offered.
+const HELD: &str = "waiting: the next submit";
+
+/// How the state of a pull request begins whose submission left the queue,
+/// and which waits for a new submit or approval of its head.
+const LEFT: [&str; 2] = ["waiting: withdrawn by ", HELD];
+
+/// The state of a pull request that lacks nothing and that `host`, where its
+/// name is known, has not taken in yet.
+fn to_be_taken_in(host: Option<&str>) -> String {
+    match host {
+        Some(host) => format!("waiting to be taken in by {host}"),
+        None => "waiting to be taken in".into(),
+    }
+}
+
+/// `title`, the state of a pull request that waits, with the word its head
+/// lacks as it is now: `act`, or none where somebody offered it, whatever
+/// the title says of it.
+fn with_its_word(title: String, act: Option<&str>, host: Option<&str>) -> String {
+    let Some(needs) = title.strip_prefix(WAITING_FOR) else {
+        return act.map_or(title, |act| format!("{WAITING_FOR}{act}"));
+    };
+    // The longer of the two first, since it begins with the other.
+    let word = ["a submit or an approval", "a submit"]
+        .iter()
+        .find_map(|w| needs.strip_prefix(w));
+    let others = word.map_or(needs, |rest| rest.strip_prefix(", ").unwrap_or(rest));
+    match (act, others) {
+        (Some(act), "") => format!("{WAITING_FOR}{act}"),
+        (Some(act), others) => format!("{WAITING_FOR}{act}, {others}"),
+        (None, "") => to_be_taken_in(host),
+        (None, others) => format!("{WAITING_FOR}{others}"),
+    }
+}
+
 /// How a step of a pull request reads it, beside its state.
 struct PullOnce<'a> {
     /// `--status`: only say where it stands.
@@ -7760,6 +7912,33 @@ fn pull_once(
                     Some(_) => {}
                 }
             }
+            // Sluice's check is as the host that leads the branch last
+            // posted it, or is not posted yet, so whether anybody offered
+            // the head, which decides whether a run again submits it or
+            // follows it, is read now.
+            let title = if status && json && !draft && submission.is_none() {
+                let host = pull.there.as_ref().and_then(|t| t.taken_in_by.as_ref());
+                let host = host.map(|t| t.host.as_str());
+                if title == "waiting" || title.starts_with(WAITING_FOR) {
+                    let act = pulls.unoffered(seams, clock, branch, number)?;
+                    with_its_word(title, act, host)
+                } else if title == to_be_taken_in(host) {
+                    // Held by the host that leads, and out of draft: by a
+                    // submit's ready mark, or by one that offers nothing.
+                    match pulls.unoffered(seams, clock, branch, number)? {
+                        Some(_) => HELD.into(),
+                        None => title,
+                    }
+                } else if LEFT.iter().any(|w| title.starts_with(w))
+                    && pulls.offered_again(seams, clock, branch, number)?
+                {
+                    to_be_taken_in(host)
+                } else {
+                    title
+                }
+            } else {
+                title
+            };
             let now = (title, lines);
             if pull.last.as_ref() != Some(&now) {
                 if json && status {

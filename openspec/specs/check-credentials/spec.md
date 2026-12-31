@@ -437,6 +437,62 @@ name resolver's, the system log's and the Nix daemon's.
 - **THEN** the first is refused and the others answer
   (`a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks`)
 
+### Requirement: A sandboxed run starts no job of launchd and reads none
+
+On macOS a sandboxed run SHALL start no job of the user's launchd by a
+command, a message to its service or a notification, and SHALL read none,
+whichever program asks. Each try SHALL be refused at once. One function
+SHALL write the lines for each check, `sluice exec`, preview, release command
+and copy of a run's files
+(`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`). An open run
+SHALL have none of them.
+
+#### Scenario: An idle job
+
+- **WHEN** a job of the test's own stands loaded and idle, in the domain of
+  the user's login and in their own, and a sandboxed check asks for it by
+  `launchctl`, looks up its service and posts its notification
+- **THEN** it never starts and nothing of its environment is read, and from
+  outside it starts and tells it
+  (`a_check_in_the_sandbox_starts_and_reads_no_job_of_launchd` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
+
+#### Scenario: One text
+
+- **WHEN** a sandboxed profile is written under each `network`, and for the
+  copy of a run's files
+- **THEN** each holds the same lines, before the credentials' own
+  (`a_runs_profile_keeps_it_from_each_job_of_launchd` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+### Requirement: A sandboxed run finds the services that a build needs
+
+On macOS a sandboxed run SHALL find a service of launchd's only by a name
+that begins with `com.apple.`, inside an app's or a framework's own bundle,
+or by which the processes of a Chromium that it started find each other. Of
+these it SHALL find neither the two that pass on notifications nor the one
+that registers an app's jobs. It SHALL read a process outside the run as
+before.
+
+#### Scenario: A build in the sandbox
+
+- **WHEN** a sandboxed check compiles, links and signs a program with no
+  identity, starts it, commits with git and reads a process outside its run
+- **THEN** each succeeds
+  (`a_check_in_the_sandbox_starts_and_reads_no_job_of_launchd`)
+
+### Requirement: What the sandbox leaves of launchd is said
+
+The configuration reference SHALL name what of launchd macOS gives no way to
+refuse a sandboxed run, or a run needs: macOS's own services, a job that
+waits on a port of localhost, on a path the run may write or at a socket it is given, and the steps
+that equip a checkout.
+
+#### Scenario: A person reads what is left
+
+- **WHEN** a person reads what a sandboxed test reaches of launchd
+- **THEN** the reference names each, with its reason
+
 ### Requirement: An open run is kept from the listed sockets alone
 
 An open run SHALL be kept only from the sockets of the list and of
@@ -588,10 +644,10 @@ scheduling of it and suspend none.
 #### Scenario: A release command that signals a server
 
 - **WHEN** a check on macOS leaves a server running in a session of its own,
-  and the release command signals it by its process ID
-- **THEN** the server goes on, and the failed release's words say to have
-  the server, or what keeps it, asked to stop
-  (`a_release_command_ends_no_server_by_its_process_id_and_says_how`)
+  and the release command signals it by its process ID and fails
+- **THEN** sluice had ended the server before the command ran, and the
+  failed release's words say that it has ended already
+  (`a_release_command_that_signals_an_ended_server_is_told_so`)
 
 #### Scenario: A refused signal is said
 

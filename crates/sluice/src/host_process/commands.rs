@@ -371,12 +371,14 @@ fn call_of(request: Request) -> Option<Call> {
 
 /// Answer the session's command `request` on its connection: the lines it
 /// writes as they come, then its `output`; nothing more where the client
-/// closed the connection or the host process stops. A panic of the command
+/// closed the connection or the host process stops. `sender` is the process
+/// that sent it, where the kernel names one. A panic of the command
 /// answers its words. A `sluice exec` is counted running from before its
 /// connection is no longer counted `asking`, so a hand-over waits for it.
 pub(crate) async fn answer(
     hosting: &Arc<Hosting>,
     request: Request,
+    sender: Option<i32>,
     asking: super::Asking,
     lines: super::Lines,
     writer: tokio::net::unix::OwnedWriteHalf,
@@ -386,6 +388,7 @@ pub(crate) async fn answer(
     called(
         hosting,
         request,
+        sender,
         None,
         running,
         Stage::default(),
@@ -433,7 +436,9 @@ async fn taken_up(
 ) -> Result<()> {
     let stream = std::os::unix::net::UnixStream::from(connection);
     stream.set_nonblocking(true)?;
-    let (reader, mut writer) = tokio::net::UnixStream::from_std(stream)?.into_split();
+    let stream = tokio::net::UnixStream::from_std(stream)?;
+    let sender = super::claims::Kernel::sender(&super::claims::Connection::of(&stream));
+    let (reader, mut writer) = stream.into_split();
     let lines = FramedRead::new(reader, LinesCodec::new_with_max_length(super::LINE_MAX));
     let doc = match doc {
         Ok(doc) => doc,
@@ -450,6 +455,7 @@ async fn taken_up(
     called(
         hosting,
         doc.request,
+        sender,
         Some(doc.carried),
         Some(running),
         stage,
@@ -463,9 +469,11 @@ async fn taken_up(
 /// got, its run followed on from there. A `sluice exec` that stops where
 /// it had got, as the host process hands over, is passed on with its
 /// client's connection, whole and not shut down: no `output` is sent.
+#[allow(clippy::too_many_arguments)]
 async fn called(
     hosting: &Arc<Hosting>,
     request: Request,
+    sent_by: Option<i32>,
     carried: Option<crate::exec::Carried>,
     running: Option<RunningExec>,
     stage: Stage,
@@ -532,6 +540,7 @@ async fn called(
                         &repository,
                         &dir,
                         call,
+                        sent_by,
                         sender,
                         stopped,
                         handing,
@@ -746,6 +755,7 @@ fn run(
     repository: &Path,
     dir: &Path,
     call: Call,
+    sent_by: Option<i32>,
     sender: mpsc::UnboundedSender<Answer>,
     stopped: CancellationToken,
     handing: Option<watch::Receiver<bool>>,
@@ -813,16 +823,18 @@ fn run(
                         handing,
                         parting,
                     };
-                    crate::run(
-                        cli,
-                        bound.seams(),
-                        &bound,
-                        &bound.branch,
-                        &*bound.pulls,
-                        &sluice_core::SystemClock,
-                        &pause,
-                        &mut out,
-                    )
+                    crate::caller::sent_by(sent_by, || {
+                        crate::run(
+                            cli,
+                            bound.seams(),
+                            &bound,
+                            &bound.branch,
+                            &*bound.pulls,
+                            &sluice_core::SystemClock,
+                            &pause,
+                            &mut out,
+                        )
+                    })
                 })
             })
         })

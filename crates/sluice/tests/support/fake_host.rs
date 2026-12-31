@@ -39,6 +39,9 @@ pub struct FakeHost {
     /// The age of this host's copy of each remote, as a test sets it: what
     /// `Host::copies` gives. None until a test sets one.
     pub copies: Vec<sluice::profiles::fetches::CopyAge>,
+    /// What still runs in each worktree, as a test sets it: what
+    /// `Host::standing_in` gives. None until a test sets one.
+    pub standing: Vec<sluice::runs::left::Running>,
 }
 
 impl FakeHost {
@@ -52,6 +55,7 @@ impl FakeHost {
             },
             peer: sluice_core::Peer::default(),
             copies: Vec::new(),
+            standing: Vec::new(),
         }
     }
 }
@@ -528,6 +532,10 @@ impl sluice::exec::Host for FakeHost {
     fn working_copy(&self, dir: &str) -> anyhow::Result<Option<String>> {
         let top = TOPS.with(|t| t.borrow().get(dir).cloned());
         Ok(Some(top.unwrap_or_else(|| dir.to_string())))
+    }
+
+    fn standing_in(&self, _: &str) -> Vec<sluice::runs::left::Running> {
+        self.standing.clone()
     }
 
     fn lock_sessions(&self) -> anyhow::Result<Box<dyn std::any::Any>> {

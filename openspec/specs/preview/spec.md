@@ -86,8 +86,9 @@ is shortened (99). No two checkouts alive on the host SHALL share a name.
 ### Requirement: The command receives its names
 
 The preview command SHALL receive `SLUICE_PLACE`, `SLUICE_PORT_<NAME>`
-and `SLUICE_NAME_<NAME>` for each port name, `SLUICE_BRANCH` and
-`SLUICE_REVISION` (the full revision).
+and `SLUICE_NAME_<NAME>` for each port name, `SLUICE_BRANCH`,
+`SLUICE_REVISION` (the full revision) and `SLUICE_PREVIEW`, the preview's
+id, which no other preview has.
 
 #### Scenario: A command routes a name
 

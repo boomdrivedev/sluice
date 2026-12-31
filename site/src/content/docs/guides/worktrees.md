@@ -205,3 +205,79 @@ from `sluice overview --json`, or follows `sluice overview --json
 sluice sends no word of a landing to the agents themselves. Each one
 learns of its own submission's outcome, and every other change is in the
 overview for whatever keeps the agents to read.
+
+## What ends with a release, and what stays
+
+A checkout that sluice made for a combination is released once its tests
+have ended. An agent's worktree is released by `sluice release`, which
+`wt submit` runs. On macOS, each release first ends every process that a run
+there left in a session of its own, however long ago it started: a server, a
+watcher, a process manager. sluice asks each to end, waits up to ten seconds,
+then kills it. Then the release command runs. On Linux whatever a run started
+ends with the run itself.
+
+| what | at the release |
+|---|---|
+| a process that a test, or a command under `sluice exec`, started | ends, and is said by its number and its program |
+| a process that another combination, worktree or preview started | goes on |
+| a container | goes on until [the release command](/reference/configuration/#tests-how-tests-run) removes it |
+| sluice's own host process and its checks, whoever woke it | goes on; `sluice host --stop` stops it |
+| what a person started in the worktree by hand | goes on, and `sluice release` names it |
+
+sluice finds a run's processes by the `SLUICE_RUN_ID` they inherited, by the
+process groups it wrote down while the run's command ran, and by what those
+processes started. It never goes by a name, a port or a folder. A process that
+clears its environment and leaves its group within a tenth of a second can
+escape, once the process that started it has ended. Where one still has a
+combination's checkout as its working folder, sluice's log names it before the
+checkout goes.
+
+**A program that a check is first to wake ends with the check's place**, for
+everybody who uses it: a compiler's cache such as `sccache`, a build tool's
+daemon, a file watcher, a terminal multiplexer's server, or the machine a
+container engine runs in. No setting spares one. There are two ways to keep
+others from losing it:
+
+- Run the program without its daemon in checks, such as
+  `gradle --no-daemon`.
+- Have the computer start it before any check does, for example as a service
+  that starts at login. A check then finds it running, and it stays.
+
+The release names what it ended, by number and program:
+`ending what was left running: 4101 java`.
+
+**A release command finds those processes ended.** `kill` by a pid file,
+`devenv processes down`, or a call that asks a server to stop gets no answer,
+and must not fail for it: a failed release holds the checkout or the
+worktree. End such a line with `|| true`, or drop it. Work that needs the
+server up, such as saving its data, belongs in the server's own answer to
+`SIGTERM`.
+
+No landing waits for a server that a check left. A round waits one second for
+it, then lands, and later rounds end it; until then no run of the branch
+starts on that host.
+
+A process that still runs after it was killed, or that sluice may not end,
+holds the checkout or the worktree, and the release names it.
+`--accept-failure` frees it all the same and names what still runs.
+
+A worktree has one release at a time. Another `sluice release` of it while
+one runs is refused at once and changes nothing: ask again once the first has
+ended. Where its release command hangs, `sluice release --accept-failure`
+ends that command and frees the worktree's ports without it.
+
+What nobody started through sluice goes on. Where such a process still has
+the worktree as its working folder, the release says so:
+
+```console
+$ sluice release --worktree ../unit-x
+released /work/project/unit-x: its runs ended, the release command run, its ports free
+still running in /work/project/unit-x, started by no run that sluice knows: 4101 node. They may be a person's, another agent's or your own helpers: end only what you started yourself, and leave the worktree in place while the others run
+```
+
+sluice can't tell whose they are. End only what you started, and keep the
+worktree until the others have ended or their owner says so. `wt submit`
+removes the worktree once its work has landed, whatever still runs there.
+
+It leaves out the shell or the agent that asks. It doesn't see a process that
+only has a file of the worktree open from another folder.

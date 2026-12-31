@@ -221,8 +221,8 @@ Before: a run continued after its host process ended. Now: a run ends with its o
 ### Requirement: The host process carries nothing of the command that started it
 
 The host process SHALL start with the host's own environment and SHALL
-keep none of the starting command's repository, worktree, index or
-multiplexer session, nor its working folder. A run SHALL be equipped
+keep none of the starting command's repository, worktree, index,
+multiplexer session or preview, nor its working folder. A run SHALL be equipped
 from its repository's policy (147), never from the environment of the
 command that started the host process (135).
 

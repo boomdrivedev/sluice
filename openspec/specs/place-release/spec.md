@@ -2,12 +2,211 @@
 
 ## Purpose
 Says what happens when sluice releases a checkout it made or a
-worktree's place it adopted: a release that fails holds the checkout,
-never the branch or its host's claims, and a checkout whose working
-copy is gone has its stored release run once and is freed whatever it
-did (123, 81, 25, 34).
+worktree's place it adopted: what was started there ends first, a
+release that fails holds the checkout, never the branch or its host's
+claims, and a checkout whose working copy is gone has its stored release
+run once and is freed whatever it did (123, 81, 25, 34).
 
 ## Requirements
+
+### Requirement: What a combination's check left running ends before its release command
+
+On macOS, before the release command of a combination's checkout, sluice
+SHALL itself, outside the sandbox, end each process that the checkout's
+run left in a session or a group of its own, as it ends
+[a preview's](../preview-release/spec.md)
+(`nothing-started-in-a-candidates-place-outlives-it@588ea40f6978`). One
+that it cannot end SHALL fail the release, named by its number and its
+program.
+
+#### Scenario: Two combinations, each with a server
+
+- **WHEN** a check of each of two combinations left a server in a session
+  of its own, and the first one's checkout is released
+- **THEN** the first server has ended before the release command ran, and
+  the second goes on until its own checkout is released
+  (`a_candidates_release_ends_the_server_its_check_left_and_no_others` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
+
+#### Scenario: A server that cannot be ended
+
+- **WHEN** a process that the check left goes on after `SIGKILL`
+- **THEN** the release fails naming it, its release command does not run,
+  and the checkout is held
+  (`a_candidates_release_ends_what_its_check_left_and_no_others` in
+  `crates/sluice/src/runs.rs`)
+
+### Requirement: What a process of a run started ends with it
+
+On macOS a release SHALL end, with each process of a run that it finds, what
+descends from that process, though it shows no id and runs in a process group
+that was not written down, and SHALL end it too once its parent has ended.
+sluice's own host process, and what descends from it, SHALL go on
+(`a-release-ends-everything-started-in-its-place@982f76710ebc`).
+
+#### Scenario: A process manager that outlives its run
+
+- **WHEN** a process manager that a run left starts a program that hides its
+  environment, in a group of its own, and the program ignores `SIGTERM`
+- **THEN** the release asks both to end, and kills the program
+  (`what_a_found_process_started_is_ended_with_it` in
+  `crates/sluice/src/runs/left.rs`)
+
+### Requirement: A combination's release names what still runs in its checkout
+
+On macOS, before it removes a combination's checkout, sluice SHALL say each
+process that still has the checkout as its working folder, by its number and
+its program, SHALL end none of them, and SHALL tell its reader to end only
+what they started (`an-agent-ends-only-the-processes-it-started@0512a79835ee`).
+
+#### Scenario: A process that no run started
+
+- **WHEN** a process that no run of a combination started has a folder of its
+  checkout as its working folder, and the checkout is released
+- **THEN** the process is named, and the checkout is removed
+  (`a_candidates_release_names_what_still_has_its_checkout` in
+  `crates/sluice/src/runs.rs`)
+
+### Requirement: What an agent's commands left in a worktree ends with its release
+
+On macOS, before the release command of a worktree's place, `sluice
+release` SHALL end, in the same way, each process that any run there left
+in a session or a group of its own. One that it cannot end SHALL hold the
+place. Where the worktree is gone, or the operator accepts the failure,
+sluice SHALL end them too, name each that stays and free the place
+(`a-release-ends-everything-started-in-its-place@982f76710ebc`).
+
+#### Scenario: Two servers and a person's
+
+- **WHEN** two `sluice exec` commands each left a server in a worktree, a
+  person started a third there by hand, and the worktree is released
+- **THEN** the first two have ended before the release command runs, and
+  the third goes on
+  (`a_worktrees_release_ends_what_its_agents_commands_left_and_no_persons`
+  in `crates/sluice/tests/end_to_end/processes.rs`)
+
+#### Scenario: Many runs
+
+- **WHEN** a worktree with more than one run is released
+- **THEN** each look reads the host's processes once for all of them, and
+  the environments only of processes that are new since the last look
+  (`a_worktrees_release_ends_what_each_of_its_runs_left` in
+  `crates/sluice/src/runs.rs`)
+
+### Requirement: A worktree has one release at a time
+
+While a release of a worktree's place is under way, sluice SHALL refuse
+another of it at once, saying that one is under way. The refused one SHALL
+end nothing, SHALL hold nothing and SHALL write no failure. A place whose worktree has gone meanwhile SHALL wait
+for a later pass (`a-release-ends-everything-started-in-its-place@982f76710ebc`).
+
+#### Scenario: Two releases at once
+
+- **WHEN** `sluice release` is asked of a worktree whose release command
+  still runs for an earlier `sluice release`
+- **THEN** the second is refused, and the release command of the first ends
+  whole (`a_second_release_of_a_worktree_ends_nothing_of_the_first` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
+
+### Requirement: Accepting a failure ends the release under way
+
+`sluice release --accept-failure` in a worktree SHALL end the release command
+that sluice's host process runs for it, with its grace, and then free the
+place. The release that ran it SHALL fail saying that its failure was
+accepted, and SHALL hold nothing. Where that release is another process's,
+has not begun to end the worktree's runs, or goes on after 30 seconds,
+sluice SHALL refuse, saying that one is under way.
+
+#### Scenario: A release command that hangs
+
+- **WHEN** a worktree's release command does not end, and
+  `sluice release --accept-failure` is asked
+- **THEN** the command ends, the worktree's ports are free, and the first
+  release fails saying that its failure was accepted
+  (`an_accepted_failure_ends_a_release_command_that_hangs` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
+
+### Requirement: A worktree's release names what a person still runs there
+
+On macOS, once `sluice release` has released a worktree or found nothing
+to release there, it SHALL name each process whose working folder is still
+in the worktree, by number and program, and end none. It SHALL say whose
+they may be, and SHALL tell its reader to end only what they started
+(`an-agent-ends-only-the-processes-it-started@0512a79835ee`). It SHALL leave
+out the process that asks, its ancestors and sluice's host process.
+`--json`'s document SHALL stay as it is.
+
+#### Scenario: A server started by hand
+
+- **WHEN** a person's `node` and `vim` run in a worktree that is released
+- **THEN** a line after the answer names both, says that they may be a
+  person's, another agent's or the reader's own, and asks to leave the
+  worktree in place while the others run; `--json` prints it to stderr
+  (`a_release_names_what_a_person_still_runs_in_the_worktree` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+#### Scenario: The shell that asks
+
+- **WHEN** the process that asks stands in the worktree itself
+- **THEN** it is not named
+  (`a_child_in_a_folder_is_named_but_for_the_one_that_asks` in
+  `crates/sluice/src/runs/left.rs`)
+
+### Requirement: Each run on macOS has a mark of its own
+
+On macOS each run but a preview's SHALL be given `SLUICE_RUN_ID`, an id
+that no other run has, which every process of the run inherits. A release
+SHALL take as a run's only a process that has the run's id, that runs in a
+process group written down beside the run while its command ran, or that
+descends from one of these. No program of sluice's own SHALL carry the id
+on.
+
+#### Scenario: Two runs
+
+- **WHEN** two runs start
+- **THEN** each has an id of its own (`each_run_has_a_mark_of_its_own` in
+  `crates/sluice/src/runs/left.rs`)
+
+#### Scenario: A server that its run's id alone tells
+
+- **WHEN** a check of a combination and a command in a worktree each left a
+  server that no group written down holds and whose parent has ended
+- **THEN** the release of each place ends its own server and not the other
+  (`a_release_ends_a_later_server_by_its_runs_mark_alone` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
+
+#### Scenario: A check of many groups
+
+- **WHEN** a process group that a check made ends while the check runs
+- **THEN** its file goes, and the file of one that still runs stays
+  (`a_group_that_ended_under_its_command_is_let_go` in
+  `crates/sluice/src/runs.rs`)
+
+### Requirement: A run's supervisor reads a process's arguments twice at most
+
+While a run's command goes on, its supervisor SHALL look for the process
+groups that the command made. To pass over sluice's own host process it reads
+a process's arguments. It SHALL remember what they said by the process's
+number, start and program, and SHALL NOT read them at more than two looks. On
+macOS it SHALL read the start and the program of one process in one call that
+reads no other. A release SHALL read the arguments afresh.
+
+#### Scenario: A process that goes on over many looks
+
+- **WHEN** five looks find the same process, and then another process that was
+  given its number
+- **THEN** the arguments of the first are read at two looks, and those of the
+  other are read anew
+  (`a_processs_arguments_are_read_twice_at_most` in
+  `crates/sluice/src/runs/groups.rs`)
+
+#### Scenario: What one call tells
+
+- **WHEN** a process runs, and then has ended though nobody waited for it
+- **THEN** the call gives the start and the parent that sluice's files of it
+  hold, and then that it runs no more
+  (`a_process_is_told_as_sysinfo_tells_it` in
+  `crates/sluice/src/protect.rs`)
 
 ### Requirement: A failed release holds its checkout, named with what failed
 
@@ -622,6 +821,41 @@ write for each checkout.
   lines and the run closed
   (`a_round_releases_ended_and_listed_places_in_one_write` in
   `crates/sluice-core/src/step.rs`)
+
+### Requirement: A landing waits for no process that a check left
+
+A round SHALL wait one second at most, in all, for what still runs in the
+checkouts that it releases to end. A checkout where something goes on SHALL
+be left to a later round, as no failure, each process keeping the grace it
+has. It SHALL hold no landing. Until it is released, or its release fails,
+the host SHALL start and claim no run of the branch
+(`a-host-claims-no-run-while-a-place-it-left-stands@f8be9df479a4`).
+
+#### Scenario: A server that ignores its end
+
+- **WHEN** a combination passed, and a server that its check left goes on
+  after `SIGTERM`
+- **THEN** the round lands the combination, no run starts while the server
+  goes on, and the round after it ended releases the checkout and starts the
+  next run (`a_landing_waits_for_no_server_that_a_check_left` in
+  `crates/sluice-core/src/step.rs`)
+
+#### Scenario: A checkout that is released by name meanwhile
+
+- **WHEN** a round began to end what a check left, and `sluice release <name>`
+  frees the checkout before the next round
+- **THEN** the checkout keeps its branch in play no more
+  (`a_place_that_another_binding_freed_ends_no_more` in
+  `crates/sluice/src/runs.rs`)
+
+#### Scenario: A server that no kill ends
+
+- **WHEN** rounds ask what a check left to end, and it goes on after
+  `SIGKILL`
+- **THEN** each round waits no longer than it may, and the release fails
+  naming the process
+  (`what_a_check_left_ends_over_more_than_one_ask` in
+  `crates/sluice/src/runs.rs`)
 
 ### Requirement: A round releases for a bounded time
 
