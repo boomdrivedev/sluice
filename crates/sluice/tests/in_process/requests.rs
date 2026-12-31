@@ -1143,8 +1143,8 @@ impl OnGitHub {
 }
 
 /// A submit's word: the head submitted has one check of sluice's, neutral,
-/// titled by who submitted, whose block holds the head, the branch, the
-/// submitter and the priority, and offers it. The same submit again writes
+/// titled by who submitted, whose block holds the pull request, the head, the
+/// branch, the submitter and the priority, and offers it. The same submit again writes
 /// it no second time, one at another priority writes the same check anew,
 /// and a new head has a word of its own.
 #[test]
@@ -1158,9 +1158,10 @@ fn a_submit_writes_its_word_on_the_head() {
             g.check(&head, WORD),
             Some((Status::Neutral, "submitted by crw-1".to_string()))
         );
+        let n = g.pull_from(&w).number;
         let word = |head: &Rev, priority: i64| {
             serde_json::json!({
-                "head": head.0, "into": "main", "by": "crw-1", "priority": priority,
+                "request": n, "head": head.0, "into": "main", "by": "crw-1", "priority": priority,
                 "group": null, "offers": true,
             })
         };
@@ -1178,7 +1179,6 @@ fn a_submit_writes_its_word_on_the_head() {
         assert_eq!(held.iter().filter(|p| p.name == WORD).count(), 1);
 
         // A draft is marked ready once its head's word stands.
-        let n = g.pull_from(&w).number;
         g.gh().set_draft(n, true).unwrap();
         g.commit_in(&w, &[("w2.txt", "w\n")]);
         let next = g.agent(&w, "crw-1");
@@ -5894,13 +5894,21 @@ fn a_submit_that_does_not_wait_fails_at_once_on_the_pause() {
 }
 
 /// A landing during the pause, said once: `sluice run` under a pause lands
-/// a combination that passed and says the pause once.
+/// a combination that passed, whose request a submit offered, and says the
+/// pause once.
 #[test]
 fn a_round_lands_through_the_pause_and_says_it_once() {
     support::in_kit(|kit| {
         let g = OnGitHub::new(&kit, "");
-        let (n, head) = g.by_hand_offered("unit/through", &[("t.txt", Some("t\n"))]);
+        g.f.world.hold_runs(true);
+        let w = g.session("through", &[("t.txt", "t\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/through");
+        let (n, head) = (pull.number, Rev::new(pull.head));
         g.step();
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        assert!(!g.f.world.is_ancestor(&head, &g.f.world.tip("main")));
         assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
         let until = g.spent_for(20);
         let (code, out) = g.sluice(&["run", "--rounds", "6"]);
@@ -5913,6 +5921,28 @@ fn a_round_lands_through_the_pause_and_says_it_once() {
         assert_eq!(out.matches(&said).count(), 1, "{out}");
         let main = g.f.world.tip("main");
         assert!(g.f.world.is_ancestor(&head, &main), "{out}");
+    });
+}
+
+/// A landing that rests on an approval waits the pause out, since only GitHub
+/// says whether the approval still counts, and lands once the pause ends.
+#[test]
+fn a_landing_that_rests_on_an_approval_waits_the_pause_out() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (n, _) = g.by_hand_offered("ann/through", &[("t.txt", Some("t\n"))]);
+        g.step();
+        let tip = g.f.world.tip("main");
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        g.spent_for(20);
+        let (code, out) = g.sluice(&["run", "--rounds", "6"]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(g.f.world.tip("main"), tip, "{out}");
+        assert_ne!(states(&g, n), ["withdrawn"], "{:?}", g.subs());
+        *g.spent.locked() = None;
+        g.step_until("landed", |g| states(g, n) == ["landed"]);
     });
 }
 
@@ -6896,8 +6926,9 @@ fn a_submits_pull_request_sent_back_says_so() {
         );
         assert!(
             summary.contains(
-                "The next `sluice submit main` from `unit/blamed`, or marking it ready for review, \
-                 submits it again."
+                "The next `sluice submit main` from `unit/blamed` submits it again. So does \
+                 marking it ready for review, by somebody who may push, or by anybody once \
+                 somebody who may push approved it again."
             ),
             "{summary}"
         );
@@ -6912,8 +6943,9 @@ fn a_submits_pull_request_sent_back_says_so() {
         assert!(c.contains("[sluice's report]("), "{c}");
         assert!(
             c.contains(
-                "sluice marked it a draft. The next `sluice submit main` from `unit/blamed`, or \
-                 marking it ready for review, submits it again."
+                "sluice marked it a draft. The next `sluice submit main` from `unit/blamed` submits it again. So does \
+                 marking it ready for review, by somebody who may push, or by anybody once \
+                 somebody who may push approved it again."
             ),
             "{c}"
         );
