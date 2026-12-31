@@ -8714,6 +8714,52 @@ fn submit_to_a_manual_branch_that_nothing_approves_opens_no_request() {
     });
 }
 
+/// satisfies: submission-wait, "No host can run its checks": a waiting submit
+/// of a pull request says so and exits 6, the request still open and in the
+/// queue, where the one host whose key the branch trusts cannot keep its
+/// credentials from a check.
+#[test]
+fn a_wait_on_a_request_that_no_host_can_run_says_so_and_exits_6() {
+    support::in_kit(|kit| {
+        let why = "this computer cannot keep its credentials from the checks, so it runs none";
+        let alone = "[tests]\nrunner = \"fake\"\n\n\
+                     [signers.a]\nssh = \"a ssh-ed25519 AAAA\"\n\n\
+                     [branches.main]\nrequire = [\"#gate\"]\ntrust = [\"a\"]\n\
+                     remote = \"origin\"\ntimeout = \"1h\"\n\n\
+                     [branches.main.pull_requests]\n";
+        let g = OnGitHub::under(&kit, alone);
+        g.f.sluice().as_peer(peer("a")).step("main").unwrap();
+        g.f.world.unheld(Some(why));
+        let w = g.session("asks", &[("a.txt", "a\n")]);
+        let (code, said) = g.submit(&w, &[]);
+        assert_eq!(code, sluice::REFUSED, "{said}");
+        let held = format!(
+            "held: no host can run its tests as its policy asks, and no wait ends that: a: {why}\n\
+             still waiting: sluice wait 1\n"
+        );
+        assert!(said.ends_with(&held), "{said}");
+        assert!(g.forge.held().unwrap().pulls.iter().all(|p| p.open));
+    });
+}
+
+/// satisfies: submission-wait, "A host that may come back is waited for":
+/// where the branch trusts the key of another host, which shows no sign of
+/// life, a wait on a request that this host cannot run goes on.
+#[test]
+fn a_wait_on_a_request_goes_on_while_another_host_may_run_it() {
+    support::in_kit(|kit| {
+        let why = "this computer cannot keep its credentials from the checks, so it runs none";
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.unheld(Some(why));
+        let w = g.session("asks", &[("a.txt", "a\n")]);
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, 0, "{said}");
+        let (code, said) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "3m"]);
+        assert_eq!(code, sluice::WAITING, "{said}");
+        assert!(!said.contains("no host can run"), "{said}");
+    });
+}
+
 /// `main` takes pull requests, and this host's `bolt/x` stands two landings
 /// behind GitHub's. `sluice submit main --head bolt/x` opens the request
 /// from `bolt/x` into `main`, ready, titled `bolt/x`, at GitHub's revision;

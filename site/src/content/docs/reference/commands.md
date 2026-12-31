@@ -2296,6 +2296,22 @@ takes its submission out. The landing is then dropped, no round pushes
 it again, and the rest of its submissions go back to the queue and are
 formed again on the branch.
 
+## No host can run its tests
+
+A wait ends with exit `6` where waiting can't bring a result: this
+computer can't keep its credentials from a test, or can't hold a limit of
+the branch's policy, and no other host and no pool may run the tests:
+
+```console
+held: no host can run its tests as its policy asks, and no wait ends that: build-box: this computer cannot keep its credentials from the checks, so it runs none: …
+submission 12 stays in the queue: sluice wait 12 follows it once a host can, and sluice withdraw 12 takes it out
+```
+
+Your worktree and the submission stay as they are, and the submission
+lands once the computer is mended. A computer that is full, drained or
+without its container engine is waited for. So is every other host whose
+key the branch trusts, even one that is offline.
+
 ## A check that holds the branch
 
 A test's key names the files the test read. Where it names a file that
@@ -3667,7 +3683,7 @@ answers with an error that names its version.
 | `2` | a conflict, or a refusal |
 | `4` | withdrawn, and none of its work landed |
 | `5` | `sluice wait --timeout` ran out; the submission stays queued |
-| `6` | the forge refused its landing: held, with the forge's words, and pushed again by a round once a minute at most, even with submissions waiting behind it, until the forge takes it or one of its submissions is withdrawn ([above](#a-landing-the-forge-refused)). Under `--json`, the submission's record carries `refused`, the forge's `words` and `at` |
+| `6` | the forge refused its landing: held, with the forge's words, and pushed again by a round once a minute at most, even with submissions waiting behind it, until the forge takes it or one of its submissions is withdrawn ([above](#a-landing-the-forge-refused)). Under `--json`, the submission's record carries `refused`, the forge's `words` and `at`. Also where [no host can run its tests](#no-host-can-run-its-tests): it stays queued. Under `--json`, stderr says which host and what it lacks |
 | `7` | refused: the worktree or the branch is claimed, and only its submitter submits it; nothing was submitted ([above](#a-worktrees-submitter)). Under `--json`, the error is of kind `claimed` |
 | `130` | stopped with Ctrl-C; the submission stays queued |
 

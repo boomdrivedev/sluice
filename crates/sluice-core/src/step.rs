@@ -80,9 +80,11 @@ use crate::{start_failures, verdict, SignOfLife, Sluice, OUTPUT};
 
 pub use crate::machine::checks::{key_held_why, NOT_RUN_BOUND};
 pub use crate::machine::report::{SignedResult, Unsigned};
+pub use no_host::NoHost;
 
 mod after_merge;
 mod asked_checks;
+mod no_host;
 mod settings_check;
 
 /// What a round's landing chose.

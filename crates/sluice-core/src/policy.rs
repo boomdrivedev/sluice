@@ -234,6 +234,11 @@ pub struct Signer {
 }
 
 impl Signer {
+    /// Whether hosts sign as it, with a key that each keeps, and no pool's job.
+    pub fn is_hosts(&self) -> bool {
+        self.identity.0 == "ssh"
+    }
+
     /// Whether a run it signed may claim `system`.
     pub fn may_claim(&self, system: &str) -> bool {
         self.systems
@@ -858,6 +863,17 @@ struct PullRequestsForm {
 }
 
 impl Policy {
+    /// Whether more than one host may sign as `signer`, hosts' own: it names
+    /// a file of keys, or it signs for a pool of hosts, which a machine joins
+    /// with no change here.
+    pub fn may_be_several(&self, signer: &str) -> bool {
+        let one_key = self.signers.get(signer).is_some_and(|s| {
+            matches!(&s.identity.1, Setting::Text(key)
+                if key.trim().lines().count() == 1 && key.split_whitespace().count() >= 2)
+        });
+        !one_key || self.pools.iter().any(|p| p.signer == signer)
+    }
+
     /// Each pool that is not there of a `[runs_on]` list that names `check`,
     /// with why.
     pub fn absent_pools(&self, check: &str) -> Vec<&Fault> {
@@ -1400,7 +1416,7 @@ impl Policy {
                     .iter()
                     .filter(|p| p.signer == *name)
                     .map(|p| CheckPlace::Pool(p.name.clone()));
-                let hosts = (s.identity.0 == "ssh").then_some(CheckPlace::Hosts);
+                let hosts = s.is_hosts().then_some(CheckPlace::Hosts);
                 (name.clone(), pools.chain(hosts).collect())
             })
             .collect();

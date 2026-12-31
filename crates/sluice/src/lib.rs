@@ -95,6 +95,8 @@ pub const WAITING: i32 = 5;
 /// landing expected it: held, with the forge's words. No reader takes it
 /// as a failure ([`FAILED`])
 /// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
+/// Also where no host can run the submission's tests, so that no wait ends
+/// ([`Sluice::no_host_can_run`]): it stays in the queue.
 pub const REFUSED: i32 = 6;
 /// A submission of a claimed worktree or branch that did not come from its
 /// submitter: nothing was submitted, and only the submitter at the claim's
@@ -4922,7 +4924,17 @@ pub fn wait_step(
             let code = pulls_end(s, &group, Some(code), false, json, out)?;
             return Ok(WaitStepped::Ended(code));
         }
-        let stopped = pulls_once(s, pulls, clock, &mut group, false, json, out)?;
+        let mut stopped = pulls_once(s, pulls, clock, &mut group, false, json, out)?;
+        if stopped.is_none() {
+            let open = group.items.iter().filter(|i| i.decided.is_none());
+            for id in open.filter_map(|i| i.id) {
+                if let Some(no_host) = s.no_host_can_run(&group.branch, id)? {
+                    tell_no_host(&no_host, json, out)?;
+                    stopped = Some(REFUSED);
+                    break;
+                }
+            }
+        }
         if stopped.is_some() || group.items.iter().all(|i| i.decided.is_some()) {
             let code = pulls_end(s, &group, stopped, false, json, out)?;
             return Ok(WaitStepped::Ended(code));
@@ -4962,6 +4974,11 @@ pub fn wait_step(
                 resolve(s, &waiting, &own, item.following.as_ref(), &mut said)?
             {
                 out.write_all(&said)?;
+                if let Some(no_host) = s.no_host_can_run(&read.branch, read.id)? {
+                    tell_no_host(&no_host, json, out)?;
+                    let code = group_end(s, &waiting, group, Some(REFUSED), out)?;
+                    return Ok(WaitStepped::Ended(code));
+                }
                 return Ok(WaitStepped::Follow(own, read));
             }
         }
@@ -5072,6 +5089,28 @@ pub fn wait_step(
             if ask.own.is_none() {
                 warn(s.warns_untrusted(&read.branch), json, out)?;
             }
+            if let Some(no_host) = s.no_host_can_run(&read.branch, read.id)? {
+                tell_no_host(&no_host, json, out)?;
+                if json {
+                    let by = (read.id != own.id).then(|| CarriedBy::Entry(read.clone()));
+                    let doc = with_copy(serde_json::to_value(&own)?, ask.copy.as_ref())?;
+                    let mut doc = with_carried(doc, by.as_ref());
+                    with_faults(&mut doc, &faults_of(s, &read));
+                    doc["waiting"] = serde_json::json!({ &no_host.host: &no_host.why });
+                    writeln!(out, "{}", crate::json::pretty(&doc)?)?;
+                } else {
+                    let of = |ask: &str| asked(ask, own.id, named);
+                    writeln!(
+                        out,
+                        "submission {} stays in the queue: {} follows it once a host can, and {} \
+                         takes it out",
+                        own.id,
+                        of("sluice wait"),
+                        of("sluice withdraw")
+                    )?;
+                }
+                return Ok(WaitStepped::Ended(REFUSED));
+            }
             Ok(WaitStepped::Follow(own, read))
         }
         // Withdrawn, while its pull request carries its work: the wait
@@ -5088,6 +5127,19 @@ pub fn wait_step(
             pull_step(s, host, pulls, clock, pull, ask, out)
         }
     }
+}
+
+/// Say `no_host`, why the wait ends here; under `--json` on stderr, beside
+/// its document.
+fn tell_no_host(no_host: &sluice_core::NoHost, json: bool, out: &mut dyn Write) -> Result<()> {
+    let said = format!(
+        "held: no host can run its tests as its policy asks, and no wait ends that: {no_host}"
+    );
+    match json {
+        true => telemetry::warn(&format!("sluice: {said}")),
+        false => writeln!(out, "{said}")?,
+    }
+    Ok(())
 }
 
 /// One read of the pull request `pull` names, as a wait's step: its end,
@@ -5113,7 +5165,18 @@ fn pull_step(
     };
     match pull_once(s, pulls, clock, &mut pull, &once, out)? {
         Pulled::Ended(code) => Ok(WaitStepped::Ended(code)),
-        Pulled::Open => Ok(WaitStepped::Pull(pull)),
+        Pulled::Open => {
+            let no_host = match pull.taken {
+                Some(id) => s.no_host_can_run(&pull.branch, id)?,
+                None => None,
+            };
+            if let Some(no_host) = no_host {
+                tell_no_host(&no_host, ask.json, out)?;
+                let code = pull_still(s, &pull, ask.copy.as_ref(), ask.json, REFUSED, out)?;
+                return Ok(WaitStepped::Ended(code));
+            }
+            Ok(WaitStepped::Pull(pull))
+        }
         Pulled::Own(own) => {
             let ask = host_process::protocol::WaitAsk {
                 own: Some(host_process::protocol::Followed {
@@ -5445,6 +5508,8 @@ fn follow_submission(
     let mut said_failed: Option<String> = None;
     let mut view: Option<BranchView> = None;
     let mut lacked: Option<serde_json::Value> = None;
+    // The document last asked about, in which a host turned down a run.
+    let mut turned_down: Option<serde_json::Value> = None;
     let mut first = true;
     // A step that names what to follow next: the same wait goes on, with
     // its act's next one said from where its submit left it.
@@ -5472,6 +5537,7 @@ fn follow_submission(
     tell_released(&waiter.look(), &branch, json, out)?;
     waiter.answers()?;
     loop {
+        let mut asks = false;
         // The document: the submission it follows as it holds it, or a
         // step where it holds it no longer.
         if let Some(doc) = waiter
@@ -5498,6 +5564,15 @@ fn follow_submission(
                         own = x.clone();
                     }
                     follows = x;
+                    // Whether any host can still take the run is for a step
+                    // to say, which looks at the host again.
+                    let waits = view
+                        .as_ref()
+                        .is_some_and(|v| progress::waits_for_a_host(v, follows.id));
+                    if waits && turned_down.as_ref() != Some(&doc) {
+                        turned_down = Some(doc);
+                        asks = true;
+                    }
                 }
                 _ if lacked.as_ref() != Some(&doc) => {
                     lacked = Some(doc);
@@ -5531,6 +5606,15 @@ fn follow_submission(
             if let Some(v) = &view {
                 tell_hold(out, &branch, v.held.as_ref(), &mut said_hold)?;
                 tell_faults(out, &branch, v.faults_of(id), said_faults)?;
+            }
+        }
+        if asks {
+            let stepped = wait_ask(process, here, folder, ask, clock, Some(waiter), out)?;
+            if let Some(other) = next(stepped, &mut own, &mut follows, &mut said, ask) {
+                return Ok(other);
+            }
+            if follows.id != id {
+                continue;
             }
         }
         // As it stands when its time ran out or it was stopped: its own

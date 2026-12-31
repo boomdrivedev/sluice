@@ -11765,6 +11765,53 @@ fn status_and_wait_say_a_combination_waits_for_a_host_whose_engine_answers() {
     assert_eq!(json(&out)["waiting"], serde_json::json!([]));
 }
 
+/// `a-check-never-reaches-a-credential-of-its-host`: where the one host cannot
+/// keep its credentials from a check, a waiting submit, a wait and a wait on
+/// several worktrees say so and exit 6, with the work still in the queue,
+/// also for work that waits behind it. Once the host is mended the same wait
+/// lands it.
+#[test]
+fn a_wait_that_no_host_can_end_says_so_and_exits_6() {
+    let why = "this computer cannot keep its credentials from the checks, so it runs none";
+    let f = setup();
+    f.world.unheld(Some(why));
+    let head = work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
+    let said =
+        format!("held: no host can run its tests as its policy asks, and no wait ends that: this-host: {why}");
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, sluice::REFUSED, "{out}");
+    let end: Vec<&str> = out.lines().rev().take(2).collect();
+    let next = "submission 1 stays in the queue: sluice wait 1 follows it once a host can, \
+                and sluice withdraw 1 takes it out";
+    assert_eq!(end, [next, &said], "{out}");
+
+    let (code, out) = sluice(&f, &["wait", "1", "--json"]);
+    assert_eq!(code, sluice::REFUSED, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["state"], "testing", "{doc}");
+    assert_eq!(doc["head"], head.0, "{doc}");
+    assert_eq!(doc["waiting"], serde_json::json!({ "this-host": why }));
+
+    work(&f, "unit/b", "agent-b", &[("plugin/b", Some("b"))]);
+    work(&f, "unit/c", "agent-c", &[("plugin/c", Some("c"))]);
+    let several = [
+        "submit",
+        BRANCH,
+        "--worktree",
+        "unit/b",
+        "--worktree",
+        "unit/c",
+    ];
+    let (code, out) = sluice(&f, &several);
+    assert_eq!(code, sluice::REFUSED, "{out}");
+    assert_eq!(out.matches(&said).count(), 1, "{out}");
+    assert!(out.contains("still waiting: sluice wait 3"), "{out}");
+
+    f.world.unheld(None);
+    let (code, out) = sluice(&f, &["wait", "3"]);
+    assert_eq!(code, LANDED, "{out}");
+}
+
 /// `a-number-two-branches-hold-names-neither-alone`: a number more than one
 /// branch holds names none of them alone; a lookup by it is refused naming
 /// each, and `wait`, `status`, `amend` and `withdraw` take `--branch` to

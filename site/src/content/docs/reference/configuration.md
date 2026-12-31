@@ -526,7 +526,8 @@ open executor
 executor cannot hold the policy's limits runs none of the branch's tests
 and makes no checkout for them. It leaves them for a host that can. `sluice status` and `sluice wait`
 say a combination is waiting for a host that can run its tests as its
-policy asks, naming each host that turned it down and why. Where no host
+policy asks, naming each host that turned it down and why. A wait ends,
+exit `6`, where [no host can ever take it](/reference/commands/#no-host-can-run-its-tests). Where no host
 takes it within the branch's [`timeout`](#timeout), the combination is
 not passed, and each test says why.
 
