@@ -1520,7 +1520,10 @@ fn a_check_in_the_sandbox_starts_and_reads_no_job_of_launchd() {
             (dir, said)
         };
 
-        let builds = "cd \"$SLUICE_TMP\" && echo 'int main(void) { return 0; }' > made.c \
+        // Its git takes none of the computer's settings, which can ask for a
+        // signature by a key that the sandbox keeps from a check.
+        let builds = "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+                      && cd \"$SLUICE_TMP\" && echo 'int main(void) { return 0; }' > made.c \
                       && /usr/bin/cc -o made made.c && /usr/bin/codesign -f -s - made && ./made \
                       && git init -q made.git \
                       && git -C made.git -c user.name=t -c user.email=t@example.com \
@@ -2367,8 +2370,9 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
         };
 
         // A run keeps none of these, so its hook is told where the test's own
-        // host process is.
-        let mut told = String::new();
+        // host process is. Its git takes none of the computer's settings,
+        // which can ask for a signature by a key that the sandbox keeps from it.
+        let mut told = String::from("export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; ");
         for name in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "SLUICE_USER_SCRATCH"] {
             let (_, value) = env.iter().find(|(k, _)| k == name).expect("set");
             told.push_str(&format!("export {name}='{}'; ", value.to_string_lossy()));
