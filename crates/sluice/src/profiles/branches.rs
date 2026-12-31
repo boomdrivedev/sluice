@@ -552,6 +552,17 @@ impl Branch for Branches {
         self.local.merge_base(a, b)
     }
 
+    fn changed_in(&self, from: &Rev, to: &Rev, folder: &str) -> Result<Vec<String>> {
+        self.local.changed_in(from, to, folder)
+    }
+
+    fn may_write_workflows(&self, branch: &str) -> Result<Option<bool>> {
+        match self.route(branch)? {
+            Some(p) => p.may_write_workflows(branch),
+            None => self.local.may_write_workflows(branch),
+        }
+    }
+
     fn landed_by(&self, tip: &Rev, rev: &Rev) -> Result<Option<Rev>> {
         self.local.landed_by(tip, rev)
     }

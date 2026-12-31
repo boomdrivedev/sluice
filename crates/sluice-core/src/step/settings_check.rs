@@ -183,6 +183,19 @@ impl Sluice<'_> {
         }
     }
 
+    /// Candidate `c` written failed for `why`, a fault of its own work that
+    /// the branch's own tree is not read for. Whether it was written.
+    pub(crate) fn refuse_own(
+        &self,
+        line: &mut Line,
+        gate: &Gate,
+        c: &Candidate,
+        why: Vec<SettingsRefusal>,
+        now: &str,
+    ) -> Result<bool> {
+        self.fails(line, gate, c, Tree::Refused(why), now)
+    }
+
     /// Candidate `c`, whose tree the settings check fails as `tree` says,
     /// written so. Not where the store refused it.
     fn fails(

@@ -2627,6 +2627,18 @@ impl From<Moved> for Landed {
     }
 }
 
+/// The folder whose files are GitHub's workflows.
+pub const WORKFLOWS: &str = ".github/workflows";
+
+/// Whether `words`, a remote's refusal of a push, say that who pushes may not
+/// change workflows. GitHub says so of an app, a token and an OAuth app alike:
+/// "refusing to allow a GitHub App to create or update workflow
+/// `.github/workflows/ci.yml` without `workflows` permission".
+pub fn bars_workflows(words: &str) -> bool {
+    let said = ["refusing to allow", "create or update workflow", WORKFLOWS];
+    said.iter().all(|part| words.contains(part))
+}
+
 /// What a revision that a person named is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Named {
@@ -2774,6 +2786,16 @@ pub trait Branch {
     /// they share no commit. A worktree's own changes are read from where
     /// its head left the branch.
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>>;
+
+    /// The files under the folder `folder` that differ between the trees of
+    /// `from` and `to`, each added, changed or removed, in order, read on the
+    /// host alone.
+    fn changed_in(&self, from: &Rev, to: &Rev, folder: &str) -> Result<Vec<String>>;
+
+    /// Whether what this host pushes `branch` with may change the files under
+    /// [`WORKFLOWS`], as the forge that gave it says; `None` where nothing
+    /// says.
+    fn may_write_workflows(&self, branch: &str) -> Result<Option<bool>>;
 
     /// The commit that landed `rev` on a branch at `tip`: the oldest of
     /// `tip`'s first-parent line that holds it, `rev` itself where it is on
@@ -4451,6 +4473,29 @@ pub trait State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub's refusals of a push for its workflows, by who pushes, and none
+    /// of its others.
+    #[test]
+    fn a_refusal_for_a_workflow_is_told_from_any_other() {
+        for (who, lacks) in [
+            ("a GitHub App", "`workflows` permission"),
+            ("an OAuth App", "`workflow` scope"),
+            ("a Personal Access Token", "`workflow` scope"),
+        ] {
+            assert!(bars_workflows(&format!(
+                "! [remote rejected] main -> main (refusing to allow {who} to create or update \
+                 workflow `.github/workflows/ci.yml` without {lacks})"
+            )));
+        }
+        for other in [
+            "push declined due to repository rule violations",
+            "remote: - .github/workflows/ci.yml holds a secret",
+            "Permission to o/r.git denied to app[bot].",
+        ] {
+            assert!(!bars_workflows(other), "{other}");
+        }
+    }
 
     /// Two checks whose names differ only in their case have a file each, on a
     /// disk that tells no case apart too.

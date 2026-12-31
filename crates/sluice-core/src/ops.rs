@@ -233,6 +233,9 @@ pub enum SubmitRefusal {
     /// The place holds more than its commits
     /// (`a-head-is-submitted-only-from-a-place-that-holds-only-its-commits`).
     Dirty(Vec<String>),
+    /// Its own work changes these workflows, and this computer's access to the
+    /// repository may not ([`crate::workflows::BARRED`]).
+    Workflows(Vec<String>),
     /// The place is on no branch.
     Detached,
     NoBranch,
@@ -1061,6 +1064,18 @@ impl Sluice<'_> {
         // asked which tasks its tree has; a tree that fails is refused, and
         // the act with it.
         let mut refused = Vec::new();
+        for head in &submit.heads {
+            // The takes of a branch's base are nobody's own work.
+            if queue::takes_in(&line, &head.session.from).is_some() {
+                continue;
+            }
+            if let Err(r) = self.check_workflows(&head.submitted.head, &req.branch, &tip)? {
+                refused.push((head.name.clone(), r));
+            }
+        }
+        if !refused.is_empty() {
+            return Ok(Some(Err(refused)));
+        }
         let mut warnings = Vec::new();
         for head in &submit.heads {
             match self.check_settings(&head.session, &head.submitted.head, &req.branch, &tip)? {
@@ -1107,7 +1122,11 @@ impl Sluice<'_> {
         // (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
         if self.another_forms(&line, &tip)? {
             for head in &submit.heads {
-                self.push_head(&req.branch, &head.submitted.head)?;
+                let at = &head.submitted.head;
+                if let Err(e) = self.push_head(&req.branch, at) {
+                    let r = self.refused_workflows(e, at, &tip)?;
+                    return Ok(Some(Err(vec![(head.name.clone(), r)])));
+                }
             }
         }
         if let Some(first) = warnings.first_mut() {
@@ -3075,6 +3094,14 @@ mod tests {
         /// No head here shares a commit with a branch.
         fn merge_base(&self, _: &Rev, tip: &Rev) -> Result<Option<Rev>> {
             Ok(Some(tip.clone()))
+        }
+
+        fn changed_in(&self, _: &Rev, _: &Rev, _: &str) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        fn may_write_workflows(&self, _: &str) -> Result<Option<bool>> {
+            Ok(None)
         }
 
         fn remote(&self, _: &str) -> Result<Option<String>> {

@@ -27,11 +27,11 @@ use sluice_events::Event as NamedEvent;
 use sluice_seams::connected::{Connected, Here, Host, Presence, Signs};
 use sluice_seams::too_large::result_too_large;
 use sluice_seams::{
-    read_refused, ActCame, ActKind, AtBound, Contested, DeclaredCost, Delivery, Ending, FailedBy,
-    Formed, Holder, HostCopy, Job, Landed, LandingCommit, Limits, Moved, NotRun, Notification,
-    Outcome, Over, Own, Part, Progress, Pushing, ReadRefused, Reading, Reads, Refusals, Rev,
-    RunEnding, RunHandle, RunKind, RunReport, RunRequest, SettingsRefusal, SignedRun, Source,
-    StartFailed, Submitter, Taken, TasksHeld, TasksOf, Tries, Unfit, Written,
+    bars_workflows, read_refused, ActCame, ActKind, AtBound, Contested, DeclaredCost, Delivery,
+    Ending, FailedBy, Formed, Holder, HostCopy, Job, Landed, LandingCommit, Limits, Moved, NotRun,
+    Notification, Outcome, Over, Own, Part, Progress, Pushing, ReadRefused, Reading, Reads,
+    Refusals, Rev, RunEnding, RunHandle, RunKind, RunReport, RunRequest, SettingsRefusal,
+    SignedRun, Source, StartFailed, Submitter, Taken, TasksHeld, TasksOf, Tries, Unfit, Written,
 };
 use tracing::{info, info_span, warn};
 use weir_decide::{Act, Message};
@@ -2036,6 +2036,19 @@ impl Sluice<'_> {
             // (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
             Landed::Refused(words) => {
                 span.record("sluice.outcome", "forge_refused");
+                if bars_workflows(&words) && !takes {
+                    let changes = self.changes_workflows(&line, &intent.from, &intent.ids)?;
+                    if let Some((id, files)) = changes {
+                        info!(
+                            sluice.branch = branch,
+                            sluice.submission = id,
+                            "the forge lets this computer change no workflow, so #{id} is sent \
+                             back: {words}"
+                        );
+                        write(Came::Withheld)?;
+                        return self.sends_back_landed(branch, id, &files).map(|()| true);
+                    }
+                }
                 write(Came::Refused(Words::of(&words)))?;
                 Ok(true)
             }
@@ -2078,6 +2091,23 @@ impl Sluice<'_> {
                 bail!("landing on {branch}: {words}")
             }
         }
+    }
+
+    /// Submission `id`, whose landing the forge refused for `files`, the
+    /// workflows that it changes, is sent back once that landing is gone, and
+    /// the others of it go on. One that landed beside the queue is in no
+    /// combination yet, and is sent back from its own.
+    fn sends_back_landed(&self, branch: &str, id: u64, files: &[String]) -> Result<()> {
+        self.update(branch, |l| {
+            let Some(base) = l.doc.base.clone() else {
+                return Ok(());
+            };
+            let rules = self.gate(branch, &base)?;
+            let home = self.home_system(&base)?;
+            let gate = self.gate_at(l, &rules, home.as_deref())?;
+            self.send_back_workflows(l, &gate, id, files, &self.now())?;
+            Ok(())
+        })
     }
 
     /// What this process knows of its push of the open landing is `push` from
@@ -3827,8 +3857,12 @@ impl Sluice<'_> {
         // A combination under test with a run still open is pushed once
         // another host that may take it shows a sign of life, before the
         // write that keeps the run open to its claim.
-        for c in line.doc.candidates.iter().filter(|c| c.state.under_test()) {
-            self.offer(branch, c, &rules, &now)?;
+        let testing = line.doc.candidates.iter().filter(|c| c.state.under_test());
+        for c in testing.cloned().collect::<Vec<_>>() {
+            if let Err(e) = self.offer(branch, &c, &rules, &now) {
+                let gate = self.gate_at(&line, &rules, home.as_deref())?;
+                self.sent_back_or(&mut line, &gate, &c.id, e, &now)?;
+            }
         }
         self.keep_tasks(&line)?;
         // A write that forms or lands is an act: the remote asked first,
@@ -6099,6 +6133,9 @@ impl Sluice<'_> {
         if branch.read_file(tip, POLICY_PATH)? != branch.read_file(&on_tip, POLICY_PATH)? {
             return Ok(Read::Chain);
         }
+        if self.workflows_take_the_queue(&sub.branch, tip, &on_tip)? {
+            return Ok(Read::Chain);
+        }
         // A tree that fails the settings check takes the chain, where its
         // candidate is refused: here for its settings, and below for its
         // tasks, listed in the checkout the affected reading makes.
@@ -6482,7 +6519,15 @@ impl Sluice<'_> {
                 held.push((id.clone(), run, part));
             }
             // Open to another host's claim only once that host can fetch it.
-            self.offer(&line.branch, &opening, rules, now)?;
+            if let Err(e) = self.offer(&line.branch, &opening, rules, now) {
+                let gate = self.gate_at(line, rules, home)?;
+                self.sent_back_or(line, &gate, id, e, now)?;
+                // Those behind it hold its work, and are formed again.
+                taken.remove(id);
+                held.retain(|(of, ..)| of != id);
+                held_back.extend(opening_now[n..].iter().cloned());
+                break;
+            }
         }
         let open = forming::Open {
             gate: self.gate_at(line, rules, home)?,
@@ -6886,7 +6931,11 @@ impl Sluice<'_> {
             }
             // The job's `sluice job run` fetches the combination by its own
             // ref, so it is on the remote before the claim is written.
-            self.push_combination(branch, id, &c.revision)?;
+            if let Err(e) = self.push_combination(branch, id, &c.revision) {
+                let gate = self.gate_at(line, rules, home)?;
+                self.sent_back_or(line, &gate, id, e, now)?;
+                continue;
+            }
             // The claim is written first; the job is dispatched by the
             // round's perform, once the pool answers that no job of the
             // claim is there.

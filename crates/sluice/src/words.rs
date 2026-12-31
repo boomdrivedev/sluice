@@ -6,6 +6,7 @@
 use sluice_core::notice::NO_CHECK_READS;
 use sluice_core::records::{BesideWhy, FlakyKey, Recorded, State};
 use sluice_core::takes::OpenTake;
+use sluice_core::workflows::{is_barred, BARRED};
 use sluice_core::{BranchHeld, KeptOut};
 use sluice_seams::{Outcome, Rev, SettingsRefusal, Submitter};
 
@@ -159,6 +160,12 @@ fn settings_mend(refusals: &[SettingsRefusal]) -> &'static str {
 /// `refusals`, for `mover`: never a run again of unchanged work, which is
 /// refused for the same.
 pub fn settings_way_on(mover: Mover<'_>, refusals: &[SettingsRefusal]) -> String {
+    // The refusal says the way itself, and no submit is part of it.
+    if is_barred(refusals) {
+        return "Sluice lands no such change from this computer: submit the rest of the work \
+                without it"
+            .into();
+    }
     match mover {
         Mover::Agent(worktree) => format!(
             "{} {} and submits again",
@@ -707,6 +714,15 @@ pub fn settings_refusal(
     let way_on = settings_way_on(Mover::Agent(worktree), refusals);
     s.push_str(&format!("\n{way_on}"));
     s
+}
+
+/// A submission refused since its own work changes the workflows `files`, for
+/// the agent working in `worktree`.
+pub fn workflows_refusal(worktree: &str, files: &[String]) -> String {
+    format!(
+        "refused: {worktree} changes {}, and {BARRED}",
+        files.join(", ")
+    )
 }
 
 /// What a read, a wait or the overview says where it finds no submission,

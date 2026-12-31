@@ -1511,6 +1511,19 @@ impl Branch for PushedRefs {
         self.local.landed_by(tip, rev)
     }
 
+    fn changed_in(&self, from: &Rev, to: &Rev, folder: &str) -> Result<Vec<String>> {
+        self.local.changed_in(from, to, folder)
+    }
+
+    /// As sluice's identity on the remote says; the host's own credentials
+    /// say nothing.
+    fn may_write_workflows(&self, _: &str) -> Result<Option<bool>> {
+        match self.speaker()? {
+            Some(s) => s.identity.may_write_workflows(&s.url),
+            None => Ok(None),
+        }
+    }
+
     fn remote(&self, _: &str) -> Result<Option<String>> {
         Ok(Some(PushedRefs::remote(self).into()))
     }

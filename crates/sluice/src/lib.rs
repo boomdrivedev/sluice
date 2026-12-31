@@ -4000,6 +4000,7 @@ fn refusal(
             ));
             s
         }
+        SubmitRefusal::Workflows(files) => words::workflows_refusal(named, files),
         SubmitRefusal::Detached => {
             format!(
                 "refused: {worktree} is detached: the agent working in it submits from a branch"
@@ -4102,6 +4103,7 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
         | SubmitRefusal::LacksHead { .. } => {
             vec![format!("sluice submit {branch}")]
         }
+        SubmitRefusal::Workflows(_) => vec![],
         SubmitRefusal::Detached | SubmitRefusal::LongName | SubmitRefusal::Unfit(_) => vec![],
         SubmitRefusal::NoBranch => vec![
             format!("sluice branch create {branch} --from main"),

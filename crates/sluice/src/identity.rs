@@ -55,6 +55,13 @@ pub trait Identity: Send + Sync {
     /// the forge links commits to one. A failure is the commit's, which is
     /// then not written, under this name or sluice's.
     fn author(&self, url: &str) -> Result<Author>;
+
+    /// Whether the credentials for `url`, one [`Identity::url`] gave, may
+    /// change workflows, as the forge said when it gave them; `None` where it
+    /// said nothing of it.
+    fn may_write_workflows(&self, _url: &str) -> Result<Option<bool>> {
+        Ok(None)
+    }
 }
 
 /// Who a commit sluice writes names as its author and committer.

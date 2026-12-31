@@ -131,6 +131,10 @@ struct Token {
     /// The installation it was bought from; none for a command's token,
     /// which tells none.
     installation: Option<u64>,
+    /// Whether it may write workflows, as GitHub's answer that gave it says;
+    /// none for one whose permissions nothing names, as a command's or the
+    /// cloud's.
+    workflows: Option<bool>,
     /// What it is, but for its age and end, built when it is got: whose,
     /// for what, from where and what GitHub says it reaches; never the
     /// secret.
@@ -732,6 +736,12 @@ impl App {
         })
     }
 
+    /// Whether the token for `repo` may write workflows, as GitHub's answer
+    /// that gave it says; `None` where nothing names its permissions.
+    pub fn may_write_workflows(&self, repo: &Repo) -> Result<Option<bool>> {
+        Ok(self.held(repo)?.workflows)
+    }
+
     /// The token held for `repo` while it lasts five minutes more, or one
     /// given with no end, or one got now under the repository's lock, so
     /// a call that waited on that lock takes the token got there.
@@ -775,6 +785,7 @@ impl App {
             ends: Some(given.ends),
             bought,
             installation: None,
+            workflows: None,
             about: given.about,
         })
     }
@@ -833,6 +844,7 @@ impl App {
             ends,
             bought,
             installation: None,
+            workflows: None,
         })
     }
 
@@ -977,6 +989,9 @@ impl App {
             ends: Some(ends),
             bought,
             installation: Some(installation.id),
+            workflows: v["permissions"]
+                .as_object()
+                .map(|given| given.get("workflows").and_then(Value::as_str) == Some("write")),
         })
     }
 

@@ -1186,6 +1186,32 @@ fn a_submission_whose_gate_requires_a_check_kept_out_of_ci_is_refused_with_exit_
     );
 }
 
+/// A submit whose own work changes a workflow, where the forge says that this
+/// computer may not, exits 2 with the file, why and the way. Where the forge
+/// says nothing, the submission that its landing sends back says the same.
+#[test]
+fn a_submit_that_changes_a_workflow_says_the_way_that_it_lands_by() {
+    let words = "this computer's access to the repository may not change workflows: open a pull \
+                 request and merge it at GitHub; Sluice takes the new main from there";
+    let changes = [(".github/workflows/ci.yml", Some("on: push"))];
+    let f = setup();
+    f.world.bars_workflows(Some(false));
+    work(&f, "unit/a", "agent", &changes);
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, CONFLICT);
+    assert_eq!(
+        out,
+        format!("refused: unit/a changes .github/workflows/ci.yml, and {words}\n")
+    );
+
+    let f = setup();
+    f.world.bars_workflows(None);
+    work(&f, "unit/a", "agent", &changes);
+    let (_, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert!(out.contains(words), "{out}");
+    assert!(!out.contains("submits again"), "{out}");
+}
+
 /// satisfies: settings-check, "Refused in the worktree": a submit whose tree
 /// requires checks no task gives exits 2 with the file and line, the gate,
 /// the entry and why of each, and says to take the branch in once the head

@@ -48,6 +48,7 @@ pub mod unread;
 pub mod untrusted;
 pub mod verdict;
 pub mod verdict_view;
+pub mod workflows;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;

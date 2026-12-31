@@ -68,6 +68,7 @@ use crate::retry;
 use crate::Locked as _;
 use crate::{Across, AcrossRow, Ahead, Followed, GroupRefused, Opened, Queue, Short, TakenInBy};
 use sluice_core::verdict_view::{Row, Standing as Stands, VerdictView};
+use sluice_core::workflows::BARRED;
 
 /// The place a pull request's entry is submitted from.
 pub fn place(number: u64) -> String {
@@ -3642,6 +3643,9 @@ fn name(id: u64, names: &BTreeMap<u64, String>) -> String {
 fn refusal_word(r: &SubmitRefusal) -> String {
     match r {
         SubmitRefusal::Dirty(_) => "its head holds more than its commits".into(),
+        SubmitRefusal::Workflows(files) => {
+            format!("it changes {}, and {BARRED}", files.join(", "))
+        }
         SubmitRefusal::Detached => "its head is on no branch".into(),
         SubmitRefusal::NoBranch => "its branch is gone".into(),
         SubmitRefusal::LongName => format!(
@@ -4677,6 +4681,14 @@ impl Branch for FetchedOnce<'_> {
 
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>> {
         self.branch.merge_base(a, b)
+    }
+
+    fn changed_in(&self, from: &Rev, to: &Rev, folder: &str) -> Result<Vec<String>> {
+        self.branch.changed_in(from, to, folder)
+    }
+
+    fn may_write_workflows(&self, branch: &str) -> Result<Option<bool>> {
+        self.branch.may_write_workflows(branch)
     }
 
     fn landed_by(&self, tip: &Rev, rev: &Rev) -> Result<Option<Rev>> {
@@ -5864,10 +5876,19 @@ impl Pulls {
                 None => s.submitted_head(session),
             })
             .collect::<Result<Vec<_>>>()?;
-        // Refused before anything is pushed or opened: each head whose tree
-        // fails the settings check, then each place its runner keeps a
+        // Refused before anything is pushed or opened: each head that changes
+        // a workflow where this computer may not, then each whose tree fails
+        // the settings check, then each place its runner keeps a
         // required check out of CI in. A branch named has no place to ask,
         // so its settings alone are read.
+        for ((name, _, _), at) in read.iter().zip(&submitted) {
+            if let Err(r) = s.check_workflows(&at.head, branch, &t.tip)? {
+                refused.push((name.to_string(), r));
+            }
+        }
+        if !refused.is_empty() {
+            return Ok(Err(GroupRefused::Worktrees(refused)));
+        }
         let mut warnings = Vec::new();
         for ((name, session, _), at) in read.iter().zip(&submitted) {
             match s.check_settings(session, &at.head, branch, &t.tip)? {

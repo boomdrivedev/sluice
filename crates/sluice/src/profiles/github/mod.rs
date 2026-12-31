@@ -73,6 +73,12 @@ impl Identity for App {
             .ok_or_else(|| anyhow::anyhow!("{url} is no repository on GitHub"))?;
         App::author(self, &repo)
     }
+
+    fn may_write_workflows(&self, url: &str) -> Result<Option<bool>> {
+        let repo = Repo::from_url(url)
+            .ok_or_else(|| anyhow::anyhow!("{url} is no repository on GitHub"))?;
+        App::may_write_workflows(self, &repo)
+    }
 }
 
 /// Credentials for `url` with a token for its repository alone, or one in
