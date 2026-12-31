@@ -5269,6 +5269,10 @@ mod tests {
     }
 
     impl crate::profiles::github::request_refs::RequestRefs for GitHub {
+        fn held_by_branch(&self, _: &str, _: &Rev) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+
         fn remote_url(&self, remote: &str) -> anyhow::Result<String> {
             match remote {
                 "origin" => Ok(GITHUB.into()),
@@ -5335,7 +5339,7 @@ mod tests {
             Ok(Some(rev.clone()))
         }
 
-        fn push_branch(&self, _: &Rev, _: &str) -> anyhow::Result<()> {
+        fn push_branch(&self, _: &Rev, _: &str, _: Option<&Rev>) -> anyhow::Result<()> {
             unreachable!("the count pushes no session's branch")
         }
     }
@@ -5709,7 +5713,8 @@ mod tests {
 
             // This host keeps main; three sessions submit, two to `main`
             // and one to `broken`, and a third to `main` after a round put
-            // two under test; a person opens a pull request into `main`.
+            // two under test; a person opens a pull request into `main`,
+            // and another approves it.
             load.with(false, |s| s.step("main")).unwrap();
             let submit = |branch: &str, n: usize| -> u64 {
                 let head = world.work(&tip, &[(&format!("p{n}/lib"), Some("2"))]);
@@ -5759,6 +5764,7 @@ mod tests {
             let n = forge
                 .open_by("person", "main", "unit/pr", &pr.0, false, None)
                 .unwrap();
+            forge.review(n, "reviewer", "APPROVED", &pr.0).unwrap();
             world.fail_state_reads("broken", Some("broken's records cannot be read"));
 
             let bind: Bind = {

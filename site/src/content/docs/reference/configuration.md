@@ -254,8 +254,8 @@ The same holds for all else that sluice runs of a repository's own code:
 what [equips the checkout](#equipping-a-checkout), a command given to
 `sluice exec`, a server kept up in a worktree among them, a
 [preview's command](#preview-a-running-copy-of-a-landed-revision) and the
-release command. sluice's one list of these places, with the reason for
-each, is
+release command. sluice's one list of these folders and files, with the
+reason for each, is
 [`credentials.rs`](https://github.com/agentplot/sluice/blob/main/crates/sluice/src/credentials.rs).
 
 Toolchains, caches, the checkout and the network are as the policy and
@@ -264,10 +264,10 @@ fetched. On macOS, a test can't have a system service or another app
 start a program for it either, as `open`, `launchctl` and `osascript` do,
 and a tool that starts a sandbox of its own can't: macOS allows none
 inside another. Nor can it move, remove or copy whole a folder that holds
-one of these places, such as `~/.config`.
+one of these, such as `~/.config`.
 
 A test runs without administrator rights, under any executor, since root
-reads every one of these places. That holds where the computer's user needs
+reads every one of these. That holds where the computer's user needs
 no password for `sudo`, too. On macOS no program that runs as another user
 or group starts, except `ps` under the open executor, and no test asks the
 system for administrator rights, as `osascript` does. On Linux such a
@@ -316,9 +316,9 @@ socket in its scratch directory: `ssh-agent -a "$SLUICE_TMP/agent.sock"`.
 sluice's own fetches, pushes and signatures are no test, and keep the
 keys they need.
 
-The computer's own settings add places of its own, and give one
+The computer's own settings add folders and files of its own, and give one
 repository's tests a credential that was made for them:
-[`[credentials]`](#credentials). Nothing takes a place from the list.
+[`[credentials]`](#credentials). Nothing is ever taken off the list.
 
 On macOS, a test that reaches for one gets the system's refusal, and
 sluice says so beside its fail, by the credential's name and never its
@@ -433,15 +433,15 @@ Before you update a host whose sandboxed tests use either:
 
 - Land `docker = true` in [`[executor]`](#executor-what-the-tests-may-touch).
   A submission is tested under the policy that its branch holds already, so
-  after the update the one that adds the line runs without the engine, and
-  its container tests fail. The earlier sluice takes the line too. Such a
+  after the update the one that adds the setting runs without the engine, and
+  its container tests fail. The earlier sluice takes the setting too. Such a
   run is never counted as confined: where a branch's [`trust`](#trust) is
   `["confined"]` alone, add `"sandbox"` in the same submission.
 - Name each other server's socket as a [`[[caches]]`](#caches) `socket` in
   the host's settings, a database's for example, as above.
 
 If the host is updated already, name the engine's own socket, such as
-`/var/run/docker.sock`, as a `[[caches]]` `socket` until the line has
+`/var/run/docker.sock`, as a `[[caches]]` `socket` until the setting has
 landed. That opens it to the sandboxed tests of every repository on the
 host, so take it out after.
 
@@ -1336,7 +1336,7 @@ log_lines = 40               # post the end of a failed test's output
 
 | key | meaning |
 |---|---|
-| `reviews` | How many approving reviews the pull request needs on its latest commit; a review given on an earlier commit doesn't count. The default is 0. |
+| `reviews` | How many approving reviews the pull request needs on its latest commit; a review given on an earlier commit doesn't count, nor does one by somebody who may not push to the repository. The default is 0: a pull request then still waits for [a submit or one approval](/guides/pull-requests/#a-submit-or-an-approval) of its latest commit. |
 | `checks` | Checks other systems post on the pull request's latest commit, by the name GitHub shows, each of which must have passed. The default is none. |
 | `log_lines` | How many of the last lines of a failed test's output the pull request's report posts, scrubbed of what looks like a secret. At least 1. Without it, the report says where the output is kept on the host instead. |
 
@@ -1346,7 +1346,7 @@ sluice takes a pull request, never what it tests: that is `require`.
 The table needs `remote`, and sluice refuses a policy that has it
 without one. It needs
 [`[signers]`](#signersname-who-may-sign-results) too, and the host that
-leads the branch takes its pull requests in. In a policy with no
+runs the branch's queue takes its pull requests in. In a policy with no
 `[signers]`, sluice refuses the branch alone, and reads every other
 branch:
 
@@ -1432,8 +1432,8 @@ tasks:
 
 ### The list's records
 
-The list's records are events of the drive's store. The host that leads
-the default branch decides on the list, and a host that finds a flaky
+The list's records are events of the drive's store. The host that runs
+the default branch's queue decides on the list, and a host that finds a flaky
 test and doesn't lead it asks for the test's quarantine. A quarantine's
 record keeps each approval that its gate counted as the approval's own
 record holds it: the test it approves, its approver, when it was
@@ -1663,7 +1663,7 @@ profile = "acme-builds"  # the profile that starts a CodeBuild pool's builds
 | [`[clones]`](#clones) | The folder of the host's clone of each repository, and whether sluice fetches each clone there once an interval. | Its people read the copies with no network, or want them fresh while no command fetches them. |
 | [`[conflicts]`](#conflicts) | Whether sluice checks each worktree with work against its branch once an interval, and tells it when it no longer merges. | It turns the check off, or checks at another interval. |
 | [`[credentials]`](#credentials) | More of the host's files that no test reaches, and the credentials made for one repository's tests. | It keeps a credential where sluice's list doesn't look, or a repository's tests need one that reads. |
-| [`[aws]`](#aws) | How the host reaches AWS, to start builds. | It leads a branch whose policy names a CodeBuild pool. |
+| [`[aws]`](#aws) | How the host reaches AWS, to start builds. | It runs the queue of a branch whose policy names a CodeBuild pool. |
 
 ### Who writes it
 
@@ -1940,7 +1940,7 @@ with `ssh-keygen -t ed25519 -f ~/.config/sluice/signing -N ""`.
 
 ### `[peers]`
 
-How long a branch on a remote stays with the host that leads it, and how
+How long a branch on a remote stays with the host that runs its queue, and how
 long a host may be away before its claims lapse. Both matter between hosts of one drive
 that syncs. The same
 for every branch the host serves, and never a branch's: a policy that
@@ -1948,9 +1948,9 @@ sets either is refused.
 
 | key | meaning |
 |---|---|
-| `lease` | How long this host waits, having not seen a branch's lead connected to the store, before it takes the lead. It counts by its own clock, never by the time another host wrote, and the count begins again when this host itself connects again. The default is `"5m"`. |
+| `lease` | How long this host waits, having not seen the host that runs a branch's queue connected to the store, before it takes the queue over. It counts by its own clock, never by the time another host wrote, and the count begins again when this host itself connects again. The default is `"5m"`. |
 | `alive` | How long a host may be away from the store before its claims lapse. `sluice host` stays connected to the drive's store while it runs, however long a round or a release takes. A claim on a run lapses once its host has not been connected for this long, and another host runs it. It must be shorter than `lease`. The default is `"2m"`. |
-| `name` | What this host is called among the hosts that share a queue: as the lead of a branch, and on the runs it claims. The default is the host's own name. On a drive that syncs it must be the name that this computer attached under, because the cloud refuses any other; `sluice status` then gives the line to write. Where two hosts share a name, attach one again under a name of its own. |
+| `name` | What this host is called among the hosts that share a queue: as the one that runs a branch's queue, and on the runs it claims. The default is the host's own name. On a drive that syncs it must be the name that this computer attached under, because the cloud refuses any other; `sluice status` then gives the setting to write. Where two hosts share a name, attach one again under a name of its own. |
 
 ### `[deliveries]`
 
@@ -2136,7 +2136,7 @@ results are signed, a run with a check that declares `outputs` has moon's
 shared worktree setting off, `cache.unstable_sharedWorktreeCache` in
 `.moon/workspace.yml` and `MOON_CACHE_SHARED_WORKTREE_CACHE` alike, whatever
 the toolchain and `[[caches]]` say. moon keeps the run's archives, manifests
-and blobs in that checkout's `.moon/cache`, where a folder takes the place of
+and blobs in that checkout's `.moon/cache`, where a folder stands in for
 each link to a shared one. Every check of such a run, and every task they
 depend on, runs in it.
 
@@ -2266,7 +2266,7 @@ it.
 
 ### `[credentials]`
 
-No test on the host reaches the places of
+No test on the host reaches what is on
 [sluice's own list](#what-no-test-may-reach). This table adds to them.
 
 | key | values | meaning |
@@ -2303,7 +2303,7 @@ The file isn't kept from other repositories' tests, which can read it as
 they can any other file of the host.
 
 sluice refuses a `deny` that holds the whole home. It refuses a `file`
-that lies in its own list or in `deny`, or that holds a place of them, so
+that lies in its own list or in `deny`, or that holds anything on them, so
 nothing here opens one. It refuses a `variable` that sluice or a
 [`[[caches]]`](#caches) sets.
 

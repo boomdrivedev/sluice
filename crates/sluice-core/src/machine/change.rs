@@ -142,7 +142,8 @@ impl Detail {
 /// Why a landing that was begun does not go on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WhyDropped {
-    /// The forge refused it, and one of its submissions has left the queue.
+    /// It was not pushed, or the forge refused it, and one of its submissions
+    /// has left the queue or may not land any more.
     Left,
     /// The branch was found at another revision than the landing was decided
     /// on, or gone.

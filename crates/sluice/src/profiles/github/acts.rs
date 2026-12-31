@@ -13,7 +13,9 @@ use sluice_core::Sluice;
 use sluice_seams::{ActCame, ActKind};
 
 use super::app::Repo;
-use super::forge::{Check, Comment, Forge, Listed, Posted, Posting, Pull, Request, Review};
+use super::forge::{
+    Check, Comment, Forge, Listed, Posted, Posting, Pull, Request, Review, Timeline,
+};
 
 /// A forge whose check runs and comments are acts of a branch.
 pub(super) struct Acting<'a> {
@@ -90,8 +92,16 @@ impl Forge for Acting<'_> {
         self.forge.checks(repo, rev)
     }
 
-    fn readied(&self, repo: &Repo, number: u64) -> Result<Vec<DateTime<Utc>>> {
-        self.forge.readied(repo, number)
+    fn timeline(&self, repo: &Repo, number: u64) -> Result<Timeline> {
+        self.forge.timeline(repo, number)
+    }
+
+    fn login_may_push(&self, repo: &Repo, login: &str) -> Result<bool> {
+        self.forge.login_may_push(repo, login)
+    }
+
+    fn described_by_another(&self, repo: &Repo, number: u64) -> Result<bool> {
+        self.forge.described_by_another(repo, number)
     }
 
     fn at_head(&self, repo: &Repo, head_ref: &str, rev: &str) -> Result<Vec<Pull>> {

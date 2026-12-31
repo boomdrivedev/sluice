@@ -330,15 +330,19 @@ requests means on that branch:
 
 - Pull requests are opened as always: by an agent's `sluice submit` or
   `wt submit`, or by hand.
-- A draft waits until it is marked ready for review; a ready one waits
-  for the reviews and checks the table names.
+- A draft waits until it is marked ready for review. A ready one waits
+  until somebody submits its latest commit, with `sluice submit <branch>`
+  from its branch, or somebody who may push to the repository approves it,
+  and for the reviews and checks the table names.
+- With `reviews = 0`, one opened by hand, a bot's among them, therefore
+  lands only once somebody submits it or somebody who may push approves it.
 - Then sluice tests it with what is ahead of it and lands it with its own
   push, and GitHub marks it merged.
 - Nobody presses merge, uses GitHub's merge queue or merges by hand on
   that branch. Only who lands a pull request changes, from the merge
   button to sluice's push.
-- A pull request opened by hand has no submit telling sluice of it:
-  sluice's host process takes it in at its passes while it runs for the
+- A pull request opened by hand and approved has no submit telling sluice of
+  it: sluice's host process takes it in at its passes while it runs for the
   repository, and any command of sluice's there starts it. `sluice step
   <branch>` takes the branch's pull requests in at once.
 

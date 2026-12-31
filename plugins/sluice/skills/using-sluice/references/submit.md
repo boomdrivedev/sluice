@@ -91,6 +91,27 @@ runner can't be asked (its toolchain fails), the submission is taken with a
 `warning:` line, `warnings` under `--json --no-wait`, and the run reads the
 task missing as before.
 
+## Refused: the pull request holds commits you lack
+
+```
+refused: export lacks 1 commit of pull request #41, which this submit would take off its branch:
+  8079db3 Fix the lock
+the agent working in export takes it into its branch and submits again
+```
+
+Somebody pushed to your pull request's branch, and your worktree doesn't
+have it. Where no pull request is open, the refusal says `that its branch on
+the remote holds` and means the same. Nothing was pushed, and the pull request and its submission are as
+they were; exit `2`. Fetch the pull request's branch, merge it into yours,
+and submit again. Never force the push yourself: it would drop their work.
+
+You may rebase or amend work that you submitted from this worktree: that
+submit goes on. It is refused when somebody else's commit is on top, or when
+the work was submitted under another name or from another repository.
+
+A push refused because a commit arrived during the submit leaves that commit
+on the branch: submit again, and the refusal above names it.
+
 ## Refused: a take of the base is under test
 
 ```
@@ -269,7 +290,13 @@ passed · landed as b7d2e94
   `--subject` retitles a pull request sluice opened, never one a person
   opened; a submit with none leaves the title as it is.
 - The pull request waits while it is a draft or misses a review or a check
-  the policy names, then joins the queue.
+  the policy names, then joins the queue. Your submit offers the commit it
+  pushed, and that holds while it waits: don't submit again.
+- `waiting: needs a submit or an approval` means that nobody offered its
+  latest commit, as on a pull request opened by hand: submit it from its
+  branch. From a branch that sluice lands on it reads `needs a submit`.
+- Text that a person wrote in the description stays; your submit adds its
+  marks beneath.
 - `needs qa/approved (skipped the draft: run it again)` means that system
   skipped the commit while it was in a draft, which counts for nothing.
   Have it run its check again on the pull request, or push a new commit.

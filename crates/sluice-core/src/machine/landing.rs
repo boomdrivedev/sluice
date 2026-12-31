@@ -859,6 +859,9 @@ pub enum Came {
     /// The branch is where it was expected, and this host does not hold the
     /// landing's commit.
     Lost,
+    /// The branch is where it was expected, and a submission of the landing may
+    /// not land any more, so it was not pushed.
+    Withheld,
     /// The branch is where it was expected, and this host holds the landing's
     /// commit, so it can be pushed.
     Ready,
@@ -968,6 +971,7 @@ pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
             }));
         }
         Came::Lost => draft.change(Change::LandingDropped(WhyDropped::Lost)),
+        Came::Withheld => draft.change(Change::LandingDropped(WhyDropped::Left)),
         // It is pushed again, unless a submission of it is to leave.
         Came::Ready => {}
         // A host that lost the lead decides nothing: the landing stands as
