@@ -4297,6 +4297,25 @@ fn a_signer_that_nobody_trusts_is_named_by_submit_status_and_step() {
     says(json(&out)["untrusted"].as_str().unwrap());
 }
 
+/// A submit asked again at the same head, because nothing happened, gives its
+/// submission back and says again whom `main` does not trust.
+#[test]
+fn a_submit_asked_again_names_the_signer_that_nobody_trusts_again() {
+    let f = trusts_box("");
+    work_on_main(&f);
+    let submit = ["submit", "main", "--worktree", "unit/a", "--no-wait"];
+    sluice_signing(&f, Some("new"), &submit);
+    let (code, out) = sluice_signing(&f, Some("new"), &submit);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("this head was submitted already"), "{out}");
+    assert_eq!(out.matches("signs as new").count(), 1, "{out}");
+    let json_too = [&submit[..], &["--json"]].concat();
+    let (_, out) = sluice_signing(&f, Some("new"), &json_too);
+    assert_eq!(json(&out)["already_submitted"], true, "{out}");
+    let said = json(&out)["warnings"][0].to_string();
+    assert!(said.contains("signs as new"), "{out}");
+}
+
 /// Only what is missing is named: a table that the branch's trust does not
 /// list, a key that the table does not list, and no signer at all.
 #[test]

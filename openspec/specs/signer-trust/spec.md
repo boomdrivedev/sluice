@@ -53,6 +53,22 @@ pushes it straight to the remote. They SHALL refuse nothing for it
   (`a_signer_that_nobody_trusts_is_named_by_submit_status_and_step` in
   `crates/sluice/tests/in_process/cli.rs`)
 
+#### Scenario: Asked again
+
+- **WHEN** that computer submits the same head to `main` again
+- **THEN** the submission is given back, and the submit says it again
+  (`a_submit_asked_again_names_the_signer_that_nobody_trusts_again` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+#### Scenario: Several worktrees with pull requests
+
+- **WHEN** `main` takes pull requests, and that computer submits two
+  worktrees to it as one act
+- **THEN** the submit says it once, also where the requests still need a
+  review
+  (`a_group_submit_of_pull_requests_names_a_signer_that_nobody_trusts` in
+  `crates/sluice/tests/in_process/requests.rs`)
+
 #### Scenario: Another computer leads
 
 - **WHEN** a computer that `main` trusts leads it, and one that signs as

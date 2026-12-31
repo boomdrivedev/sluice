@@ -1091,8 +1091,11 @@ impl Sluice<'_> {
         // back, and nothing is written
         // (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
         let line = self.read_line(&req.branch)?;
+        // Said once for the act, asked again or not, and refuses nothing:
+        // another computer may lead the branch later.
+        let untrusted = untrusted_words(&req.branch, self.untrusted_on(&line));
         if let Some(ids) = queue::given_back(&line, &submit) {
-            return Ok(Some(Ok(given(&line, &submit, &ids))));
+            return Ok(Some(Ok(given(&line, &submit, &ids, untrusted))));
         }
         if let Some(holder) = self.led_elsewhere(&line)? {
             let heads = submit.heads.iter();
@@ -1107,11 +1110,8 @@ impl Sluice<'_> {
                 self.push_head(&req.branch, &head.submitted.head)?;
             }
         }
-        // Said once for the act, and refuses nothing: another computer may
-        // lead the branch later.
-        let untrusted = self.untrusted_on(&line);
         if let Some(first) = warnings.first_mut() {
-            first.extend(untrusted_words(&req.branch, untrusted));
+            first.extend(untrusted.clone());
         }
         let turned = self.turn(&req.branch, |_| {
             // Read in the turn, so a turn made again since the branch moved
@@ -1140,7 +1140,7 @@ impl Sluice<'_> {
         // Taken by another submit of the same heads, since the read above.
         if changes.is_empty() {
             return match queue::given_back(&line, &submit) {
-                Some(ids) => Ok(Some(Ok(given(&line, &submit, &ids)))),
+                Some(ids) => Ok(Some(Ok(given(&line, &submit, &ids, untrusted)))),
                 None => bail!("{}'s submit was decided with no change", req.branch),
             };
         }
@@ -2753,12 +2753,19 @@ fn answers(line: &Line, submit: &queue::Submit, ids: &[u64]) -> Vec<Accepted> {
         .collect()
 }
 
-/// The entries `ids`, given back to a submit that is delivered again.
-fn given(line: &Line, submit: &queue::Submit, ids: &[u64]) -> Vec<Accepted> {
+/// The entries `ids`, given back to a submit that is delivered again, the
+/// first with the act's `warning`.
+fn given(
+    line: &Line,
+    submit: &queue::Submit,
+    ids: &[u64],
+    mut warning: Option<String>,
+) -> Vec<Accepted> {
     answers(line, submit, ids)
         .into_iter()
         .map(|a| Accepted {
             already_submitted: true,
+            warnings: warning.take().into_iter().collect(),
             ..a
         })
         .collect()

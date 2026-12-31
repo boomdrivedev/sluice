@@ -7507,6 +7507,19 @@ pub enum Submitted {
     },
 }
 
+/// What a submit that opened pull requests into `branch` warns of the
+/// branch, once for the act; under `--json` on stderr.
+fn warn_of_branch(s: &Sluice<'_>, branch: &str, json: bool, out: &mut dyn Write) -> Result<()> {
+    let untrusted = s.warns_untrusted(branch);
+    for w in s.names_no_push(branch).into_iter().chain(untrusted) {
+        match json {
+            true => telemetry::warn(&format!("sluice: warning: {w}")),
+            false => writeln!(out, "warning: {w}")?,
+        }
+    }
+    Ok(())
+}
+
 /// `sluice submit` to a branch with pull requests: push the worktree's
 /// branch and open or update its pull request, which waits for its
 /// conditions, and take it in, as the submit's own first pass; then,
@@ -7561,13 +7574,7 @@ fn submit_pull(
                 if !json {
                     writeln!(out, "{}", o.said)?;
                 }
-                let untrusted = s.warns_untrusted(branch);
-                for w in s.names_no_push(branch).into_iter().chain(untrusted) {
-                    match json {
-                        true => telemetry::warn(&format!("sluice: warning: {w}")),
-                        false => writeln!(out, "warning: {w}")?,
-                    }
-                }
+                warn_of_branch(s, branch, json, out)?;
                 copy = o.copy;
                 o.number
             }
@@ -8158,9 +8165,9 @@ fn submit_pull_group(
                 )?))
             }
             Err(GroupRefused::Short { opened, short }) => {
-                return Ok(Submitted::Done(short_group(
-                    &req, &opened, &short, json, out,
-                )?))
+                let code = short_group(&req, &opened, &short, json, out)?;
+                warn_of_branch(s, branch, json, out)?;
+                return Ok(Submitted::Done(code));
             }
         };
     if !json {
@@ -8194,6 +8201,7 @@ fn submit_pull_group(
             }
         }
     }
+    warn_of_branch(s, branch, json, out)?;
     let mut group = host_process::protocol::PullGroupWait {
         branch: branch.clone(),
         told: None,

@@ -4775,6 +4775,29 @@ fn a_group_submit_opens_every_pull_request_marked() {
     });
 }
 
+/// signer-trust's "A computer that nobody trusts says so": two worktrees
+/// submitted as one act by a host whose signer `main` does not trust, while
+/// nobody leads `main`, open their pull requests, and the submit names the
+/// signer once, whether it queues them or each still needs a review.
+#[test]
+fn a_group_submit_of_pull_requests_names_a_signer_that_nobody_trusts() {
+    for (conditions, exit) in [("", 0), ("reviews = 1", 2)] {
+        support::in_kit(move |kit| {
+            let g = OnGitHub::unled(&kit, conditions, "");
+            g.signs("a", "new");
+            g.be("a");
+            let ws = g.sessions(&["g1", "g2"]);
+            let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+            assert_eq!(code, exit, "{said}");
+            assert!(g.pull_of("g1").open && g.pull_of("g2").open);
+            assert_eq!(said.matches("signs as new").count(), 1, "{said}");
+            assert!(said.contains("[signers.new]"), "{said}");
+            let trust = r#"trust = ["a", "b", "new"]"#;
+            assert!(said.contains(trust), "{said}");
+        });
+    }
+}
+
 /// Two worktrees submitted with a subject each: each pull request is opened
 /// titled by its own, in the worktrees' order; submitted again with the
 /// subjects the other way round, each sluice opened takes its new one.
