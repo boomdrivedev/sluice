@@ -1081,7 +1081,7 @@ fn a_check_finds_no_service_that_starts_a_job() {
 fn a_check_in_the_sandbox_starts_and_reads_no_job_of_launchd() {
     support::in_kit(|kit| {
         use crate::support::{moon_checks, run_to_its_end, Repo};
-        use sluice_seams::{Limits, Outcome, Tests as _};
+        use sluice_seams::{Limits, Outcome};
         let repo = Repo::new(&kit, "e2e-launchd");
         let folder = std::fs::canonicalize(support::folder(&kit, "e2e-launchd-jobs")).unwrap();
         sluice::credentials::prepare().unwrap();
