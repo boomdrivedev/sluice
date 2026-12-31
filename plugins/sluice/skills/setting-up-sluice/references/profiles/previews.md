@@ -26,6 +26,8 @@ timeout = "10m"                    # default: the branch's timeout
   It runs once under the executor, in a checkout equipped as a combination's
   is: the toolchain, then under moon the tool versions `.prototools` lists,
   `moon --version` and `moon setup`.
+- It gets `SLUICE_PREVIEW`, by which sluice finds the processes it started;
+  a server that clears its environment may outlive the preview.
 - It gets `SLUICE_PORT_<NAME>`, `SLUICE_NAME_<NAME>` (one DNS label per port,
   for a proxy), `SLUICE_BRANCH`, `SLUICE_REVISION` and `SLUICE_PLACE`.
 - Only a preview gets names. An agent's worktree under `sluice exec`, and a
@@ -46,10 +48,17 @@ timeout = "10m"                    # default: the branch's timeout
   reached only on the engine's own network, needs that label, or it
   outlives a preview whose release command never ran: one whose checkout
   was removed by hand, or whose failed release was accepted.
-- On macOS the release command signals nothing that the preview's command
-  left running, so `kill` by a pid file and `devenv processes down` are
-  refused. Have it ask the process manager over its socket or port, or use a
-  container engine.
+- sluice ends what the preview's command left running before the release
+  command runs, so a `kill` by a pid file or `devenv processes down` finds
+  nothing, and a call that asks a server to stop over its socket or port gets
+  no answer. "Already ended" is a success of such a script: end the line with
+  `|| true`, or the release fails.
+- Whatever the preview's command is first to wake ends with the preview, for
+  everybody: a server that several previews share, a terminal multiplexer's
+  server, a file watcher, a compiler's cache, a container engine's machine.
+  Start each before the preview, outside its command. sluice's own host
+  process goes on, and so does a `sluice daemon` that the command starts: stop
+  it with `sluice host --stop`.
 - A container sluice cannot remove keeps the preview and its ports, and
   `sluice release` names it.
 - `[tests] release` is every place's release command: it runs after each

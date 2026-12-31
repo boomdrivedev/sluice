@@ -177,11 +177,17 @@ struct FakeRuns {
     failing: Mutex<Option<String>>,
     /// The places whose runs stored a release command.
     stored: Mutex<BTreeSet<String>>,
+    /// What happens once while the next release is under way.
+    during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl FakeRuns {
     fn noted(&self, call: String) -> Result<()> {
         self.calls.locked().push(call);
+        let during = self.during.locked().take();
+        if let Some(during) = during {
+            during();
+        }
         match self.failing.locked().as_ref() {
             Some(words) => bail!("{words}"),
             None => Ok(()),
@@ -886,6 +892,52 @@ fn a_failed_session_release_keeps_its_place_with_what_failed() {
     })
 }
 
+/// While a release of a worktree is under way, no other ends anything of it:
+/// one asked again, one of a worktree that has gone, and one that accepts the
+/// failure of a release that is another process's are each refused at once and
+/// hold nothing. The first ends whole, and what follows it finds nothing to
+/// release
+/// (`a-release-ends-everything-started-in-its-place@982f76710ebc`).
+#[test]
+fn a_worktree_has_one_release_at_a_time() {
+    crate::in_kit(|kit, _| {
+        use sluice_seams::Released;
+        let repo = Repo::new(kit.state(), "checkouts-one-release");
+        let p = repo.places();
+        let session = repo.session("a");
+        let place = p
+            .adopt(
+                session.to_str().unwrap(),
+                "bolt/x",
+                &ported(&[], "0"),
+                "now",
+            )
+            .unwrap();
+        let name = place.name.clone();
+        let said: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (second, words, of) = (repo.places(), said.clone(), name.clone());
+        *repo.runs.during.locked() = Some(Box::new(move || {
+            for refused in [
+                second.release_session(&of, None).map(|_| ()),
+                second.free(&of),
+                second.release_gone(&of).map(|_| ()),
+            ] {
+                let e = refused.expect_err("a second release went on");
+                assert!(sluice_seams::release_under_way(&e), "{e:#}");
+                words.locked().push(format!("{e:#}"));
+            }
+            assert!(second.session_places().unwrap()[0].release_failed.is_none());
+        }));
+        assert_eq!(p.release_session(&name, None).unwrap(), Released::LastRun);
+        assert_eq!(said.locked().len(), 3);
+        assert!(said.locked()[0].contains("is under way"), "{said:?}");
+        assert_eq!(repo.runs.of(&name), ["remove_all_with"], "a second one ran");
+        assert_eq!(p.release_session(&name, None).unwrap(), Released::Nothing);
+        let left = std::fs::read_dir(repo.common.join("sluice/.places")).unwrap();
+        assert_eq!(left.count(), 0, "its lock is left");
+    })
+}
+
 fn method(m: &str) -> Settings {
     Settings::from([("method".into(), Setting::Text(m.into()))])
 }
@@ -1127,6 +1179,7 @@ fn a_preview_is_made_kept_apart_and_released() {
         assert_eq!(place.env["SLUICE_NAME_WEB"], *web);
         assert_eq!(place.env["SLUICE_BRANCH"], "bolt/x");
         assert_eq!(place.env["SLUICE_REVISION"], rev().as_str());
+        assert_eq!(Some(&place.env["SLUICE_PREVIEW"]), preview.id.as_ref());
         assert_eq!(preview.addresses["web"], format!("https://{web}.localhost"));
         assert_eq!(
             preview.addresses["api"],

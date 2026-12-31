@@ -69,6 +69,13 @@ pub trait Host {
     fn working_copy(&self, dir: &str) -> Result<Option<String>> {
         self.worktree(dir).map(Some)
     }
+    /// On macOS, each process that still has its working folder in
+    /// `worktree`, but for the one that asks and what it descends from: once
+    /// a release ended what sluice started there, what a person started by
+    /// hand. None on a host that cannot tell.
+    fn standing_in(&self, _worktree: &str) -> Vec<crate::runs::left::Running> {
+        Vec::new()
+    }
     /// The host's lock over its session runs' records, held until dropped.
     fn lock_sessions(&self) -> Result<Box<dyn Any>>;
     /// Record `run` as running, under the lock `held`.
@@ -1422,6 +1429,12 @@ fn unheard(recorded: &Recorded) -> anyhow::Error {
 /// release` only where that policy names no release command, or where `dir`
 /// is in no worktree of the repository; a default branch or a policy that
 /// cannot be read fails it.
+///
+/// On macOS, what a person started in the worktree by hand is never ended.
+/// Where it still has the worktree as its folder once the release is done,
+/// it is named after the answer, by its number and its program, and nobody is
+/// told to end what they did not start
+/// (`an-agent-ends-only-the-processes-it-started@0512a79835ee`).
 pub fn release(
     s: &Sluice<'_>,
     host: &dyn Host,
@@ -1439,6 +1452,23 @@ pub fn release(
             accepted: false,
             failed: None,
         })
+    };
+    let still = |out: &mut dyn Write, worktree: &str| -> Result<()> {
+        let found = host.standing_in(worktree);
+        if found.is_empty() {
+            return Ok(());
+        }
+        say(
+            out,
+            json,
+            &format!(
+                "still running in {worktree}, started by no run that sluice knows: {}. They may be a \
+                 person's, another agent's or your own helpers: {}, and leave the worktree in \
+                 place while the others run",
+                crate::runs::left::said(&found),
+                crate::runs::left::ONLY_YOURS
+            ),
+        )
     };
     // A folder that has gone has nothing to release.
     let Ok(named) = host.worktree(dir) else {
@@ -1481,6 +1511,7 @@ pub fn release(
                         ),
                     )?;
                 }
+                still(out, &worktree)?;
                 return Ok(Release {
                     worktree,
                     released: freed,
@@ -1537,6 +1568,12 @@ pub fn release(
         Ok(r) => r,
         Err(e) => {
             let words = format!("{e:#}");
+            // The one under way says how it went, and holds the place where
+            // it fails. One whose failure was accepted is freed by who
+            // accepted it.
+            if sluice_seams::release_under_way(&e) || sluice_seams::release_accepted(&e) {
+                return failed(out, worktree, words);
+            }
             let then = match adopted {
                 Some(_) => "it keeps its ports until `sluice release` runs again, or `sluice release --accept-failure` frees it without",
                 None => "sluice holds nothing for it: `sluice release` runs its release command again",
@@ -1559,13 +1596,16 @@ pub fn release(
         host.end_session(&worktree)?;
     }
     if nothing_run {
-        return nothing(out, &worktree);
+        let release = nothing(out, &worktree)?;
+        still(out, &worktree)?;
+        return Ok(release);
     }
     say(
         out,
         json,
         &format!("released {worktree}: its runs ended, the release command run, its ports free"),
     )?;
+    still(out, &worktree)?;
     Ok(Release {
         worktree,
         released: true,

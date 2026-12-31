@@ -179,9 +179,12 @@ its words beneath it, `2` refused.
 ## Release
 
 What a run hands off, a stack of containers above all, stays up between
-runs. `sluice release` in the worktree runs the policy's `[tests] release`
-command, ends every run's process group and frees the ports. The worktree
-stays.
+runs. `sluice release` in the worktree ends what your runs left running, on
+macOS in sessions of their own too, runs the policy's `[tests] release`
+command and frees the ports. The worktree stays. On macOS it names what still
+runs there and that no `sluice exec` started. It may be a person's or another
+agent's: end only what you started yourself, by its number, and leave the
+worktree in place while the others run. See [servers.md](servers.md).
 
 - `wt submit` releases before worktrunk removes the worktree.
 - On plain git, run `sluice release` before `git worktree remove`.

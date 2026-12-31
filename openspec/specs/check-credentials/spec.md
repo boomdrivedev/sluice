@@ -588,10 +588,10 @@ scheduling of it and suspend none.
 #### Scenario: A release command that signals a server
 
 - **WHEN** a check on macOS leaves a server running in a session of its own,
-  and the release command signals it by its process ID
-- **THEN** the server goes on, and the failed release's words say to have
-  the server, or what keeps it, asked to stop
-  (`a_release_command_ends_no_server_by_its_process_id_and_says_how`)
+  and the release command signals it by its process ID and fails
+- **THEN** sluice had ended the server before the command ran, and the
+  failed release's words say that it has ended already
+  (`a_release_command_that_signals_an_ended_server_is_told_so`)
 
 #### Scenario: A refused signal is said
 

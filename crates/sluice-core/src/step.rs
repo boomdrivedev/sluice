@@ -372,6 +372,10 @@ struct Releases {
     /// looked: it starts and claims nothing meanwhile
     /// (`a-host-claims-no-run-while-a-place-it-left-stands@f8be9df479a4`).
     left: bool,
+    /// The step asked what runs in a checkout to end, and it goes on: no
+    /// landing waits for it, and nothing is started or claimed meanwhile. One
+    /// whose release failed before bars nothing.
+    ending: bool,
 }
 
 impl Releases {
@@ -382,7 +386,14 @@ impl Releases {
             ran: false,
             tried: BTreeSet::new(),
             left: false,
+            ending: false,
         }
+    }
+
+    /// Whether a checkout that stands bars each start and claim
+    /// (`a-host-claims-no-run-while-a-place-it-left-stands@f8be9df479a4`).
+    fn bars(&self) -> bool {
+        self.left || self.ending
     }
 }
 
@@ -1374,7 +1385,7 @@ impl Sluice<'_> {
         }
         releases.left = self.untried(&self.read_line(branch)?, releases)?;
         self.perform_outbox(branch)?;
-        if !releases.left {
+        if !releases.bars() {
             self.perform_starts(branch, RunKind::Queue, unmet, parts, releases)?;
         }
         self.perform_dispatches(branch, false)
@@ -1490,7 +1501,12 @@ impl Sluice<'_> {
         // A release that failed is tried again by the next round, until it is
         // held.
         let again = line.doc.failed_releases.iter().any(|f| !f.stopped);
-        Ok(ended || again || (line.doc.lead.is_some() && self.untried(line, &none)?))
+        // One that a round began to end goes on in the next, though its
+        // combination landed and left the records.
+        let prefix = format!("sluice/try/{}/", line.branch);
+        let ending = self.seams.checkout.ending()?;
+        let ending = ending.iter().any(|p| p.starts_with(&prefix));
+        Ok(ended || again || ending || (line.doc.lead.is_some() && self.untried(line, &none)?))
     }
 
     /// The round's one release step: this host's checkouts to release on
@@ -1510,8 +1526,8 @@ impl Sluice<'_> {
     /// round (`a-failed-release-holds-its-place-and-never-its-branch`); it
     /// leaves its run ended. An ended run whose checkout the place profile
     /// no longer lists is closed with no release command run, and one that
-    /// made none is closed as it is. A run whose checkout was left untried
-    /// stays ended for the next round.
+    /// made none is closed as it is. A run whose checkout was left untried,
+    /// or still has something running, stays ended for the next round.
     fn release_round(&self, branch: &str, releases: &mut Releases) -> Result<()> {
         let line = self.read_line(branch)?;
         if releases.ran {
@@ -1555,6 +1571,9 @@ impl Sluice<'_> {
         }
         let tries = self.try_releases(&places, Some(RELEASING_FOR));
         releases.tried = tries.tried.iter().map(|(p, _)| p.clone()).collect();
+        releases.tried.extend(tries.ending.iter().cloned());
+        let new = |p: &String| !failures.iter().any(|f| f.place == *p);
+        releases.ending = tries.ending.iter().any(new);
         // A run closes once its checkout is freed, and at once where it
         // made none the place profile lists; one whose checkout was left
         // untried, or failed, stays ended.
@@ -1562,8 +1581,9 @@ impl Sluice<'_> {
             Some(p) if made.contains(p) => outcomes.iter().any(|o| o.place == *p && o.how.freed()),
             _ => true,
         };
-        releases.ran = !tries.tried.is_empty() || closing.iter().any(|(_, _, p)| closes(p, &[]));
-        if releases.ran {
+        let writes = !tries.tried.is_empty() || closing.iter().any(|(_, _, p)| closes(p, &[]));
+        releases.ran = writes || !tries.ending.is_empty();
+        if writes {
             let now = self.now();
             let outcomes = self.write_releases(branch, &tries.tried, |l, outcomes| {
                 for (cand, i, place) in &closing {
@@ -1582,7 +1602,7 @@ impl Sluice<'_> {
         if let Some(stopped) = tries.stopped {
             return Err(stopped);
         }
-        releases.left = match releases.ran {
+        releases.left = match writes {
             true => self.untried(&self.read_line(branch)?, releases)?,
             false => self.untried(&line, releases)?,
         };
@@ -2401,7 +2421,7 @@ impl Sluice<'_> {
             // A start before it failed, and left its checkout: nothing more
             // is started until a round has tried it
             // (`a-host-claims-no-run-while-a-place-it-left-stands`).
-            if releases.left && !full {
+            if releases.bars() && !full {
                 continue;
             }
             if held.is_none() && !given_out(&c.runs[i]) {
@@ -3554,7 +3574,7 @@ impl Sluice<'_> {
                 }
             };
             if chose == Chose::Nothing {
-                let barred = releases.ran && self.untried(&line, releases)?;
+                let barred = releases.ending || releases.ran && self.untried(&line, releases)?;
                 parts = self.choose_starts(
                     &mut line,
                     &rules,
@@ -7508,7 +7528,7 @@ impl Sluice<'_> {
         // claims and starts nothing
         // (`a-host-claims-no-run-while-a-place-it-left-stands`).
         self.release_round(branch, releases)?;
-        if releases.left {
+        if releases.bars() {
             return Ok(());
         }
 
@@ -7615,7 +7635,7 @@ impl Sluice<'_> {
             })?;
         }
         self.perform_starts(branch, RunKind::Queue, Some(&unmet), parts, releases)?;
-        if releases.left {
+        if releases.bars() {
             return Ok(());
         }
         self.execute_asked(branch, &rules, home.as_deref(), listed, &unmet, releases)
@@ -11369,6 +11389,41 @@ mod tests {
         s.step("main").unwrap();
         let released: BTreeSet<String> = f.world.released_places().into_iter().collect();
         assert_eq!(released, [ended, dropped].concat().into_iter().collect());
+    }
+
+    /// A landing waits for no release: where what a check left goes on after
+    /// it was asked to end, the round lands all the same. It fails nothing,
+    /// and no run starts until a later round released that checkout
+    /// (`a-host-claims-no-run-while-a-place-it-left-stands@f8be9df479a4`).
+    #[test]
+    fn a_landing_waits_for_no_server_that_a_check_left() {
+        let f = Fakes::new();
+        six_under_test(&f);
+        let s = sluice(&f);
+        let one = submit(&s, "unit/0");
+        s.step("main").unwrap();
+        let line = s.read_line("main").unwrap();
+        let revision = holding(&line, &[one]).expect("#1").revision.clone();
+        let place = open_places(&s).pop_first().expect("#1's place");
+        f.world.ends_slowly(&place, true);
+        f.world.complete(&revision);
+        s.step("main").unwrap();
+        assert_eq!(s.state(one).unwrap().unwrap().state, State::Landed);
+        assert!(f.world.live_places().contains(&place), "still made");
+        assert!(f.world.release_attempts().is_empty(), "its release ran");
+        let line = s.read_line("main").unwrap();
+        assert!(line.doc.failed_releases.is_empty(), "it is no failure");
+        assert!(s.has_acts(&line).unwrap(), "its next round comes");
+
+        let started = f.world.started().len();
+        submit(&s, "unit/1");
+        s.step("main").unwrap();
+        assert_eq!(f.world.started().len(), started, "a run started");
+
+        f.world.ends_slowly(&place, false);
+        s.step("main").unwrap();
+        assert_eq!(f.world.released_places(), [place]);
+        assert_eq!(f.world.started().len(), started + 1, "#2's run started");
     }
 
     /// A checkout whose release failed before bars nothing: the round tries

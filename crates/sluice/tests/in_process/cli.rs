@@ -6829,6 +6829,11 @@ fn setup_releasing() -> Fakes {
 }
 
 fn release(f: &Fakes, args: &[&str]) -> (i32, String) {
+    release_on(f, &support::FakeHost::new(f.world.clone(), 0), args)
+}
+
+/// `sluice release` with `args` on `host`.
+fn release_on(f: &Fakes, host: &support::FakeHost, args: &[&str]) -> (i32, String) {
     let cli = Cli::try_parse_from(
         ["sluice", "release"]
             .into_iter()
@@ -6836,11 +6841,10 @@ fn release(f: &Fakes, args: &[&str]) -> (i32, String) {
     )
     .unwrap();
     let mut out = Vec::new();
-    let host = support::FakeHost::new(f.world.clone(), 0);
     let code = run(
         cli,
         f.seams(),
-        &host,
+        host,
         &(),
         &(),
         &f.clock,
@@ -6849,6 +6853,55 @@ fn release(f: &Fakes, args: &[&str]) -> (i32, String) {
     )
     .unwrap();
     (code, String::from_utf8(out).unwrap())
+}
+
+/// A process that a person started by hand in the worktree is named after
+/// the answer, whether the release freed the worktree, had nothing to run or
+/// accepted a failure; under `--json` the document is as it was.
+#[test]
+fn a_release_names_what_a_person_still_runs_in_the_worktree() {
+    let f = setup_releasing();
+    let mut host = support::FakeHost::new(f.world.clone(), 0);
+    host.standing = [(4101, "node"), (4102, "vim")]
+        .map(|(pid, program)| sluice::runs::left::Running {
+            pid,
+            start: 1,
+            program: program.into(),
+        })
+        .to_vec();
+    // It tells nobody to end what they did not start.
+    let still =
+        "still running in unit/a, started by no run that sluice knows: 4101 node, 4102 vim. They \
+                 may be a person's, another agent's or your own helpers: end only what you \
+                 started yourself, and leave the worktree in place while the others run\n";
+    let args = ["--worktree", "unit/a"];
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("p2"))],
+    );
+    exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    let (code, out) = release_on(&f, &host, &args);
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        format!(
+            "released unit/a: its runs ended, the release command run, its ports free\n{still}"
+        )
+    );
+    exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    let (code, out) = release_on(&f, &host, &["--worktree", "unit/a", "--accept-failure"]);
+    assert_eq!(code, 0);
+    assert!(out.ends_with(still), "{out}");
+    let (code, out) = release_on(&f, &host, &["--worktree", "unit/a", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        json(&out),
+        serde_json::json!({"worktree": "unit/a", "released": true})
+    );
+    let (_, out) = release(&f, &args);
+    assert!(!out.contains("still running"), "{out}");
 }
 
 /// `a-release-command-runs-under-its-checks-executor-and-may-run-again`:

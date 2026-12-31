@@ -43,6 +43,8 @@ pub struct Programs {
     tools_within: Option<Vec<String>>,
     /// The ends of runs whose files are pushed.
     ends: Arc<crate::run_push::Ends>,
+    /// The releases of worktrees that are under way.
+    releases: Arc<crate::runs::Releases>,
 }
 
 impl std::fmt::Debug for Programs {
@@ -50,6 +52,14 @@ impl std::fmt::Debug for Programs {
         f.debug_struct("Programs")
             .field("host", &self.host)
             .finish_non_exhaustive()
+    }
+}
+
+/// Take the marks of a run ([`crate::runs::left::MARKS`]) from what
+/// `command` inherits.
+fn unmarked(command: &mut Command) {
+    for mark in crate::runs::left::MARKS {
+        command.env_remove(mark);
     }
 }
 
@@ -69,6 +79,7 @@ impl Programs {
             within: Vec::new(),
             tools_within: None,
             ends: Arc::default(),
+            releases: Arc::default(),
         }
     }
 
@@ -112,6 +123,12 @@ impl Programs {
         &self.ends
     }
 
+    /// The releases of worktrees that are under way, one table for each clone
+    /// of these programs, so that a command bound afresh finds another's.
+    pub(crate) fn releases(&self) -> &Arc<crate::runs::Releases> {
+        &self.releases
+    }
+
     /// What starts a run's supervisor.
     pub fn supervisors(&self) -> &Arc<dyn crate::runs::Supervisors> {
         &self.supervisors
@@ -138,9 +155,11 @@ impl Programs {
     /// A git command. In `sluice host` it names the host to the git hook
     /// through [`crate::protect::HOST_VAR`], so the hook lets its
     /// transaction go with no ask; in any other process it sets none
-    /// (`the-git-hook-asks-sluice-host`).
+    /// (`the-git-hook-asks-sluice-host`). It carries no mark of a run, as
+    /// [`Programs::command`] carries none.
     pub fn git(&self) -> Command {
         let mut command = Command::new("git");
+        unmarked(&mut command);
         if let Some(host) = &self.host {
             command.env(crate::protect::HOST_VAR, host);
         }
@@ -150,6 +169,9 @@ impl Programs {
     /// Any other command, `program`: it never names the host to the hook,
     /// so a write of a check, a session's command, a preview's command, a
     /// release command or an equip step to a protected branch is judged.
+    /// Nor does it carry the mark of a run that started this process, by
+    /// which the release of that run's place would end it: a run's supervisor
+    /// among them. A run's own command is given its mark.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = match self.within.split_first() {
             None => Command::new(program),
@@ -160,6 +182,7 @@ impl Programs {
             }
         };
         command.env_remove(crate::protect::HOST_VAR);
+        unmarked(&mut command);
         command
     }
 

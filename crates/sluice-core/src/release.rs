@@ -27,6 +27,12 @@
 //! tried each (`a-long-release-keeps-no-ask-waiting-past-one-round`,
 //! `a-host-claims-no-run-while-a-place-it-left-stands`). `sluice release`
 //! and a pool's job are no round, and release their one place at once.
+//!
+//! A round holds its branch and its repository, so it waits for no server
+//! that a check left and that takes its time to end: it asks what runs in a
+//! place to end, waits [`ENDING_FOR`] in all, and leaves a place that still
+//! has something running to its next round. That place holds no landing, and
+//! bars each start until it is released.
 
 use std::time::Duration;
 
@@ -46,6 +52,11 @@ use crate::Sluice;
 /// rest for its next round. The first place is always tried, so each round
 /// that has a place to release tries at least one.
 pub const RELEASING_FOR: Duration = Duration::from_secs(10);
+
+/// How long a round waits for what still runs in the places that it
+/// releases to end, in all: long enough for a server that ends as it is
+/// asked, so that its place is released in the same round.
+pub const ENDING_FOR: Duration = Duration::from_secs(1);
 
 /// What became of a combination's checkout that was released, as the
 /// round or `sluice release` that released it reports it.
@@ -96,6 +107,9 @@ pub(crate) type Tried = (String, std::result::Result<Releasing, String>);
 pub(crate) struct Tries {
     /// Each place tried, in order.
     pub tried: Vec<Tried>,
+    /// Each place that still has something running, asked to end: its
+    /// release comes in a later round, and has not failed.
+    pub ending: Vec<String>,
     /// Places were left untried: the round's time for releasing passed.
     pub left: bool,
     /// The process stopped part way through a place's release, which is
@@ -151,8 +165,10 @@ impl Sluice<'_> {
     /// writing nothing: a checkout whose working copy is gone has its
     /// stored release run once, and any other its release. Given `budget`,
     /// once that long has passed since the first was tried, no further one
-    /// is tried, and the rest are left. A process that stops part way
-    /// through a release ends the tries there.
+    /// is tried, and the rest are left; and what still runs in the places is
+    /// waited for [`ENDING_FOR`] in all, a place where it goes on being left
+    /// as ending. A process that stops part way through a release ends the
+    /// tries there.
     pub(crate) fn try_releases(&self, places: &[String], budget: Option<Duration>) -> Tries {
         // The clock is read only where a place after the first could be
         // left.
@@ -162,15 +178,29 @@ impl Sluice<'_> {
             .map(|b| self.clock.now() + b);
         let mut tries = Tries {
             tried: Vec::new(),
+            ending: Vec::new(),
             left: false,
             stopped: None,
         };
+        let mut within = budget.map(|_| ENDING_FOR);
         for place in places {
-            if !tries.tried.is_empty() && until.is_some_and(|u| self.clock.now() >= u) {
+            let first = tries.tried.is_empty() && tries.ending.is_empty();
+            if !first && until.is_some_and(|u| self.clock.now() >= u) {
                 tries.left = true;
                 break;
             }
-            match self.try_release(place) {
+            let released = match within.map(|within| self.ended_within(place, within)) {
+                Some(Ok(false)) => {
+                    // The round has waited: the others are asked to end, and
+                    // their graces run at once.
+                    within = Some(Duration::ZERO);
+                    tries.ending.push(place.clone());
+                    continue;
+                }
+                Some(Err(e)) => Err(e),
+                Some(Ok(true)) | None => self.try_release(place),
+            };
+            match released {
                 Ok(how) => tries.tried.push((place.clone(), Ok(how))),
                 // A process that stopped part way through the release reads
                 // nothing of it, and writes no failed try.
@@ -182,6 +212,17 @@ impl Sluice<'_> {
             }
         }
         tries
+    }
+
+    /// Whether nothing of `place` runs, waited for `within` at most
+    /// ([`sluice_seams::Checkout::ended_within`]). A place whose working copy
+    /// is gone is released whatever of it stays.
+    fn ended_within(&self, place: &str, within: Duration) -> Result<bool> {
+        let checkout = self.seams.checkout;
+        match checkout.ended_within(place, within) {
+            Err(e) if !sluice_seams::stopped(&e) && checkout.gone(place)? => Ok(true),
+            ended => ended,
+        }
     }
 
     /// The release of `place` by the checkout seam: run once from what it

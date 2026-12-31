@@ -1343,6 +1343,64 @@ fn the_host_process_owns_its_workers() {
     });
 }
 
+/// The mark of a preview or of a run, `SLUICE_PREVIEW` or `SLUICE_RUN_ID`, in
+/// the environment that the process `pid` started with; `None` where it has
+/// neither. The host shows sluice's own
+/// processes' environments, so one that reads empty fails the test.
+fn mark_of(pid: u32) -> Option<String> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
+    );
+    let environment = system.process(pid).expect("it runs").environ().to_vec();
+    assert!(!environment.is_empty(), "its environment is hidden");
+    let marks = ["SLUICE_PREVIEW=", "SLUICE_RUN_ID="];
+    environment
+        .iter()
+        .filter_map(|e| e.to_str())
+        .find(|e| marks.iter().any(|mark| e.starts_with(mark)))
+        .map(Into::into)
+}
+
+/// A preview's server, or a check, may start sluice's host process, by a command or a
+/// git write that wakes it, or as `sluice daemon` itself.
+/// Neither the host process nor the supervisor of a check that it starts
+/// carries the mark of what started it, by which the release would end them.
+#[test]
+fn a_host_process_that_a_preview_starts_carries_no_mark_of_it() {
+    support::in_kit(|kit| {
+        let held = Held::new(&kit, "host-preview-marks");
+        let d = OnDisk::new(&kit, "host-preview", &held.policy());
+        let dir = d.session("a");
+        let mut woke = d.command(&dir);
+        woke.env("SLUICE_PREVIEW", "a-preview")
+            .env("SLUICE_RUN_ID", "a-run")
+            .args(["submit", "main", "--no-wait", "--json"]);
+        let id = submitted(d.output(woke));
+        held.began();
+        let host = answering(&d).expect("the submit started a host process");
+        let check = held.check().expect("the check runs");
+        let supervisor = sluice::protect::parent(check as i32).expect("its parent");
+        assert_eq!(mark_of(host), None);
+        assert_eq!(mark_of(supervisor as u32), None);
+        held.go();
+        lands(&d, &dir, id);
+        stopped(&d);
+
+        let mark = std::ffi::OsStr::new("a-run");
+        let mut daemon =
+            Resident::start_with(&d, d.repo.dir(), "daemon", &[("SLUICE_RUN_ID", mark)]);
+        support::until_path(&kit, &d.client(d.repo.dir()).paths().socket, true);
+        assert_eq!(answering(&d), Some(daemon.pid()), "{}", daemon.said());
+        assert_eq!(mark_of(daemon.pid()), None);
+        daemon.stop();
+    });
+}
+
 /// The events of the store of the drive `drive` of `d`'s host,
 /// `host/stores/sluice_<drive>/`, opened as `sluice host` opens it, read
 /// once no host process holds it.

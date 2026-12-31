@@ -119,6 +119,47 @@ pub fn stopped(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<Stopped>())
 }
 
+/// A release of a session's place refused because another release of it is
+/// under way: two would each end what the other started. Nothing of the
+/// place was changed, so it is no failure to hold the place with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseUnderWay;
+
+impl fmt::Display for ReleaseUnderWay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("another release of it is under way; ask again once that one has ended")
+    }
+}
+
+impl std::error::Error for ReleaseUnderWay {}
+
+/// A release of a place that ended before its release command did, since its
+/// failure was accepted meanwhile. Who accepted it frees the place, so it is
+/// no failure to hold the place with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseAccepted;
+
+impl fmt::Display for ReleaseAccepted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "its failure was accepted while it ran, so its release command was ended, and the \
+             place is freed without it",
+        )
+    }
+}
+
+impl std::error::Error for ReleaseAccepted {}
+
+/// Whether `e`, or anything that caused it, is a [`ReleaseAccepted`].
+pub fn release_accepted(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<ReleaseAccepted>())
+}
+
+/// Whether `e`, or anything that caused it, is a [`ReleaseUnderWay`].
+pub fn release_under_way(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<ReleaseUnderWay>())
+}
+
 /// A read of a branch's remote that could not be made: a fetch that
 /// failed for any reason but the remote having no such ref.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -800,6 +841,23 @@ pub trait Checkout {
         self.release(name).map(|()| true)
     }
 
+    /// End what still runs of the candidate's place `name`, waiting for it
+    /// `within` at most: whether nothing of it runs, so that the release that
+    /// follows waits for no process to end. Asked again it goes on where it
+    /// was. A process that stays though it was killed is the release's
+    /// failure, and an error. What cannot be ended in parts is ended by the
+    /// release itself.
+    fn ended_within(&self, name: &str, within: std::time::Duration) -> Result<bool> {
+        let _ = (name, within);
+        Ok(true)
+    }
+
+    /// Each place that [`Checkout::ended_within`] began to end and that
+    /// still has something running.
+    fn ending(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     /// Whether the working copy of the place `name` is gone: its record
     /// names one, and that path is no directory, or, for a place sluice
     /// made, a combination's checkout or a preview, a folder git no longer
@@ -823,6 +881,10 @@ pub trait Checkout {
     /// ports and its record let go, and a preview's names. No release
     /// command runs; a session's worktree is left as it is. Nothing when
     /// there is no such place.
+    ///
+    /// Where a [`Checkout::release_session`] of the place is under way in this
+    /// process, its release command is ended, the release fails with a
+    /// [`ReleaseAccepted`], and the place is freed after it.
     fn free(&self, name: &str) -> Result<()>;
 
     /// Release the place `name`, whose working copy is gone, from what
@@ -876,6 +938,11 @@ pub trait Checkout {
     /// let go once it ends, whether it passed or failed, so nothing is
     /// kept for the worktree. Given no policy, or a folder that is no
     /// worktree of the repository, such a name has nothing to release.
+    ///
+    /// One release of a session's place at a time, a
+    /// [`Checkout::release_gone`] of it among them: another is refused at
+    /// once with a [`ReleaseUnderWay`], and changes nothing. A
+    /// [`Checkout::free`] ends the one under way.
     fn release_session(&self, name: &str, policy: Option<&ReleasePolicy>) -> Result<Released>;
 
     /// Every session's place the repository holds, each with whether its

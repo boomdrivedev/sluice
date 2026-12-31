@@ -145,7 +145,7 @@ impl Sluice<'_> {
                 };
                 self.settle(line, &now, Request::Look(look)).or_waits()?;
             }
-            if !releases.left {
+            if !releases.bars() {
                 while let Some((place, part)) =
                     self.claim_asked(line, home, &rules, listed, &unmet, &now)?
                 {
@@ -170,7 +170,7 @@ impl Sluice<'_> {
             }
             Ok(())
         })?;
-        if !releases.left {
+        if !releases.bars() {
             self.perform_starts(branch, RunKind::Asked, Some(&unmet), parts, releases)?;
         }
         self.perform_dispatches(branch, true)
