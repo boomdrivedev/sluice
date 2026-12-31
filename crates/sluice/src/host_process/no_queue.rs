@@ -37,10 +37,10 @@ pub(crate) async fn answer(hosting: &Arc<Hosting>, request: &Request) -> Option<
         &repository,
         listed.as_deref().map_err(|e| format!("{e:#}")),
     )?;
-    super::log(&format!(
+    super::log_again(&format!(
         "sluice host: {}: {NO_QUEUE}, so it starts none for {}",
         repository.display(),
-        serde_json::to_string(request).unwrap_or_default()
+        request.said()
     ));
     Some(answer)
 }

@@ -76,7 +76,7 @@ use sluice_store::drive::{Drive, PreviewAsk, Served};
 use tokio_util::sync::CancellationToken;
 use weir_resident::tasks::Tasks as Resident;
 
-use super::log;
+use super::{log, log_again};
 use crate::preview::Ran;
 use crate::profiles::places::stands_for_ask;
 use crate::profiles::Stores;
@@ -305,7 +305,7 @@ impl Asks {
                 None => match self.standing(&ask, find) {
                     Ok(repository) => (repository, true),
                     Err(e) => {
-                        log(&format!(
+                        log_again(&format!(
                             "sluice host: whether the preview asked as {} stands in {} could not \
                              be read, and is read again within a minute: {e:#}",
                             ask.preview, ask.repository
@@ -502,7 +502,7 @@ impl Asks {
         let todos = match self.todos(s, repository) {
             Ok(todos) => todos,
             Err(e) => {
-                log(&format!(
+                log_again(&format!(
                     "{}: the previews asked for could not be read: {e:#}",
                     repository.display()
                 ));
@@ -549,7 +549,7 @@ impl Asks {
                     let due = open.stopped() || now >= open.lease();
                     if let (Some(failed), true) = (held, due) {
                         if locked(&self.said).insert(id.clone()) {
-                            log(&format!(
+                            log_again(&format!(
                                 "{}: the release of the preview asked as {id} failed, and it is \
                                  held until `sluice release --accept-failure` frees it: {}",
                                 repository.display(),
@@ -570,7 +570,7 @@ impl Asks {
         self.stores
             .may_start(&open.drive, id)
             .unwrap_or_else(|error| {
-                log(&format!(
+                log_again(&format!(
                     "sluice host: the ask {id} could not be read again, and is within a minute: \
                      {error:#}"
                 ));
@@ -591,7 +591,7 @@ impl Asks {
             Ok(AskRelease::Left | AskRelease::NotAsked) => false,
             Err(e) => {
                 if locked(&self.said).insert(open.ask.preview.clone()) {
-                    log(&format!(
+                    log_again(&format!(
                         "{}: the release of {name}, asked as {}, failed, and it is held until \
                          `sluice release --accept-failure` frees it: {e:#}",
                         repository.display(),
@@ -625,7 +625,7 @@ impl Asks {
                 }
             }
             Ok(_) => {}
-            Err(words) => log(&format!(
+            Err(words) => log_again(&format!(
                 "{}: the preview asked as {id} could not be made, and is asked again at the \
                  next pass: {words}",
                 repository.display()
@@ -693,7 +693,7 @@ async fn follow(
     let mut watch = match watched {
         Ok(watch) => watch,
         Err(e) => {
-            log(&format!(
+            log_again(&format!(
                 "sluice host: the asks of {} are not followed: {e:#}",
                 served.drive.store()
             ));

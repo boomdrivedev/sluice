@@ -31,6 +31,7 @@ use anyhow::{Context, Result};
 use weir_resident::tasks::Tasks as Resident;
 
 use super::changes::{alive, STILL_MAKING};
+use super::own_log::words_of;
 use super::protocol::{Answer, Output, Request};
 use super::reads::{failed, resolved};
 use super::Hosting;
@@ -94,28 +95,35 @@ pub(crate) async fn answer_on(
         .context("the refresh was made, and its answer did not reach its client")
 }
 
-/// The refresh `request`, answered: its folder resolved as a read's is,
-/// one line in the host's log, and the act on the pool for blocking work.
+/// The refresh `request`, answered: its folder resolved as a read's is, the
+/// act on the pool for blocking work, and one line in the host's log, which
+/// for one that failed says why, once and then as a count.
 async fn answer(hosting: &Arc<Hosting>, request: Request) -> Answer {
     let Some(refresh) = Refresh::of(&request) else {
         return Answer::Error("the request is no refresh".into());
     };
     let repository = match resolved(hosting, &refresh.folder).await {
         Ok(r) => r,
-        Err(words) => return Answer::Output(failed(&words, refresh.json)),
+        Err(words) => {
+            super::log_again(&format!("sluice host: {} failed: {words}", request.said()));
+            return Answer::Output(failed(&words, refresh.json));
+        }
     };
-    super::log(&format!(
+    let held = hosting.clone();
+    let output = made(&hosting.connected, refresh, move |folder| {
+        bound(&held, folder)
+    })
+    .await;
+    let said = format!(
         "sluice host: {}: refresh {}",
         repository.display(),
-        serde_json::to_string(&request).unwrap_or_default()
-    ));
-    let held = hosting.clone();
-    Answer::Output(
-        made(&hosting.connected, refresh, move |folder| {
-            bound(&held, folder)
-        })
-        .await,
-    )
+        request.said()
+    );
+    match output.code {
+        0 => super::log(&said),
+        code => super::log_again(&format!("{said}, exit {code}: {}", words_of(&output))),
+    }
+    Answer::Output(output)
 }
 
 /// `refresh`, made on `pool`'s pool for blocking work over the branches

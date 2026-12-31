@@ -942,6 +942,35 @@ pub enum Request {
     },
 }
 
+impl Request {
+    /// The request as the host process's log names it: with no variable of
+    /// its caller's environment, a token among them, and of a command to run
+    /// its program alone, since its arguments can hold a secret
+    /// (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+    pub fn said(&self) -> String {
+        let Ok(serde_json::Value::Object(mut fields)) = serde_json::to_value(self) else {
+            return String::new();
+        };
+        for of_the_environment in ["caller", "run_env", "otel"] {
+            fields.remove(of_the_environment);
+        }
+        if let Some(command) = fields.get_mut("command") {
+            let program = command.get(0).and_then(|p| p.as_str()).unwrap_or_default();
+            let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+            *command = match !program.is_empty() && program.chars().all(plain) {
+                true => program.into(),
+                false => "not shown".into(),
+            };
+        }
+        // Git's transaction and the command line that ran it.
+        if matches!(self, Request::ReferenceTransaction { .. }) {
+            fields.remove("lines");
+            fields.remove("by");
+        }
+        serde_json::Value::Object(fields).to_string()
+    }
+}
+
 /// A repository's reading, as the host process holds it for a read: whether
 /// it was current, when it ended, and the words a remote refused it with,
 /// where one did.
@@ -1798,6 +1827,34 @@ mod tests {
         };
         assert_eq!(serde_json::from_str::<Request>(line).unwrap(), release);
         assert_eq!(serde_json::to_string(&release).unwrap(), line);
+    }
+
+    /// What the log says of a request holds no variable of its caller's
+    /// environment and no argument of its command.
+    #[test]
+    fn a_request_is_said_with_no_variable_and_no_argument() {
+        for (line, said) in [
+            (
+                r#"{"ask":"forge-check","folder":"/r","caller":{"GH_TOKEN":"hidden"}}"#,
+                r#"{"ask":"forge-check","folder":"/r"}"#,
+            ),
+            (
+                r#"{"ask":"overview","folder":"/r","caller":{"SESSION":"hidden"},"json":true}"#,
+                r#"{"ask":"overview","folder":"/r","json":true}"#,
+            ),
+            (
+                r#"{"ask":"exec","folder":"/r","run_env":{"A":"hidden"},"otel":{"service":"hidden"},"branch":"main","command":["make","KEY=hidden"],"worktree":"/r"}"#,
+                r#"{"ask":"exec","branch":"main","command":"make","folder":"/r","worktree":"/r"}"#,
+            ),
+            (
+                r#"{"ask":"exec","folder":"/r","branch":"main","command":["KEY=hidden make"],"worktree":"/r"}"#,
+                r#"{"ask":"exec","branch":"main","command":"not shown","folder":"/r","worktree":"/r"}"#,
+            ),
+        ] {
+            let request: Request = serde_json::from_str(line).unwrap();
+            let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+            assert_eq!(read(&request.said()), read(said));
+        }
     }
 
     /// A drain and an undrain read as their lines, and write back as the

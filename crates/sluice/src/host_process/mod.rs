@@ -15,8 +15,9 @@
 //!                  written whole, never lowered
 //!   drained        while the host is drained: since when, and what the next
 //!                  process starts by ([`drain`])
-//!   log            what its passes say, its warnings and failures; the
-//!                  previous process's kept as log.1
+//!   log            what its passes say, its warnings and failures; turned
+//!                  over at a size, with the few before it kept as log.1 and
+//!                  on ([`own_log`])
 //!   repositories   the index of repositories, written whole
 //!   stores/sluice_<drive>/
 //!                  each drive's store, the drive its submissions' submit
@@ -81,6 +82,7 @@ pub mod folder;
 pub mod index;
 pub mod joined;
 pub mod no_queue;
+pub mod own_log;
 pub mod pass;
 pub mod protection;
 pub mod protocol;
@@ -122,7 +124,8 @@ use crate::profiles::places::{repository_key, user_scratch, USER_SCRATCH_VAR};
 use crate::version::Version;
 pub use ask::{Here, Holding, Holds, HostProcess, Socketed, Subscription};
 use drain::Leaving;
-use folder::{Folder, How};
+use folder::Folder;
+pub(crate) use own_log::{log, log_again};
 use protocol::{Answer, FollowKind, Hello, Named, Request, RoomView};
 use room::{Room, Shared};
 
@@ -201,7 +204,6 @@ const START_LOCK: &str = "start.lock";
 const VERSION: &str = "version";
 const NEWEST: &str = "newest";
 const LOG: &str = "log";
-const PREVIOUS_LOG: &str = "log.1";
 
 /// Where one state folder's host process keeps its files and its sockets.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -457,14 +459,6 @@ pub fn asked_only_in(env: &[(OsString, OsString)]) -> bool {
         .any(|(k, v)| k == ROUND_SLEEP_VAR && v.as_os_str() == "record")
 }
 
-/// A line in the host process's log, which is its stderr.
-pub(crate) fn log(line: &str) {
-    eprintln!(
-        "{} {line}",
-        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-    );
-}
-
 /// What every task of the host process shares.
 pub(crate) struct Hosting {
     pub paths: Paths,
@@ -698,7 +692,7 @@ impl Hosting {
     fn look(&self) -> bool {
         let looked = self.seen.look(&self.index());
         if let Err(e) = &looked {
-            log(&format!("sluice host: reading the index: {e:#}"));
+            log_again(&format!("sluice host: reading the index: {e:#}"));
         }
         looked.is_ok()
     }
@@ -991,6 +985,9 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
     let folder = Arc::new(
         Folder::open(&paths.dir).with_context(|| format!("opening {}", paths.dir.display()))?,
     );
+    // Until it holds the host, what it says goes where its service manager
+    // sends it.
+    own_log::turn_opened(&folder);
     // An image started afresh in place holds the lock its last image
     // handed it.
     let handed = carried.lock.take();
@@ -1335,7 +1332,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     } = holder;
     let passed = carried.execs;
     let mut lock = Some(lock);
-    take_log(&folder)?;
+    own_log::take(&folder)?;
     let asked_only = asked_only_in(&successor.env);
     let named = Named {
         version: crate::version::own()
@@ -1456,7 +1453,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             crate::store_build(),
         )
         .saying(|line| {
-            log(&format!("sluice host: {line}"));
+            log_again(&format!("sluice host: {line}"));
             tracing::warn!("{line}");
         })
         .clocked(move || sluice_core::Clock::now(&host_clock))
@@ -1668,7 +1665,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 }
                 hosting.doors.again(live);
             }
-            Err(e) => log(&format!("sluice host: reading the runs that go on: {e:#}")),
+            Err(e) => log_again(&format!("sluice host: reading the runs that go on: {e:#}")),
         }
         // An ask is taken on a call of its own, as `sluice host` runs a
         // change, and its repository's reading is due once the call answers.
@@ -1730,12 +1727,12 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                     ));
                 }
             }
-            Err(e) => log(&format!("sluice host: reading the index: {e:#}")),
+            Err(e) => log_again(&format!("sluice host: reading the index: {e:#}")),
         }
         // And those its drives register, though no command ran in them here.
         index.renew();
         if let Err(e) = index::know_clones(&index, &hosting.stores) {
-            log(&format!("sluice host: reading the index: {e:#}"));
+            log_again(&format!("sluice host: reading the index: {e:#}"));
         }
         protection::renew(&hosting, last).await;
         // Each `sluice exec` its last image passed on is followed on from
@@ -1770,6 +1767,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         hosting.stores.shut().await;
         // Every task left of the host process is stopped and waited for.
         let _ = hosting.resident.stop(tasks::FINISH_FOR).await;
+        own_log::settle();
         log(&format!(
             "sluice {} {} ends",
             if hosting.named.daemon {
@@ -1845,25 +1843,6 @@ fn bind(path: &Path) -> Result<std::os::unix::net::UnixListener> {
     }
     std::os::unix::net::UnixListener::bind(path)
         .with_context(|| format!("binding {}", path.display()))
-}
-
-/// Keep the previous process's log as `log.1`, and send this one's output
-/// to `log`. A log the command that started it made, which holds nothing
-/// yet, is this process's own.
-fn take_log(folder: &Folder) -> Result<()> {
-    let held = folder
-        .file(LOG, How::Read)
-        .and_then(|f| f.metadata())
-        .is_ok_and(|m| m.len() > 0);
-    if held {
-        let _ = folder.rename(LOG, PREVIOUS_LOG);
-    }
-    let file = folder
-        .file(LOG, How::Append)
-        .with_context(|| format!("opening {}", folder.path().join(LOG).display()))?;
-    nix::unistd::dup2_stdout(&file).context("sending the host process's output to its log")?;
-    nix::unistd::dup2_stderr(&file).context("sending the host process's output to its log")?;
-    Ok(())
 }
 
 /// The host's settings as the host process holds them, and a change being
@@ -2127,6 +2106,7 @@ async fn start_afresh(
         .leave(finishing, tasks::FINISH_FOR)
         .await;
     flush(telemetry);
+    own_log::settle();
     // Every task has had its last round: each drive's store it opened is
     // shut before the image is replaced, so the newer sluice finds every
     // event committed. A start that fails opens each again at its
@@ -2405,7 +2385,7 @@ async fn serve(
                 match accepted {
                     Ok((stream, _)) => connect(hosting, stream, by, None),
                     Err(e) => {
-                        log(&format!("sluice host: accepting: {e}"));
+                        log_again(&format!("sluice host: accepting: {e}"));
                         // Out of descriptors, say: not asked again at once.
                         tokio::time::sleep(ACCEPTS_AGAIN).await;
                     }
@@ -2531,6 +2511,7 @@ async fn serve(
             }
             _ = backstop.tick() => {
                 count(&EDGE.timers);
+                own_log::tick();
                 // The minute's backstop: what no event reported.
                 if hosting.folder_gone() {
                     log("sluice host: its state folder is gone; it ends");
@@ -2828,7 +2809,7 @@ fn connect(
     hosting.connected.spawn(move |_| async move {
         let (_open, _turn) = (open, turn);
         if let Err(e) = answer(&held, stream, by, asking).await {
-            log(&format!("sluice host: a connection: {e:#}"));
+            log_again(&format!("sluice host: a connection: {e:#}"));
         }
     });
 }
@@ -2846,7 +2827,7 @@ fn send_room(
     let (running, allocation, waits) = {
         let mut room = hosting.room.lock();
         let running = room.running_by_branch().unwrap_or_else(|e| {
-            log(&format!("sluice host: counting the room by branch: {e:#}"));
+            log_again(&format!("sluice host: counting the room by branch: {e:#}"));
             Default::default()
         });
         (running, room.allocation(), room.waits())
@@ -2889,7 +2870,7 @@ fn name_of(hosting: &Hosting, repository: &Path) -> Option<String> {
     match bound {
         Ok(b) => Some(b.peer().repository),
         Err(e) => {
-            log(&format!(
+            log_again(&format!(
                 "sluice host: naming {} for its metrics: {e:#}",
                 repository.display()
             ));
@@ -3019,10 +3000,18 @@ async fn answer(
     };
     let request = match request_of(&line, &hello.naming(), &hosting.named.naming()) {
         Ok(r) => r,
-        Err(words) => return send(&mut writer, &Answer::Error(words)).await,
+        Err(words) => {
+            // The line can hold variables of the client's environment.
+            log_again(&format!(
+                "sluice host: {} asked what this host process does not know",
+                hello.naming()
+            ));
+            return send(&mut writer, &Answer::Error(words)).await;
+        }
     };
     // Before anything else is made of it: a run reaches the hook's socket.
     if let Some(why) = socket.refuses(&request) {
+        log_again(&format!("sluice host: refused {}: {why}", request.said()));
         return send(&mut writer, &Answer::Error(why.into())).await;
     }
     // A submitter's claim and its release are answered before any read or
@@ -3128,11 +3117,15 @@ async fn answer(
             .connected
             .core_caught(move |_| guarded(&state, asked, claim))
             .await
-            .unwrap_or_else(|panicked| protocol::Output {
-                stdout: String::new(),
-                stderr: vec![format!("sluice host: the read ended: {panicked}")],
-                code: 3,
-                pass: None,
+            .unwrap_or_else(|panicked| {
+                let words = format!("sluice host: the read ended: {panicked}");
+                log_again(&words);
+                protocol::Output {
+                    stdout: String::new(),
+                    stderr: vec![words],
+                    code: 3,
+                    pass: None,
+                }
             });
         return send(&mut writer, &Answer::Output(output)).await;
     }
@@ -3166,6 +3159,7 @@ async fn answer(
     if changes::is_change(&request) {
         return changes::answer_on(hosting, request, &kernel, &mut writer).await;
     }
+    let said = request.said();
     match request {
         // Answered above.
         Request::Status { .. }
@@ -3230,13 +3224,13 @@ async fn answer(
             // A follower names its folder.
             let repository = match reads::resolved(hosting, &folder).await {
                 Ok(r) => r,
-                Err(words) => return send(&mut writer, &Answer::Error(words)).await,
+                Err(words) => return send(&mut writer, &refused(&said, words)).await,
             };
             note(hosting, &repository);
             let at = at.and_then(|at| at.parse::<chrono::DateTime<chrono::Utc>>().ok());
             let answer = match hosting.tasks.handle(&repository).pass(at).await {
                 Ok(report) => Answer::Pass(report),
-                Err(e) => Answer::Error(e),
+                Err(e) => refused(&said, e),
             };
             send(&mut writer, &answer).await
         }
@@ -3244,12 +3238,12 @@ async fn answer(
             // `sluice step` names its folder.
             let repository = match reads::resolved(hosting, &folder).await {
                 Ok(r) => r,
-                Err(words) => return send(&mut writer, &Answer::Error(words)).await,
+                Err(words) => return send(&mut writer, &refused(&said, words)).await,
             };
             note(hosting, &repository);
             let answer = match hosting.tasks.handle(&repository).step(&branch).await {
                 Ok(doc) => Answer::Step(doc),
-                Err(e) => Answer::Error(e),
+                Err(e) => refused(&said, e),
             };
             send(&mut writer, &answer).await
         }
@@ -3266,7 +3260,7 @@ async fn answer(
                 .unwrap_or_else(|panicked| Err(anyhow::anyhow!("reading the results: {panicked}")));
             let answer = match results {
                 Ok(lines) => Answer::Results(String::from_utf8_lossy(&lines).into_owned()),
-                Err(e) => Answer::Error(format!("{e:#}")),
+                Err(e) => refused(&said, format!("{e:#}")),
             };
             send(&mut writer, &answer).await
         }
@@ -3283,7 +3277,7 @@ async fn answer(
                 .unwrap_or_else(|panicked| Err(anyhow::anyhow!("reading the results: {panicked}")));
             let answer = match measured {
                 Ok(m) => Answer::Measured(m),
-                Err(e) => Answer::Error(format!("{e:#}")),
+                Err(e) => refused(&said, format!("{e:#}")),
             };
             send(&mut writer, &answer).await
         }
@@ -3293,7 +3287,7 @@ async fn answer(
             // It hands over to no sluice older than the newest that
             // has run.
             if let Some(why) = refused_hand_over(&hosting.folder, &hosting.named, &hello) {
-                log(&format!(
+                log_again(&format!(
                     "sluice {}: warning: {why}",
                     if hosting.named.daemon {
                         "daemon"
@@ -3313,6 +3307,13 @@ async fn answer(
     }
 }
 
+/// The answer to a request that failed, `said` as the log names it, for
+/// `words`, said on the host's log.
+fn refused(said: &str, words: String) -> Answer {
+    log_again(&format!("sluice host: {said} failed: {words}"));
+    Answer::Error(words)
+}
+
 /// The answer to a claim or its release, `ok` where it was taken, said on
 /// the host's log as `taken` gives it, or its refusal's words, said there
 /// too.
@@ -3326,7 +3327,7 @@ fn claimed_answer(
             Answer::Ok
         }
         Err(words) => {
-            log(&format!("sluice host: {words}"));
+            log_again(&format!("sluice host: {words}"));
             Answer::Error(words)
         }
     }
@@ -3426,7 +3427,13 @@ impl subscription::Serves for Subscribed {
             doc["gone"] = true.into();
             doc
         };
-        let repository = resolved.map_err(|words| gone(&words))?;
+        let repository = resolved.map_err(|words| {
+            log_again(&format!(
+                "sluice host: {} is not followed: {words}",
+                folder.display()
+            ));
+            gone(&words)
+        })?;
         // A watch is a read: it notes nothing, and a repository no change
         // noted is read by looks alone
         // (`a-read-of-sluice-changes-nothing`). A wait and `sluice run`
@@ -3597,7 +3604,7 @@ pub(crate) fn note(hosting: &Hosting, repository: &Path) {
     // before the index's own event would come is read all the same.
     watch_files(hosting, repository);
     if let Err(e) = hosting.index().note(repository) {
-        log(&format!(
+        log_again(&format!(
             "sluice host: noting {} in the index: {e:#}",
             repository.display()
         ));

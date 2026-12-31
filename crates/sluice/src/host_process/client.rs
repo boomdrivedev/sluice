@@ -5,8 +5,8 @@
 //! (`the-service-manager-starts-each-resident@d0e66e466414`). Otherwise it
 //! takes `host/start.lock`, tries once more, and starts the process through
 //! process-wrap in a session of its own, working in `/`, reading nothing, its
-//! output in `host/log` and the previous process's kept as `log.1`, with the
-//! host's own environment. It waits up to ten seconds for it to answer, and
+//! output in `host/log`, after the previous process's, with the host's own
+//! environment. It waits up to ten seconds for it to answer, and
 //! otherwise fails naming the log. Ten commands at once take the start lock in
 //! turn: the first starts the process, and the others find it answering. A
 //! command newer than the process that answers has it hand over once; an older
@@ -683,8 +683,8 @@ impl Client {
         if let Some(why) = self.paths.refused_start(&self.hello()) {
             bail!(why);
         }
-        // The process keeps the log before its own as `log.1` once it holds
-        // its lock; what it says before that goes to the last one's.
+        // The process writes after the last one's lines, and turns the log
+        // over once it holds its lock where it is too big.
         let log = self.paths.log();
         let out = OpenOptions::new()
             .create(true)

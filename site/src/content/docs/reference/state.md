@@ -160,9 +160,9 @@ every repository on the host and never pushed:
                        drained only where the file names this boot, and
                        removes it otherwise, as after a stop, a kill or a
                        restart of the machine
-  host/log             what the host process says: its passes, the branches
-                       it passed by, its warnings; the process before's kept
-                       as host/log.1
+  host/log             what the host process says ([below](#the-hosts-log)).
+                       It is turned over at 16 MiB, and the four before it
+                       are kept as host/log.1, the newest, to host/log.4
   host/files/<digest>.d/
                        what a failed run printed: run.out, the whole of it, and
                        beside it <task>.log, what each failed test printed of
@@ -1102,6 +1102,39 @@ from `pull/<n>` with `head` the branch.
 
 A withdrawn submission has `"withdrawn": { "by": "operator", "at":
 "2026-10-11T09:30:02Z" }`: who withdrew it, and when.
+
+## The host's log
+
+`host/log` is the host process's own log. It holds one line for each of
+these, with its time:
+
+- a start and an end of the process, a start with its version
+- a change that a command asked for, and a command that it runs
+- a refusal and a failure, with the reason
+- a read that took ten seconds or more, with how long it took
+
+A read that is answered well is no line. A failure, a refusal or a slow
+read that comes again the same way is one line, then a count each hour
+while it goes on:
+
+```text
+2026-12-29T09:14:02Z sluice host: /w/app/.git: read {"ask":"overview","folder":"/w/app"} failed, exit 3: sluice: …
+2026-12-29T10:14:31Z sluice host: /w/app/.git: read {"ask":"overview","folder":"/w/app"} failed, exit 3: sluice: … (again 412 times since 2026-12-29T09:14:02Z)
+```
+
+No line names a variable of the caller's environment or an argument of the
+command that `sluice exec` runs, and what reads as a secret is taken out.
+
+At 16 MiB the log becomes `host/log.1`, each one before it moves on by one,
+and `host/log.4` is the oldest that's kept. A log that's bigger than that
+when the process starts is turned over then, whole. Neither number is a
+setting.
+
+Before `sluice daemon` holds the host, what it says goes where its service
+manager sends it. On a Mac that's `~/Library/Logs/sluice-daemon.log`, which
+the daemon turns over in the same way as it starts: it copies the file to
+`sluice-daemon.log.1` and empties it in place, since launchd holds it. On
+NixOS it's the user's journal, which systemd keeps to its own size.
 
 ## The log
 

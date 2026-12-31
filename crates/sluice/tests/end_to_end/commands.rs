@@ -1031,7 +1031,8 @@ mod previews {
 
     /// `sluice previews`' main path against the real `sluice host`: with a
     /// preview of `main` up, `sluice previews --json` prints it as `sluice
-    /// host` answers it, which its log names, and exits 0.
+    /// host` answers it, which its log does not name, as a read that is
+    /// answered well, and exits 0.
     #[test]
     fn the_previews_are_answered_by_sluice_host() {
         crate::support::in_kit(|kit| {
@@ -1055,11 +1056,8 @@ mod previews {
                 serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
             assert_eq!(listed[0]["name"], name.as_str(), "{listed}");
             let log = std::fs::read_to_string(d.state.join("sluice/host/log")).unwrap_or_default();
-            assert!(
-                log.lines()
-                    .any(|l| l.contains(": change {") && l.contains("\"ask\":\"previews\"")),
-                "{log}"
-            );
+            assert!(log.contains(" started, pid "), "{log}");
+            assert!(!log.contains("\"ask\":\"previews\""), "{log}");
             let out = d.output(command(&d, &engine, &["release", &name]));
             assert!(out.status.success(), "{}", text(&out));
         });
@@ -2012,6 +2010,95 @@ mod overview {
             assert!(status.success(), "{status}: {errors}");
             let log = std::fs::read_to_string(d.state.join("sluice/host/log")).unwrap_or_default();
             assert!(!log.contains("a connection:"), "{log}");
+        });
+    }
+
+    /// The daemon's own log: an overview that is answered is no line of it,
+    /// one that fails the same way five times is one line with its reason
+    /// and, as the daemon ends, a count, and no line holds a variable of the
+    /// asker's environment.
+    #[test]
+    fn a_daemons_log_holds_no_line_for_a_read_that_is_answered() {
+        use sluice::host_process::protocol::{Answer, Request};
+
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "e2e-own-log", MAIN);
+            let _daemon = d.daemon(d.repo.dir());
+            let client = d.client(d.repo.dir());
+            let token = "a-token-of-the-tests-own";
+            let ask = |request: &Request| {
+                let mut c = client.answering().unwrap().expect("the daemon answers");
+                match c.ask(request).unwrap() {
+                    Answer::Output(output) => output.code,
+                    other => panic!("{other:?}"),
+                }
+            };
+            let caller = || {
+                [("GH_TOKEN".to_string(), token.to_string())]
+                    .into_iter()
+                    .collect()
+            };
+            let overview = |folder: &Path| Request::Overview {
+                folder: folder.to_path_buf(),
+                caller: caller(),
+                json: true,
+            };
+            let nowhere = support::folder(&kit, "e2e-own-log-nowhere");
+            for _ in 0..5 {
+                assert_eq!(ask(&overview(d.repo.dir())), 0);
+                assert_eq!(ask(&overview(&nowhere)), 3);
+            }
+            ask(&Request::ForgeCheck {
+                folder: d.repo.dir().to_path_buf(),
+                caller: caller(),
+                branch: None,
+                json: true,
+            });
+            crate::resident::stopped(&d);
+
+            let log = std::fs::read_to_string(d.state.join("sluice/host/log")).unwrap();
+            assert!(
+                log.contains("sluice daemon ") && log.contains(" started, pid "),
+                "{log}"
+            );
+            assert!(log.contains(" ends\n"), "{log}");
+            let reads: Vec<&str> = log.lines().filter(|l| l.contains("overview")).collect();
+            assert_eq!(reads.len(), 2, "{log}");
+            assert!(
+                reads.iter().all(|l| l.contains("failed, exit 3: ")),
+                "{log}"
+            );
+            assert!(reads[1].contains("(again 4 times since "), "{log}");
+            assert!(!log.contains(token) && !log.contains("\"caller\""), "{log}");
+        });
+    }
+
+    /// A daemon that finds its log too big already turns it over as it
+    /// starts and deletes none of it; one that is small it writes on in.
+    #[test]
+    fn a_log_that_is_too_big_is_turned_over_at_the_next_start() {
+        use sluice::host_process::own_log::TURNS_AT;
+
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "e2e-big-log", MAIN);
+            let host = d.state.join("sluice/host");
+            std::fs::create_dir_all(&host).unwrap();
+            let mut big = File::create(host.join("log")).unwrap();
+            big.write_all(b"the first line\n").unwrap();
+            big.set_len(TURNS_AT + 1).unwrap();
+            for starts in 1..=2 {
+                let _daemon = d.daemon(d.repo.dir());
+                crate::resident::stopped(&d);
+                let log = std::fs::read_to_string(host.join("log")).unwrap();
+                assert_eq!(log.matches(" started, pid ").count(), starts, "{log}");
+                assert!(!log.contains("the first line"), "{log}");
+                let mut kept = File::open(host.join("log.1")).unwrap();
+                assert_eq!(kept.metadata().unwrap().len(), TURNS_AT + 1);
+                let mut first = [0; 15];
+                kept.read_exact(&mut first).unwrap();
+                assert_eq!(&first, b"the first line\n");
+                assert!(!host.join("log.2").exists());
+            }
         });
     }
 }

@@ -221,7 +221,9 @@ impl Doors {
         self.tasks.spawn(move |stop| async move {
             let listener = match UnixListener::from_std(listener) {
                 Ok(listener) => listener,
-                Err(e) => return super::log(&format!("sluice host: serving a run's door: {e}")),
+                Err(e) => {
+                    return super::log_again(&format!("sluice host: serving a run's door: {e}"))
+                }
             };
             let turns = Arc::new(Semaphore::new(AT_ONCE));
             loop {
@@ -246,7 +248,7 @@ impl Doors {
                         }
                     }
                     Err(e) => {
-                        super::log(&format!("sluice host: accepting at a run's door: {e}"));
+                        super::log_again(&format!("sluice host: accepting at a run's door: {e}"));
                         // Out of descriptors, say: not asked again at once.
                         tokio::time::sleep(super::ACCEPTS_AGAIN).await;
                     }
@@ -260,7 +262,7 @@ impl Doors {
     /// and each write of its git to a branch is refused.
     pub fn opened(&self, dir: &Path) -> Option<Door> {
         self.open(dir).unwrap_or_else(|e| {
-            super::log(&format!(
+            super::log_again(&format!(
                 "sluice host: warning: the door of {} is not open, so its git writes to no \
                  branch: {e:#}",
                 dir.display()
@@ -295,7 +297,7 @@ impl Doors {
         }
         match live() {
             Ok(live) => kept.retain(|dir, _| live.contains(dir)),
-            Err(e) => super::log(&format!("sluice host: reading the runs that go on: {e:#}")),
+            Err(e) => super::log_again(&format!("sluice host: reading the runs that go on: {e:#}")),
         }
     }
 

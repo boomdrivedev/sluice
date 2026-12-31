@@ -61,7 +61,7 @@ use notify_debouncer_full::notify::{Event, EventHandler, WatcherKind};
 use notify_debouncer_full::{new_debouncer_opt, DebounceEventResult, Debouncer, NoCache};
 use tokio::sync::mpsc;
 
-use super::log;
+use super::{log, log_again};
 
 /// How long the events of one burst are joined.
 pub const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -657,7 +657,7 @@ impl Watch {
             }
             Err(e) => {
                 if self.refused.insert(path.to_path_buf()) {
-                    log(&format!(
+                    log_again(&format!(
                         "sluice host: watching {}: {e}; the minute's backstop reads it",
                         path.display()
                     ));
@@ -684,7 +684,7 @@ impl Watch {
     /// The system would not start a stream, said once until each runs.
     fn stalls(&mut self, e: &notify::Error) {
         if !self.stalled {
-            log(&format!(
+            log_again(&format!(
                 "sluice host: the system would not start its watch of files ({e}); \
                  it starts it again in a second, then after twice as long each time"
             ));
