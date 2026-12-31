@@ -40,6 +40,12 @@ pub const TOOLCHAIN_UNKNOWN: &str = "What it printed is not shown, since the var
                                      toolchain gave it are not known, and they name secrets to \
                                      take out of it.";
 
+/// What is said in place of what else a run left, such as a test report,
+/// where its toolchain gave it variables that nothing here can name any more.
+pub const LEFT_UNKNOWN: &str = "what the run left is not shown, since the variables that its \
+                                toolchain gave it are not known, and they name secrets to take \
+                                out of it";
+
 /// The last line of an output that is kept as it was printed, since the
 /// variables that its run's toolchain gave it are not known. Each reader
 /// cuts an output at its start, so each finds it.
@@ -414,6 +420,23 @@ fn split(parts: Vec<Part>, found: impl Fn(&str) -> Vec<(Range<usize>, String)>) 
     out
 }
 
+/// `text` as `replaced` cleans it, or, where a control character splits a
+/// secret of it, the text without those characters, cleaned.
+fn whole_or_split(text: &str, replaced: impl Fn(&str) -> String) -> String {
+    let cleaned = replaced(text);
+    let bare = plain(text);
+    if bare == text {
+        return cleaned;
+    }
+    // From what was printed, not from `cleaned`, in which a part of a
+    // split secret can be gone and the rest no longer known.
+    let whole = replaced(&bare);
+    match whole == plain(&cleaned) {
+        true => cleaned,
+        false => whole,
+    }
+}
+
 /// What cleans a text of secrets.
 #[derive(Default)]
 pub struct Scrub {
@@ -586,21 +609,26 @@ impl Scrub {
         if text.contains(UNCLEANED) {
             return TOOLCHAIN_UNKNOWN.into();
         }
-        let cleaned = self.replaced(text);
-        let bare = plain(text);
-        if bare == text {
-            return cleaned;
-        }
-        // From what was printed, not from `cleaned`, in which a part of a
-        // split secret can be gone and the rest no longer known.
-        let whole = self.replaced(&bare);
-        match whole == plain(&cleaned) {
-            true => cleaned,
-            false => whole,
-        }
+        whole_or_split(text, |text| {
+            let text = self.taken_out(text);
+            match &self.shapes {
+                Some(shapes) => shapes.replace_all(&text, REDACTED).into_owned(),
+                None => text,
+            }
+        })
     }
 
-    fn replaced(&self, text: &str) -> String {
+    /// `name`, which a run gave a thing such as a test, with each known
+    /// secret replaced. Nothing of the secret is left in it, so the name is
+    /// one from run to run, also where each run is given another value. What
+    /// only looks like a secret stays, for [`sluice_core::told::name`], which
+    /// keeps two such names two.
+    pub fn scrub_name(&self, name: &str) -> String {
+        whole_or_split(name, |name| self.taken_out(name))
+    }
+
+    /// `text` with each secret that is known by its value replaced.
+    fn taken_out(&self, text: &str) -> String {
         // What leaves names no variable that a kept output names.
         let text = match &self.shapes {
             Some(_) => NAMED.replace_all(text, REDACTED),
@@ -624,11 +652,7 @@ impl Scrub {
                     .collect()
             });
         }
-        let text: String = parts.into_iter().map(Part::text).collect();
-        match &self.shapes {
-            Some(shapes) => shapes.replace_all(&text, REDACTED).into_owned(),
-            None => text,
-        }
+        parts.into_iter().map(Part::text).collect()
     }
 
     /// What stands in the place of a secret of the variable `name`.

@@ -68,6 +68,36 @@ test, and its outcome SHALL be the runner's.
 - **WHEN** `app:test` declares `a.xml` and `b.xml`, and its run ends after it wrote `a.xml` with a quarantined test failed
 - **THEN** its tests are unread, with `b.xml` in the reason, and `app:test` fails
 
+### Requirement: What is read of a report holds no secret
+
+A test's name, its class in it, and why a report was not read SHALL be
+cleaned, before any list, event, answer or log holds them, of each secret
+that the run's output is cleaned of
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`). `[redacted]`
+SHALL stand in its place, so a name is one from run to run, also where each
+run is given another value. Tests that differ in such a secret alone SHALL
+be one test, read as its worst.
+
+#### Scenario: A test named for a secret
+
+- **WHEN** two runs are each given another value of `APP_PASSWORD`, and a report of each gives the test `app::opens[<value>]` as flaky
+- **THEN** each result names `app::opens[[redacted]]` among its flaky tests (`a_name_holds_no_secret_that_its_run_was_given` and `two_names_that_a_secret_alone_parts_are_one_test` in `crates/sluice/src/profiles/moon/junit.rs`)
+
+#### Scenario: A report that does not parse
+
+- **WHEN** the words of why a report was not read quote a tag that holds a secret
+- **THEN** the result says why with `[redacted]` in its place (`why_a_report_is_unread_holds_no_secret`)
+
+### Requirement: A report whose secrets are not known is not read
+
+Where what `[tests] toolchain` gave a run is not known, its tests SHALL be
+unread, with that as why, so each failure of the task counts.
+
+#### Scenario: What the toolchain gave is not known
+
+- **WHEN** a run's folder does not hold what its toolchain gave it, and `app:test` wrote its report
+- **THEN** the result names no test and says why (`what_a_run_left_names_no_secret_it_was_given` in `crates/sluice/src/profiles/checks.rs`)
+
 ### Requirement: A result records its tests with its outcome
 
 A result that ran SHALL record the names of the tests its report gives
