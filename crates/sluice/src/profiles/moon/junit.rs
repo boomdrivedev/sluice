@@ -8,9 +8,15 @@
 //! `<error>` failed; one holding `<flakyFailure>` or `<flakyError>` and
 //! neither of those is flaky; one holding `<skipped>` is skipped; any other
 //! passed. A test named in two reports of one task, or twice in one, reads
-//! as its worst: failed, then flaky, then passed. A name that the store can
-//! not hold, such as one with a path of this computer in it, is changed here
-//! into the one that every list and event names ([`sluice_core::told::name`]).
+//! as its worst: failed, then flaky, then passed.
+//!
+//! Nothing else of a report is read, and what is read is cleaned here, before
+//! any list, event or answer holds it: of each secret that the run was given
+//! ([`Scrub::scrub_name`]), so tests that differ in such a secret alone are
+//! one test, and then of what the store can not hold, such as a path of this
+//! computer ([`sluice_core::told::name`])
+//! (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`). So are the
+//! words of why a report was not read, which can quote it.
 //!
 //! A report that does not parse, has a root other than `<testsuites>` or
 //! `<testsuite>`, or names more than [`MAX_FAILED`] failed tests leaves its
@@ -19,6 +25,8 @@
 use std::collections::BTreeMap;
 
 use sluice_seams::TaskTests;
+
+use crate::scrub::Scrub;
 
 /// The most failed tests a task's reports may name and be read: the bound
 /// keeps a result small, and a run with more failures is not one a
@@ -34,12 +42,15 @@ enum State {
     Failed,
 }
 
-/// Read a task's reports, each `(path, content)`, together.
-pub fn read<'a>(reports: impl IntoIterator<Item = (&'a str, &'a str)>) -> TaskTests {
+/// Read a task's reports, each `(path, content)`, together, cleaned by
+/// `scrub`, which knows the secrets that their run was given.
+pub fn read<'a>(reports: impl IntoIterator<Item = (&'a str, &'a str)>, scrub: &Scrub) -> TaskTests {
     let mut tests = BTreeMap::new();
     for (path, content) in reports {
-        if let Err(why) = read_one(path, content, &mut tests) {
-            return TaskTests::Unread { why };
+        if let Err(why) = read_one(path, content, scrub, &mut tests) {
+            return TaskTests::Unread {
+                why: scrub.scrub(&why),
+            };
         }
     }
     let mut read = (Vec::new(), Vec::new(), Vec::new());
@@ -67,7 +78,12 @@ pub fn read<'a>(reports: impl IntoIterator<Item = (&'a str, &'a str)>) -> TaskTe
 }
 
 /// Add each test of one report to `tests`, each at its worst.
-fn read_one(path: &str, content: &str, tests: &mut BTreeMap<String, State>) -> Result<(), String> {
+fn read_one(
+    path: &str,
+    content: &str,
+    scrub: &Scrub,
+    tests: &mut BTreeMap<String, State>,
+) -> Result<(), String> {
     let doc = roxmltree::Document::parse(content)
         .map_err(|e| format!("{path} does not parse as XML: {e}"))?;
     let root = doc.root_element().tag_name().name();
@@ -99,7 +115,7 @@ fn read_one(path: &str, content: &str, tests: &mut BTreeMap<String, State>) -> R
         } else {
             State::Passed
         };
-        let name = sluice_core::told::name(&name);
+        let name = sluice_core::told::name(&scrub.scrub_name(&name));
         let at = tests.entry(name).or_insert(state);
         *at = (*at).max(state);
     }
@@ -123,7 +139,16 @@ mod tests {
 
     fn read_of(cases: &str) -> TaskTests {
         let report = suite(cases);
-        read([("app/target/junit/app.xml", report.as_str())])
+        read(
+            [("app/target/junit/app.xml", report.as_str())],
+            &Scrub::shapes(),
+        )
+    }
+
+    /// What cleans the reports of a run that was given `value` as a secret.
+    fn given(value: &str) -> Scrub {
+        let given = [("APP_PASSWORD".to_string(), value.to_string())];
+        Scrub::with(std::iter::empty(), given.into_iter())
     }
 
     fn of(failed: &[&str], flaky: &[&str], passed: &[&str]) -> TaskTests {
@@ -174,6 +199,65 @@ mod tests {
         let listed = sluice_core::told::name(raw);
         assert!(listed.contains("<path>"), "{listed}");
         assert_eq!(failure, of(&[&listed], &[], &[]));
+    }
+
+    /// A test named for a secret that its run was given is in every list
+    /// without it, in its class too, and has one name in each run, also where
+    /// each run is given another value: the digest that ends a changed name
+    /// is of the name without it.
+    #[test]
+    fn a_name_holds_no_secret_that_its_run_was_given() {
+        let named = |value: &str| {
+            let report = suite(&format!(
+                r#"<testcase classname="app::{value}" name="logs_in"><failure/></testcase>
+                   <testcase classname="app" name="opens[{value}]"><flakyFailure/></testcase>
+                   <testcase classname="app" name="reads[/Users/ann/x.csv {value}]"/>"#
+            ));
+            read([("app.xml", report.as_str())], &given(value))
+        };
+        let first = named("made-up-by-this-test");
+        let path = sluice_core::told::name("app::reads[/Users/ann/x.csv [redacted]]");
+        assert_eq!(
+            first,
+            of(
+                &["app::[redacted]::logs_in"],
+                &["app::opens[[redacted]]"],
+                &[&path]
+            )
+        );
+        assert_eq!(named("another-made-up-value"), first);
+    }
+
+    /// Tests that differ in a secret alone are one test, which reads as its
+    /// worst.
+    #[test]
+    fn two_names_that_a_secret_alone_parts_are_one_test() {
+        let report = suite(
+            r#"<testcase classname="app" name="opens[made-up-one]"/>
+               <testcase classname="app" name="opens[made-up-two]"><failure/></testcase>"#,
+        );
+        let env = [("A_TOKEN", "made-up-one"), ("B_TOKEN", "made-up-two")];
+        let env = env.map(|(k, v)| (k.to_string(), v.to_string()));
+        let scrub = Scrub::with(std::iter::empty(), env.into_iter());
+        let tests = read([("app.xml", report.as_str())], &scrub);
+        assert_eq!(tests, of(&["app::opens[[redacted]]"], &[], &[]));
+    }
+
+    /// Why a report was not read quotes no secret of the run's.
+    #[test]
+    fn why_a_report_is_unread_holds_no_secret() {
+        let value = "made-up-by-this-test";
+        for report in [
+            format!("<{value}/>"),
+            format!("<testsuites><a></{value}></testsuites>"),
+        ] {
+            match read([("app.xml", report.as_str())], &given(value)) {
+                TaskTests::Unread { why } => {
+                    assert!(why.contains("app.xml") && !why.contains(value), "{why}")
+                }
+                read => panic!("{read:?}"),
+            }
+        }
     }
 
     /// A case holding a `<failure>`, with its retries' `<rerunFailure>`s, or
@@ -248,12 +332,18 @@ mod tests {
                <testcase classname="app" name="c"/>
                <testcase classname="app" name="d"/>"#,
         );
-        let tests = read([("one.xml", first.as_str()), ("two.xml", second.as_str())]);
+        let tests = read(
+            [("one.xml", first.as_str()), ("two.xml", second.as_str())],
+            &Scrub::shapes(),
+        );
         assert_eq!(tests, of(&["app::b"], &["app::a", "app::c"], &["app::d"]));
         let single = suite(r#"<testsuite name="app"><testcase name="x"/></testsuite>"#);
         let root = r#"<testsuite name="app"><testcase name="y"><failure/></testcase></testsuite>"#;
         assert_eq!(
-            read([("a.xml", single.as_str()), ("b.xml", root)]),
+            read(
+                [("a.xml", single.as_str()), ("b.xml", root)],
+                &Scrub::shapes()
+            ),
             of(&["y"], &[], &["x"])
         );
     }
@@ -264,7 +354,10 @@ mod tests {
     fn a_file_that_is_not_junit_is_unread() {
         let good = suite(r#"<testcase classname="app" name="a"><failure/></testcase>"#);
         let other = r#"<?xml version="1.0"?><coverage line-rate="0.9"/>"#;
-        match read([("app.xml", good.as_str()), ("cov.xml", other)]) {
+        match read(
+            [("app.xml", good.as_str()), ("cov.xml", other)],
+            &Scrub::shapes(),
+        ) {
             TaskTests::Unread { why } => {
                 assert!(
                     why.contains("cov.xml") && why.contains("<coverage>"),
@@ -273,7 +366,10 @@ mod tests {
             }
             read => panic!("{read:?}"),
         }
-        match read([("app.xml", "<testsuites><testcase></testsuites>")]) {
+        match read(
+            [("app.xml", "<testsuites><testcase></testsuites>")],
+            &Scrub::shapes(),
+        ) {
             TaskTests::Unread { why } => {
                 assert!(why.starts_with("app.xml does not parse as XML"), "{why}")
             }
