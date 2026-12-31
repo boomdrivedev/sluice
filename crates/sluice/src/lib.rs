@@ -3974,7 +3974,8 @@ fn refusal(
 }
 
 /// Say a refused submit's `text`, or with `json` its document, which holds
-/// each thing the settings check refused under `settings`.
+/// each thing the settings check refused under `settings`, and each take
+/// under test that it was refused for under `takes`.
 fn tell_refusal(
     out: &mut dyn Write,
     json: bool,
@@ -3989,8 +3990,21 @@ fn tell_refusal(
             doc["error"]["settings"] = serde_json::json!(refusals);
             Ok(writeln!(out, "{}", crate::json::line(&doc))?)
         }
+        SubmitRefusal::TakeOpen { takes, .. } if json => {
+            let mut doc = told::document(Kind::Refused, text, &next);
+            doc["error"]["takes"] = takes.iter().map(take_json).collect();
+            Ok(writeln!(out, "{}", crate::json::line(&doc))?)
+        }
         _ => told::tell(out, json, Kind::Refused, text, &next),
     }
+}
+
+/// A take under test as the error document gives it: its number, and its
+/// state in the word that `sluice status` gives it. No other refusal gives
+/// one, so a program reads from it that the same submit is taken later
+/// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`).
+fn take_json(take: &sluice_core::takes::OpenTake) -> serde_json::Value {
+    serde_json::json!({ "number": take.id, "state": take.state.word() })
 }
 
 /// The commands that move a refused submit on.
@@ -4503,6 +4517,8 @@ fn refused_group(
     let (mut texts, mut next, mut worktrees) = (Vec::new(), Vec::new(), Vec::new());
     // What the settings check refused, each with its worktree.
     let mut settings = Vec::new();
+    // The takes under test that it was refused for, each with its worktree.
+    let mut takes = Vec::new();
     for (w, r) in refused {
         let named = match req.heads.iter().find(|h| h.name() == w) {
             Some(h) => head_name(s, h),
@@ -4532,6 +4548,13 @@ fn refused_group(
                 settings.push(one);
             }
         }
+        if let SubmitRefusal::TakeOpen { takes: open, .. } = r {
+            for take in open {
+                let mut one = take_json(take);
+                one["worktree"] = serde_json::json!(w);
+                takes.push(one);
+            }
+        }
     }
     if json {
         let message: Vec<&str> = texts
@@ -4542,6 +4565,9 @@ fn refused_group(
         doc["error"]["worktrees"] = serde_json::json!(worktrees);
         if !settings.is_empty() {
             doc["error"]["settings"] = settings.into();
+        }
+        if !takes.is_empty() {
+            doc["error"]["takes"] = takes.into();
         }
         writeln!(out, "{}", crate::json::line(&doc))?;
     } else {

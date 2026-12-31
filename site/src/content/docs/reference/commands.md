@@ -2034,6 +2034,30 @@ $ sluice submit main --head bolt/x
 refused: bolt/x takes main in as #5, testing: a submission of bolt/x to main is taken once #5 is decided
 ```
 
+With `--json`, the error document names each such take under
+`error.takes`:
+
+```json
+{
+  "error": {
+    "kind": "refused",
+    "message": "bolt/x takes main in as #5, testing: a submission of bolt/x to main is taken once #5 is decided",
+    "next": ["sluice wait 5 --branch bolt/x", "sluice status bolt/x"],
+    "takes": [{ "number": 5, "state": "testing" }]
+  }
+}
+```
+
+| Key of a take | What it holds |
+|---|---|
+| `number` | its number on the branch |
+| `state` | its state, in the word that `sluice status` gives it |
+| `worktree` | in an act of several alone: the worktree or the branch that was refused for it |
+
+No other refusal has `takes`, so a program that finds it knows that the
+same submit is taken later, and reads no sentence for it. Its `kind`
+and its exit code are those of any refusal.
+
 The same submit is taken once the take is decided: landed, conflicting,
 blamed or withdrawn. `sluice wait 5 --branch bolt/x` follows the take
 until then. A submission that replaces the branch's own one already in
@@ -3675,6 +3699,11 @@ JSON on stdout, one document in place of the one it would have printed:
 
 The cause of an exit `3` is on stderr as well. `next` holds the commands
 that move it on, and is empty when there are none.
+
+A `refused` submission of a branch to its base, while a take of the base
+into the branch is under test, also has [`takes`](#sluice-branch): the same
+submit is taken once they are decided. An error can hold more keys than a
+reader knows, and the reader passes over them.
 
 An `unanswered` error also names the `ref` that was pushed to and the
 `head` that the remote may hold there:

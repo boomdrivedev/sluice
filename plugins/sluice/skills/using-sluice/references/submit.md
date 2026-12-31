@@ -109,6 +109,10 @@ on is `sluice wait <id> --branch <branch>` (`sluice wait 5 --branch bolt/x`),
 then the same submit again. A submission that replaces the branch's own one
 already in the base's queue is taken: the take waits behind it.
 
+`--json` lists each such take under `error.takes`, with its `number` and its
+`state`. No other refusal has `takes`: where it's there, the answer is "not
+yet", and the same submit is taken once the takes are decided.
+
 ## Refused: the branch is over
 
 ```
