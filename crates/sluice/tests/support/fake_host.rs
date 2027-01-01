@@ -42,6 +42,9 @@ pub struct FakeHost {
     /// What still runs in each worktree, as a test sets it: what
     /// `Host::standing_in` gives. None until a test sets one.
     pub standing: Vec<sluice::runs::left::Running>,
+    /// Why the system gives no home for this host's account, as a test sets
+    /// it: what `Host::no_account_home` gives.
+    pub no_account_home: Option<String>,
 }
 
 impl FakeHost {
@@ -56,6 +59,7 @@ impl FakeHost {
             peer: sluice_core::Peer::default(),
             copies: Vec::new(),
             standing: Vec::new(),
+            no_account_home: None,
         }
     }
 }
@@ -509,6 +513,10 @@ impl Drop for FakeHolding<'_> {
 impl sluice::exec::Host for FakeHost {
     fn reserved(&self) -> usize {
         self.reserved
+    }
+
+    fn no_account_home(&self) -> Option<String> {
+        self.no_account_home.clone()
     }
 
     /// The tests' host runs a command's programs as a process of its own

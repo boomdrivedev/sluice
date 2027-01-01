@@ -358,12 +358,13 @@ mod tests {
         let kept = Kept::here(
             &crate::instance::Instance {
                 credentials: crate::instance::Credentials {
-                    deny: vec![vec!["/keys/deploy".into()]],
+                    deny: vec![std::path::PathBuf::from("/keys/deploy").into()],
                     give: Vec::new(),
                 },
                 ..crate::instance::Instance::from_file(None, 4).unwrap()
             },
             std::path::Path::new("/repo/.git"),
+            &std::collections::BTreeMap::new(),
         );
         let write = refusal("tool", "file-write-create", "/elsewhere/x");
         let reads = [

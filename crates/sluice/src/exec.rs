@@ -36,6 +36,12 @@ pub trait Host {
     /// The part of the bound session runs never use, kept for
     /// submissions' runs.
     fn reserved(&self) -> usize;
+    /// Why the system gives no home for the account that sluice runs as, so
+    /// its credentials there may not be kept from a check; `None` where it
+    /// gives one.
+    fn no_account_home(&self) -> Option<String> {
+        None
+    }
     /// The child call a command's own programs run through: `sluice
     /// host`'s, where every command but a pool's job runs.
     fn programs(&self) -> anyhow::Result<crate::programs::Programs>;

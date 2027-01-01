@@ -1292,6 +1292,35 @@ fn a_submit_refused_by_the_settings_check_names_the_entry() {
     assert_eq!(error["settings"], serde_json::json!(each));
 }
 
+/// Where the system gives no home for the account that sluice runs as, a
+/// status warns of it, with a branch and without, as text and as JSON; and
+/// where it gives one, none does.
+#[test]
+fn a_status_says_that_the_system_gives_no_home_for_the_account() {
+    let f = setup();
+    let status = |why: Option<&str>, args: &[&str]| {
+        let host = support::FakeHost {
+            no_account_home: why.map(String::from),
+            ..support::FakeHost::new(f.world.clone(), 0)
+        };
+        let cli = Cli::try_parse_from([&["sluice", "status"], args].concat()).unwrap();
+        let (mut out, pause) = (Vec::new(), Rounds(Cell::new(0)));
+        let code = run(cli, f.seams(), &host, &(), &(), &f.clock, &pause, &mut out).unwrap();
+        assert_eq!(code, 0, "{args:?}");
+        String::from_utf8(out).unwrap()
+    };
+    const WHY: &str = "no record of the account";
+    for target in [&[][..], &[BRANCH]] {
+        let text = status(Some(WHY), target);
+        let warns = format!("warning: {WHY}");
+        assert!(text.lines().any(|l| l == warns), "{target:?}: {text}");
+        assert!(!status(None, target).contains(WHY));
+        let json = status(Some(WHY), &[target, &["--json"]].concat());
+        let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(doc["warnings"], serde_json::json!([WHY]), "{json}");
+    }
+}
+
 /// satisfies: settings-check, "At the submit", "As JSON", "What mends it" and
 /// "A line that differs": a submit whose `sluice-pr.yml` has a line changed
 /// by hand exits 2, its line naming the file, the version of the sluice that

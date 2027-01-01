@@ -320,11 +320,17 @@ The computer's own settings add folders and files of its own, and give one
 repository's tests a credential that was made for them:
 [`[credentials]`](#credentials). Nothing is ever taken off the list.
 
-A sluice can be started with another `HOME` than that of the account it runs
-as. Each place under `~/`, of the list and of `deny`, is then closed in both
-homes. sluice takes the account's from the system's own record of it, such as
-`/etc/passwd`, never from a variable. An account that the system has no record
-of has the one home.
+sluice, the command that asks for a test and the account they run as can each
+have a home of its own. Each place under `~/`, of the list and of `deny`, is
+closed in all of them. sluice takes the account's home from the system's own
+record of users, such as `/etc/passwd`, never from a variable. Where that
+record gives none, tests still run, and `sluice status` warns that only the
+other homes are covered. The release's Linux builds read `/etc/passwd` and ask
+`nscd`, so an account that only a directory service knows can have no home
+there.
+
+So a test that uses ssh, which looks in the account's home whatever `HOME`
+says, finds no key, no settings and no `known_hosts` there.
 
 On macOS, a test that reaches for one gets the system's refusal, and
 sluice says so beside its fail, by the credential's name and never its
@@ -2282,7 +2288,7 @@ No test on the host reaches what is on
 
 | key | values | meaning |
 |---|---|---|
-| `deny` | a list of paths | Files and folders that no test reaches either, each an absolute path or one under `~/`, which is closed in [both homes](#what-no-test-may-reach) where sluice has two. Unset, none. |
+| `deny` | a list of paths | Files and folders that no test reaches either, each an absolute path or one under `~/`, which is closed in [each home](#what-no-test-may-reach). Unset, none. |
 
 A folder in `deny` closes the unix sockets in it too, under any executor.
 So a tool of yours that takes orders on a socket in its state folder is
@@ -2316,7 +2322,9 @@ they can any other file of the host.
 sluice refuses a `deny` that holds the whole home. It refuses a `file`
 that lies in its own list or in `deny`, or that holds anything on them, so
 nothing here opens one. It refuses a `variable` that sluice or a
-[`[[caches]]`](#caches) sets.
+[`[[caches]]`](#caches) sets. A run is refused
+too, with the same reason, where the home of the command that asks for it is
+what a `deny` holds, or where the given `file` is kept in that home.
 
 ### `[aws]`
 

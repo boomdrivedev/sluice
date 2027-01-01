@@ -2800,17 +2800,21 @@ fn dispatch(
             let held = s.held()?;
             // The host's room, as the overview has it.
             let (room, process) = overview::room_and_process(&s, host, clock)?;
+            let warning = host.no_account_home();
             if json {
-                writeln!(
-                    out,
-                    "{}",
-                    crate::json::pretty(&serde_json::json!({
-                        "worktrees": sessions_json(&places, &held),
-                        "room": room,
-                        "host_process": process,
-                    }))?
-                )?;
+                let mut doc = serde_json::json!({
+                    "worktrees": sessions_json(&places, &held),
+                    "room": room,
+                    "host_process": process,
+                });
+                if let Some(w) = warning {
+                    doc["warnings"] = serde_json::json!([w]);
+                }
+                writeln!(out, "{}", crate::json::pretty(&doc)?)?;
             } else {
+                if let Some(w) = warning {
+                    writeln!(out, "warning: {w}")?;
+                }
                 write_worktrees(&places, out)?;
                 write_held(&held, out)?;
                 if let Some(line) = overview::room_line(&room) {
@@ -2866,6 +2870,7 @@ fn dispatch(
                     let pusher = pushers.pusher(&branch)?;
                     let room = s.room(host.reserved())?;
                     let mut status = s.status(&branch)?;
+                    status.warnings.extend(host.no_account_home());
                     // Of the queue's faults, those it waits for, under its
                     // own line.
                     let faults = faults_of(&s, &sub);
@@ -2915,7 +2920,8 @@ fn dispatch(
                 }
             },
             Err(_) => {
-                let status = s.status(&target)?;
+                let mut status = s.status(&target)?;
+                status.warnings.extend(host.no_account_home());
                 if status.is_unknown() {
                     let known: Vec<String> =
                         s.overview(None)?.into_iter().map(|b| b.branch).collect();

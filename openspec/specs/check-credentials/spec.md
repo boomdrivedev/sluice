@@ -37,64 +37,99 @@ The refusal SHALL stand over all else that the run's profile opens.
   (`one_list_is_one_text_of_the_grant_wherever_the_home_is` in
   `crates/sluice/src/credentials.rs`)
 
-### Requirement: A place under the home is kept in the account's home too
+### Requirement: A place under the home is kept in each home
 
 Each place of the list, and of `[credentials] deny`, that is given by `~`
-SHALL be kept from every run in two homes: the one that sluice was started
-with, and that of the account that it runs as, whose rights its checks have.
-sluice SHALL read the second from the system's own record of the account,
-and from no variable. Where the two are one, or the system has no record of
-the account, the first SHALL stand alone.
+SHALL be kept from every run in three homes: the one that sluice was started
+with, the one that the run's checks get, of the command that asked for it,
+and that of the account, whose rights the checks have. The `DOCKER_CONFIG`
+of that command SHALL stand for `~/.docker` too. Each place is kept one by
+one, and no home as a whole.
 
-#### Scenario: A sluice with a home of its own
+#### Scenario: Three homes, one inside another
 
-- **WHEN** sluice is started with another home than its account's, and a
-  check in the sandbox, and one under the open executor, reads a file in
-  each place of the list and of `deny` in both homes
-- **THEN** the system refuses each, and the check reads any other file of
-  either home
-  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_either_home`
+- **WHEN** sluice is started with a home inside its account's, a command
+  with a third one asks for a check, in the sandbox and under the open
+  executor, and the check reads a file in each place in all three
+- **THEN** the system refuses each, the check reads any other file of each
+  home and writes in sluice's own where its executor lets it, and a refusal
+  is said by the credential's name
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_any_home`
   in `crates/sluice/tests/end_to_end/processes.rs`)
 
 #### Scenario: What each system is told
 
 - **WHEN** a run's hold is written on macOS and on Linux
-- **THEN** it names each place in both homes, beside the folders that the
+- **THEN** it names each place in each home, beside the folders that the
   person's variables moved
-  (`each_place_is_kept_in_the_accounts_home_too` and
+  (`each_place_is_kept_in_the_accounts_home_too`,
+  `each_place_is_kept_in_the_home_of_the_command_that_asked` and
   `bubblewrap_hides_a_place_in_the_accounts_home_too` in
   `crates/sluice/src/credentials.rs`)
 
-#### Scenario: One grant for one home or two
+#### Scenario: One grant however many homes
 
 - **WHEN** one sluice runs with its account's home and another with a home
   of its own, both with one list and one `deny`
 - **THEN** a sandboxed run has one grant under both, so each counts the
   other's results (`each_place_is_kept_in_the_accounts_home_too`)
 
-### Requirement: What cannot be kept in the account's home is refused
+### Requirement: The account's home comes from the system's record of users
 
-Where the system's record of the account cannot be read, sluice SHALL start
-no run and say why, as a computer that cannot hold one does. A file that
-`[[credentials.give]]` names SHALL be refused where it lies in a place of
-either home, and a `deny` where in either it holds the home that sluice was
-started with.
+sluice SHALL read the home of its account from the system's own record of
+users. No variable SHALL give it in a release. Where the record gives no
+home by a whole path, runs SHALL start, kept from the places in the other
+homes, and `sluice status` SHALL warn of it with the reason.
 
-#### Scenario: A record that does not read
+#### Scenario: An account with no home
 
-- **WHEN** the system fails as sluice asks for its account's record
-- **THEN** no run starts, and the reason is the system's
-  (`bubblewrap_hides_a_place_in_the_accounts_home_too` in
-  `crates/sluice/src/credentials.rs`)
+- **WHEN** the record has no account, one with an empty or a relative home,
+  or does not read
+- **THEN** a run starts and is kept from the places of the home that sluice
+  was started with, and the status of the host and of a branch warn of it
+  (`a_record_of_users_gives_a_home_or_says_why_it_gives_none` in
+  `crates/sluice/src/instance.rs`,
+  `bubblewrap_hides_a_place_in_the_accounts_home_too`, and
+  `a_status_says_that_the_system_gives_no_home_for_the_account` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+### Requirement: What the homes cannot hold together is refused
+
+A `deny` given by `~` SHALL be refused, naming the key, where in any home it
+holds the whole home that sluice was started with. So SHALL a
+`[[credentials.give]]` file that lies in a place of any home. Where the home
+is of the command that asked, which the settings are read without, the run
+SHALL not start, and the command SHALL be told the same.
 
 #### Scenario: Settings under two homes
 
-- **WHEN** the settings of a sluice with a home of its own name a `deny` by
-  `~` and one by its whole path
-- **THEN** the first is read in both homes and the second where it is, and
-  a `give` of a file that either home's places hold is refused
+- **WHEN** the settings of a sluice with a home inside its account's name a
+  `deny` that holds that home from the account's, or a `give` of a file that
+  the list or `deny` holds there
+- **THEN** each is refused, naming the key
   (`a_deny_under_the_home_is_read_in_the_accounts_too` in
   `crates/sluice/src/instance.rs`)
+
+#### Scenario: A home that only the command has
+
+- **WHEN** a command asks for a check with a home that a `deny` holds, or in
+  which the file given to its repository is a place of the list
+- **THEN** the run does not start and the reason names the key
+  (`a_run_is_refused_a_home_that_the_settings_cannot_be_read_in` in
+  `crates/sluice/src/credentials.rs`)
+
+### Requirement: The system's folder of running services is kept beside a moved one
+
+On Linux each socket of the list in the folder of the user's running
+services SHALL be kept from every run in the one that `XDG_RUNTIME_DIR`
+names and in the system's own, `/run/user/` and the user's number.
+
+#### Scenario: A moved folder of running services
+
+- **WHEN** `XDG_RUNTIME_DIR` names another folder than the system's
+- **THEN** a run is kept from the sockets in both, under one grant
+  (`the_systems_folder_of_running_services_is_kept_beside_a_moved_one` in
+  `crates/sluice/src/credentials.rs`)
 
 ### Requirement: No run reaches the socket on which sluice takes commands
 
@@ -160,7 +195,7 @@ hook SHALL take and give nothing else.
 The host's settings SHALL name the sockets of the other tools, in
 `[credentials] deny`. Sluice names no tool but an agent that holds keys. A
 socket that is not there is no tool's socket to sluice
-(`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+(`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 
 #### Scenario: A tool's socket that the settings name
 

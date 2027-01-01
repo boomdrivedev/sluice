@@ -671,9 +671,15 @@ impl Checks {
         crate::credentials::unheld(self.instance.machine, self.runs.programs())
     }
 
-    /// The computer's credentials, which it keeps from what it runs.
+    /// The computer's credentials, which it keeps from what it runs for the
+    /// command on this thread, or for itself.
     fn kept(&self) -> Kept {
-        Kept::here(&self.instance, &self.common)
+        self.kept_from(&run_vars())
+    }
+
+    /// Those that it kept from a run whose environment is `env`.
+    fn kept_from(&self, env: &BTreeMap<String, String>) -> Kept {
+        Kept::here(&self.instance, &self.common, env)
     }
 
     /// What runs the commands that equip a working copy and ask its runner,
@@ -1644,7 +1650,7 @@ pub fn with_run_env<T>(env: BTreeMap<String, String>, f: impl FnOnce() -> T) -> 
 
 /// The run variables a run started on this thread takes: the caller's where
 /// a session's command runs on it, else this process's own.
-fn run_vars() -> BTreeMap<String, String> {
+pub(crate) fn run_vars() -> BTreeMap<String, String> {
     RUN_ENV
         .with(|c| c.locked().clone())
         .unwrap_or_else(|| std::env::vars().collect())
@@ -2813,6 +2819,9 @@ impl Tests for Checks {
             ("sluice.revision", request.revision.as_str()),
         ]);
         let kept = self.kept();
+        if let Some(why) = kept.refused() {
+            return Err(StartFailed::at(StartFailed::EXECUTOR, anyhow!("{why}")));
+        }
         let run_env = |caches: &[HostCache]| {
             let mut env = run_environment(request, jobs, caches, kind, telemetry.clone());
             kept.environment(&mut env);
@@ -3227,7 +3236,7 @@ impl Tests for Checks {
             true => Refusals::None,
             // A path or a program can be named for what the run was given.
             false => {
-                let words = super::refusals::words(&refusals, &self.kept());
+                let words = super::refusals::words(&refusals, &self.kept_from(&request.env));
                 let scrub = self.scrub_of(run, &request.env);
                 Refusals::Refused(left_words(scrub.as_ref(), &words))
             }
@@ -4466,7 +4475,8 @@ impl Checks {
             bail!("run {} has not ended, so its files may still change", run.0);
         };
         std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
-        let kept = self.kept();
+        let env = self.runs.request(&run.0)?.env;
+        let kept = self.kept_from(&env);
         let (argv, profile) = copy_request(&meta.executor.kind, &made.archives, dir, &kept);
         let hold = match &profile {
             Some(_) => Vec::new(),
@@ -4476,7 +4486,6 @@ impl Checks {
                 None,
             )?,
         };
-        let env = self.runs.request(&run.0)?.env;
         Ok(Some(FilesCopy {
             scrub: self.scrub_of(run, &env),
             made,
@@ -6443,6 +6452,7 @@ mod tests {
             let kept = Kept::here(
                 &crate::instance::Instance::from_file(None, 4).unwrap(),
                 Path::new("/repo/.git"),
+                &BTreeMap::new(),
             );
             let hook = kept.hook().expect("the hook's socket").to_path_buf();
             let door = hook.with_file_name("0123456789-0123456789.sock");
@@ -6531,6 +6541,7 @@ mod tests {
             let kept = Kept::here(
                 &crate::instance::Instance::from_file(None, 4).unwrap(),
                 Path::new("/repo/.git"),
+                &BTreeMap::new(),
             );
             let lines = launchd(|what| format!("(deny {what})\n"));
             for refused in [
@@ -7247,6 +7258,7 @@ mod tests {
         let kept = Kept::here(
             &crate::instance::Instance::from_file(None, 4).unwrap(),
             Path::new("/repo/.git"),
+            &BTreeMap::new(),
         );
         let files = [PathBuf::from("/no-such-folder/place/k1.tar.gz")];
         let into = Path::new("/no-such-folder/ending/files");
@@ -7275,6 +7287,7 @@ mod tests {
             let kept = Kept::here(
                 &crate::instance::Instance::from_file(None, 4).unwrap(),
                 Path::new("/repo/.git"),
+                &BTreeMap::new(),
             );
             let hook = kept.hook().expect("the hook's socket").to_path_buf();
             let scope = kit.tasks().scope();
