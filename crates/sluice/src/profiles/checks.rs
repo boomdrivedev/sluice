@@ -89,7 +89,7 @@ use super::moon::{self, Moon};
 use crate::credentials::Kept;
 use crate::host_count::HostCount;
 use crate::host_process::room::{self, Room, Shared};
-use crate::instance::{HostCache, Instance, Machine};
+use crate::instance::{HostCache, Instance, Machine, MOVES};
 use crate::run_push::At;
 use crate::runs::{Ended, Request, RunState, Runs};
 use crate::scrub::{
@@ -361,6 +361,21 @@ struct Meta {
     /// credentials; none for a run whose refusals nothing reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mark: Option<String>,
+    /// Those of [`MOVES`] that the command that asked for the run had, by
+    /// which the run was kept from its credentials. The run's own environment
+    /// holds none of them for it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    moves: BTreeMap<String, String>,
+}
+
+impl Meta {
+    /// What the run was kept from its credentials by: `env`, its own
+    /// environment, and [`Meta::moves`].
+    fn kept_by(&self, env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        let mut by = env.clone();
+        by.extend(self.moves.clone());
+        by
+    }
 }
 
 /// What a pool's sign job left, for the host that leads the branch to record
@@ -677,7 +692,8 @@ impl Checks {
         self.kept_from(&run_vars())
     }
 
-    /// Those that it kept from a run whose environment is `env`.
+    /// Those that it keeps from a run for a command whose variables are
+    /// `env`: for one that has started, [`Meta::kept_by`]'s.
     fn kept_from(&self, env: &BTreeMap<String, String>) -> Kept {
         Kept::here(&self.instance, &self.common, env)
     }
@@ -1631,11 +1647,15 @@ thread_local! {
         const { std::sync::Mutex::new(None) };
 }
 
-/// The variables of this process's environment that a run keeps: what a
-/// session's command sends `sluice host` as its caller's.
+/// The variables of this process's environment that a run keeps, and
+/// [`MOVES`], which choose what it is kept from: what a session's command
+/// sends `sluice host` as its caller's.
 pub fn run_env_here() -> BTreeMap<String, String> {
     std::env::vars()
-        .filter(|(k, _)| run_keeps(k) || DOCKER.contains(&k.as_str()))
+        .filter(|(k, _)| {
+            let k = k.as_str();
+            run_keeps(k) || DOCKER.contains(&k) || MOVES.contains(&k)
+        })
         .collect()
 }
 
@@ -3143,6 +3163,10 @@ impl Tests for Checks {
             store,
             nix_system: system,
             mark,
+            moves: run_vars()
+                .into_iter()
+                .filter(|(k, _)| MOVES.contains(&k.as_str()))
+                .collect(),
         };
         let meta = serde_json::to_value(&meta)?;
         // The room goes with the start, which lets it go once the run's
@@ -3216,7 +3240,7 @@ impl Tests for Checks {
         let request = self.runs.request(&run.0)?;
         let meta: Meta = serde_json::from_value(request.meta.clone())
             .with_context(|| format!("reading run {}", run.0))?;
-        let Some(mark) = meta.mark else {
+        let Some(mark) = &meta.mark else {
             return Ok(Refusals::None);
         };
         let dir = self.runs.dir(&run.0);
@@ -3231,12 +3255,13 @@ impl Tests for Checks {
             Ok(k) => String::from_utf8_lossy(&k).into_owned(),
             Err(e) => return Ok(Refusals::Unread(format!("reading {}: {e}", path.display()))),
         };
-        let refusals = super::refusals::read(&kept, &mark);
+        let refusals = super::refusals::read(&kept, mark);
         Ok(match refusals.is_empty() {
             true => Refusals::None,
             // A path or a program can be named for what the run was given.
             false => {
-                let words = super::refusals::words(&refusals, &self.kept_from(&request.env));
+                let kept = self.kept_from(&meta.kept_by(&request.env));
+                let words = super::refusals::words(&refusals, &kept);
                 let scrub = self.scrub_of(run, &request.env);
                 Refusals::Refused(left_words(scrub.as_ref(), &words))
             }
@@ -4476,7 +4501,7 @@ impl Checks {
         };
         std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
         let env = self.runs.request(&run.0)?.env;
-        let kept = self.kept_from(&env);
+        let kept = self.kept_from(&meta.kept_by(&env));
         let (argv, profile) = copy_request(&meta.executor.kind, &made.archives, dir, &kept);
         let hold = match &profile {
             Some(_) => Vec::new(),

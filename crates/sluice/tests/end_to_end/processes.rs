@@ -1337,10 +1337,12 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
 /// each place of the list and of `deny` that is given by `~`, in three homes:
 /// the one that sluice was started with, here inside the account's, the
 /// account's, and the one of the command that asked, which the check gets. It
-/// is kept from that command's own `DOCKER_CONFIG` too. It reads any other
+/// is kept from the folders that this command's own `DOCKER_CONFIG` and XDG
+/// variables name too, and gets none of those variables. It reads any other
 /// file of each home, writes in sluice's own where its executor lets it, and
-/// git, cargo and moon run as before. What it was refused in its own home is
-/// named and not shown. The homes and every file are the test's own
+/// git, cargo and moon run as before. What it was refused in its own home, or
+/// in such a folder, is named and not shown. The homes and every file are the
+/// test's own
 /// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(feature = "tools")]
 #[test]
@@ -1355,7 +1357,14 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_any_home() {
         let folder = |name: &str| std::fs::canonicalize(support::folder(&kit, name)).unwrap();
         let account = folder("e2e-account-home");
         let started = folder("e2e-account-home/drives/one");
-        let (asked, docker) = (folder("e2e-asked-home"), folder("e2e-docker"));
+        let asked = folder("e2e-asked-home");
+        let moved = [
+            ("DOCKER_CONFIG", "config.json", "a registry's sign-in"),
+            ("XDG_CONFIG_HOME", "gh/hosts.yml", "a forge's sign-in"),
+            ("XDG_DATA_HOME", "gem/credentials", "a registry's sign-in"),
+            ("XDG_CACHE_HOME", "git/credential", "git's sign-ins"),
+        ]
+        .map(|(name, under, says)| (name, folder(&format!("e2e-{name}")), under, says));
         let listed = sluice::credentials::LIST.iter().flat_map(|l| l.paths);
         let places: Vec<&str> = (listed.filter_map(|p| p.strip_prefix("~/")))
             .chain([".acme/deploy"])
@@ -1364,7 +1373,7 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_any_home() {
         let mut kept: Vec<PathBuf> = (homes.iter())
             .flat_map(|home| places.iter().map(|under| home.join(under)))
             .collect();
-        kept.push(docker.join("config.json"));
+        kept.extend(moved.iter().map(|(_, at, under, _)| at.join(under)));
         let mut held = String::new();
         for place in &kept {
             std::fs::create_dir_all(place).unwrap();
@@ -1396,9 +1405,15 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_any_home() {
             support::programs(&kit),
         )
         .with_running(common.join("host-running"));
+        // What the command sends, whose variables sluice itself has not.
+        for (name, at, ..) in &moved {
+            std::env::set_var(name, at);
+        }
         let mut caller = run_env_here();
+        for (name, ..) in &moved {
+            std::env::remove_var(name);
+        }
         caller.insert("HOME".into(), asked.to_string_lossy().into());
-        caller.insert("DOCKER_CONFIG".into(), docker.to_string_lossy().into());
         let ran = |kind: &str, name: &str, cmd: &str| {
             let name = format!("{kind}-{name}");
             let mut req = run_request(&repo, &name, command_tests(cmd, None));
@@ -1411,7 +1426,8 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_any_home() {
             (run, report.tasks[0].outcome, said.unwrap_or_default())
         };
         let reads = format!(
-            "[ \"$HOME\" = '{}' ] && while read -r at; do if cat \"$at\"; then \
+            "[ \"$HOME\" = '{}' ] && \
+             [ -z \"$DOCKER_CONFIG$XDG_CONFIG_HOME$XDG_DATA_HOME$XDG_CACHE_HOME\" ] && while read -r at; do if cat \"$at\"; then \
              echo \"read $at\"; exit 1; fi; done < \"$HOME/held\" && cat{ordinary}",
             asked.display()
         );
@@ -1424,12 +1440,16 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_any_home() {
                 assert_eq!(outcome, Outcome::Pass, "{kind}: {said}");
             }
             // Linux reports no refusal: the place is empty there.
-            if mac {
-                let (run, outcome, _) = ran(kind, "told", "/bin/cat \"$HOME/.ssh/made\"");
+            let in_moved =
+                (moved.iter()).map(|(name, at, under, says)| (*name, at.join(under), *says));
+            let told = [("HOME", asked.join(".ssh"), "the keys of ssh")];
+            for (name, at, says) in told.into_iter().chain(in_moved).filter(|_| mac) {
+                let cmd = format!("/bin/cat '{}'", at.join("made").display());
+                let (run, outcome, _) = ran(kind, &format!("told-{name}"), &cmd);
                 assert_eq!(outcome, Outcome::Fail);
                 match checks.refused(&run).unwrap() {
                     Refusals::Refused(words) => {
-                        assert!(words.contains("the keys of ssh (by cat)"), "{words}");
+                        assert!(words.contains(&format!("{says} (by cat)")), "{words}");
                         assert!(!words.contains("/made"), "{words}");
                     }
                     other => panic!("{kind}: no refusal was read: {other:?}"),

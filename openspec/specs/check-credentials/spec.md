@@ -42,9 +42,8 @@ The refusal SHALL stand over all else that the run's profile opens.
 Each place of the list, and of `[credentials] deny`, that is given by `~`
 SHALL be kept from every run in three homes: the one that sluice was started
 with, the one that the run's checks get, of the command that asked for it,
-and that of the account, whose rights the checks have. The `DOCKER_CONFIG`
-of that command SHALL stand for `~/.docker` too. Each place is kept one by
-one, and no home as a whole.
+and that of the account, whose rights the checks have. Each place is kept
+one by one, and no home as a whole.
 
 #### Scenario: Three homes, one inside another
 
@@ -73,6 +72,39 @@ one, and no home as a whole.
   of its own, both with one list and one `deny`
 - **THEN** a sandboxed run has one grant under both, so each counts the
   other's results (`each_place_is_kept_in_the_accounts_home_too`)
+
+### Requirement: The folders that the asking command moved are kept too
+
+Where `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`,
+`XDG_RUNTIME_DIR` or `DOCKER_CONFIG` of the command that asks for a run is a
+whole path, each place of the list that lies in such a folder SHALL be kept
+from the run there too, beside sluice's own. So SHALL the socket that its
+`SSH_AUTH_SOCK` names.
+
+#### Scenario: A command with folders of its own
+
+- **WHEN** a command whose variables name folders that sluice's own do not
+  asks for a check, in the sandbox and under the open executor, and the
+  check reads a file at a place of the list in each
+- **THEN** the system refuses each, and once the run has ended the refusal is
+  said by the credential's name and not by its path
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_any_home`
+  in `crates/sluice/tests/end_to_end/processes.rs`, and
+  `each_place_is_kept_in_the_home_of_the_command_that_asked` in
+  `crates/sluice/src/credentials.rs`)
+
+### Requirement: What the asking command moved is no variable of the run
+
+The command SHALL send the variables that say where its credentials lie only
+to have them kept, and the run's record SHALL hold them beside the run's
+environment. None SHALL reach that environment by it: a run that may reach
+the container engine gets `DOCKER_CONFIG` for the engine's client alone.
+
+#### Scenario: A check looks for the variables
+
+- **WHEN** a command whose own variables name such folders asks for a check
+- **THEN** the check finds none of them set
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_any_home`)
 
 ### Requirement: The account's home comes from the system's record of users
 

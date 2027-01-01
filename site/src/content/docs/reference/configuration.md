@@ -323,9 +323,11 @@ repository's tests a credential that was made for them:
 sluice, the command that asks for a test and the account they run as can each
 have a home of its own. Each place under `~/`, of the list and of `deny`, is
 closed in all of them. sluice takes the account's home from the system's own
-record of users, such as `/etc/passwd`, never from a variable. Where that
-record gives none, tests still run, and `sluice status` warns that only the
-other homes are covered. The release's Linux builds read `/etc/passwd` and ask
+record of users, such as `/etc/passwd`, never from a variable. A folder that
+the command moved by `DOCKER_CONFIG` or an `XDG_` variable is closed where
+it is, as is one that sluice's own variables moved. Where the system's record
+gives the account no home, tests still run, and `sluice status` warns that
+only the other homes are covered. The release's Linux builds read `/etc/passwd` and ask
 `nscd`, so an account that only a directory service knows can have no home
 there.
 

@@ -1430,6 +1430,19 @@ pub(crate) fn home() -> Option<PathBuf> {
 /// debug assertions reads it, so no release of sluice does.
 pub const TESTS_ACCOUNT_HOME_VAR: &str = "SLUICE_TESTS_ACCOUNT_HOME";
 
+/// The variables of the command that asked for a run by which its credentials
+/// lie elsewhere than the list says. They choose what the run is kept from and
+/// are recorded beside it, and [`Homes::of_run`] alone reads them: none is
+/// given to a check for it.
+pub(crate) const MOVES: [&str; 6] = [
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
+    "DOCKER_CONFIG",
+    "SSH_AUTH_SOCK",
+];
+
 /// The homes in which a credential that is given by `~` is kept from a check,
 /// whose rights are the account's in each
 /// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`). They are
@@ -1440,8 +1453,8 @@ pub(crate) struct Homes {
     pub(crate) started: Option<PathBuf>,
     /// The one that the run's checks get: of the command that asked for it.
     pub(crate) asked: Option<PathBuf>,
-    /// The `DOCKER_CONFIG` of that command, which stands for `~/.docker`.
-    pub(crate) docker: Option<PathBuf>,
+    /// What that command's own [`MOVES`] name, each a whole path.
+    pub(crate) moved: BTreeMap<&'static str, PathBuf>,
     /// The account's, by the system's own record of users and by no variable,
     /// or why that record gives none.
     pub(crate) account: Option<Result<PathBuf, String>>,
@@ -1459,13 +1472,15 @@ impl Homes {
 
     /// As [`Homes::here`], with those of a run that gets the variables `run`.
     pub(crate) fn of_run(run: &BTreeMap<String, String>) -> Homes {
-        let folder = |name: &str| {
+        let named = |name: &str| {
             let at = run.get(name).map(PathBuf::from);
             at.filter(|at| at.is_absolute())
         };
         Homes {
-            asked: folder("HOME"),
-            docker: folder("DOCKER_CONFIG"),
+            asked: named("HOME"),
+            moved: (MOVES.into_iter())
+                .filter_map(|name| Some((name, named(name)?)))
+                .collect(),
             ..Homes::here()
         }
     }

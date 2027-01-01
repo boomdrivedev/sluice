@@ -469,10 +469,13 @@ impl Kept {
     ) -> Kept {
         let home = homes.started.as_deref();
         let set = |name: &str| var(name).filter(|d| d.is_absolute());
+        // Where a variable of sluice's own, and one of the command that
+        // asked, say that it lies.
+        let moved = |name: &str| set(name).into_iter().chain(homes.moved.get(name).cloned());
         // Where the variable names the folder of the user's running services,
         // the system's own is kept beside it.
         let users = Path::new("/run/user").join(nix::unistd::Uid::current().to_string());
-        let running: Vec<PathBuf> = set("XDG_RUNTIME_DIR").into_iter().chain([users]).collect();
+        let running: Vec<PathBuf> = moved("XDG_RUNTIME_DIR").chain([users]).collect();
         let sluices = crate::host_process::Paths::sockets_from_env(|name| {
             match name {
                 "HOME" => home.map(Path::to_path_buf),
@@ -502,18 +505,15 @@ impl Kept {
                 };
                 paths.extend(homes.each().into_iter().map(|h| h.join(under)));
                 // A folder that the person moved is kept where it is too.
-                for (moved, from) in [
+                for (name, from) in [
                     ("XDG_CONFIG_HOME", ".config/"),
                     ("XDG_DATA_HOME", ".local/share/"),
                     ("XDG_CACHE_HOME", ".cache/"),
                     ("DOCKER_CONFIG", ".docker/"),
                 ] {
-                    if let (Some(rest), Some(to)) = (under.strip_prefix(from), set(moved)) {
-                        paths.push(to.join(rest));
+                    if let Some(rest) = under.strip_prefix(from) {
+                        paths.extend(moved(name).map(|to| to.join(rest)));
                     }
-                }
-                if let (Some(rest), Some(to)) = (under.strip_prefix(".docker/"), &homes.docker) {
-                    paths.push(to.join(rest));
                 }
             }
             if listed.name == OWN_KEYS {
@@ -523,7 +523,7 @@ impl Kept {
                 }
             }
             if listed.name == AGENT {
-                paths.extend(set("SSH_AUTH_SOCK"));
+                paths.extend(moved("SSH_AUTH_SOCK"));
             }
             places.push(Place::new(listed.name, paths));
         }
@@ -1269,8 +1269,8 @@ mod tests {
     }
 
     /// A run whose checks get the home of the command that asked for it is
-    /// kept from each place there too, and from that command's own
-    /// `DOCKER_CONFIG`. The grant is the same, with a `deny` among its places.
+    /// kept from each place there too, and from those that this command's own
+    /// variables name. The grant is the same, with a `deny` among its places.
     #[test]
     fn each_place_is_kept_in_the_home_of_the_command_that_asked() {
         let (started, account) = (
@@ -1280,6 +1280,20 @@ mod tests {
         let run = BTreeMap::from([
             ("HOME".to_string(), "/no-such-folder/c".to_string()),
             ("DOCKER_CONFIG".to_string(), "/no-such-folder/d".to_string()),
+            (
+                "XDG_CONFIG_HOME".to_string(),
+                "/no-such-folder/e".to_string(),
+            ),
+            ("XDG_DATA_HOME".to_string(), "/no-such-folder/f".to_string()),
+            (
+                "XDG_CACHE_HOME".to_string(),
+                "/no-such-folder/g".to_string(),
+            ),
+            (
+                "XDG_RUNTIME_DIR".to_string(),
+                "/no-such-folder/h".to_string(),
+            ),
+            ("SSH_AUTH_SOCK".to_string(), "/no-such-folder/i".to_string()),
         ]);
         let homes = Homes {
             account: Some(Ok(account.into())),
@@ -1307,7 +1321,21 @@ mod tests {
                 assert!(text.contains(&at), "{at}: {text}");
             }
         }
-        assert!(text.contains("(subpath \"/no-such-folder/d/config.json\")"));
+        for (at, name) in [
+            ("d/config.json", "a registry's sign-in"),
+            ("e/gh/hosts.yml", "a forge's sign-in"),
+            ("f/keyrings", KEY_STORE),
+            ("g/git/credential", "git's sign-ins"),
+            ("h/ssh-agent", AGENT),
+            ("i", AGENT),
+        ] {
+            let at = format!("/no-such-folder/{at}");
+            assert!(
+                text.contains(&format!("(subpath \"{at}\")")),
+                "{at}: {text}"
+            );
+            assert_eq!(kept.name_of(&refusal("file-read-data", &at)), Some(name));
+        }
         assert_eq!(kept.refused(), None);
         let one = of(&Homes::one(Some(started)));
         assert_eq!(
