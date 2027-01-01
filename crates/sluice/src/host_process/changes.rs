@@ -43,6 +43,7 @@ pub fn is_change(request: &Request) -> bool {
     matches!(
         request,
         Request::Submit { .. }
+            | Request::SubmitCommit { .. }
             | Request::Amend { .. }
             | Request::Withdraw { .. }
             | Request::Confirm { .. }
@@ -65,7 +66,7 @@ pub fn is_change(request: &Request) -> bool {
 /// pass (`a-read-of-sluice-changes-nothing`).
 pub fn is_read(request: &Request) -> bool {
     match request {
-        Request::Submit { submit, .. } => submit.status,
+        Request::Submit { submit, .. } | Request::SubmitCommit { submit, .. } => submit.status,
         Request::ForgeCheck { .. } | Request::PoolCheck { .. } => true,
         _ => false,
     }
@@ -75,6 +76,11 @@ pub fn is_read(request: &Request) -> bool {
 fn parts(request: &Request) -> (PathBuf, BTreeMap<String, String>, bool) {
     match request {
         Request::Submit {
+            folder,
+            caller,
+            submit,
+        }
+        | Request::SubmitCommit {
             folder,
             caller,
             submit,
@@ -198,8 +204,12 @@ impl Stands {
 /// What a change is called in the lines that say it is still being made.
 fn called(request: &Request) -> &'static str {
     match request {
-        Request::Submit { submit, .. } if submit.status => "read of the submission",
-        Request::Submit { .. } => "submit",
+        Request::Submit { submit, .. } | Request::SubmitCommit { submit, .. } => {
+            match submit.status {
+                true => "read of the submission",
+                false => "submit",
+            }
+        }
         Request::Amend { .. } => "amend",
         Request::Withdraw { .. } => "withdrawal",
         Request::Confirm { .. } => "confirmation",
@@ -333,14 +343,14 @@ async fn answer_in(
     at: &mut PathBuf,
 ) -> Answer {
     let (folder, _, json) = parts(&request);
-    let submit = matches!(request, Request::Submit { .. });
+    let submit = request.submit().is_some();
     let reads = is_read(&request);
     let repository = match resolved(hosting, &folder).await {
         Ok(r) => r,
         Err(words) => return answered(submit, failed(&words, json)),
     };
     at.clone_from(&repository);
-    if let Request::Submit { submit: asked, .. } = &request {
+    if let Some(asked) = request.submit() {
         if !asked.status {
             if let Some(refused) = claimed(hosting, kernel, &folder, asked).await {
                 return answered(true, refused);
@@ -524,7 +534,7 @@ fn make(
     runtime: tokio::runtime::Handle,
 ) -> Answer {
     let (folder, caller, json) = parts(&request);
-    let submit = matches!(request, Request::Submit { .. });
+    let submit = request.submit().is_some();
     // The trace context the command was started under, which its span
     // nests in and its submission keeps
     // (`a-command-nests-its-span-under-its-callers-trace-context`,
@@ -537,13 +547,9 @@ fn make(
             // (`every-call-to-a-remote-runs-under-one-retry-policy`): a
             // waiting submit waits out a spent allowance, and one that does
             // not wait stops on it at once.
-            let policy = match &request {
-                Request::Submit { submit, .. } if submit.no_wait => {
-                    crate::retry::Policy::command().unpaused()
-                }
-                Request::Submit { submit, .. } if !submit.status => {
-                    crate::retry::Policy::waiting(None)
-                }
+            let policy = match request.submit() {
+                Some(submit) if submit.no_wait => crate::retry::Policy::command().unpaused(),
+                Some(submit) if !submit.status => crate::retry::Policy::waiting(None),
                 _ => crate::retry::Policy::command(),
             };
             let bound = bind(hosting, repository, &folder, policy, runtime)?;
@@ -676,23 +682,25 @@ fn cli_of(request: Request) -> Cli {
         _ => ".".into(),
     };
     let command = match request {
-        Request::Submit { submit, .. } => Some(Command::Submit {
-            branch: submit.branch,
-            after: submit.after,
-            priority: submit.priority,
-            no_wait: submit.no_wait,
-            subject: submit.subject,
-            drive: submit.drive,
-            check: false,
-            head: submit.head,
-            match_head_commit: submit.match_head_commit,
-            status: submit.status,
-            worktree: submit.worktree,
-            json: submit.json,
-            confirm: submit.confirm,
-            confirm_landing: submit.confirm_landing,
-            launch: submit.launch,
-        }),
+        Request::Submit { submit, .. } | Request::SubmitCommit { submit, .. } => {
+            Some(Command::Submit {
+                branch: submit.branch,
+                after: submit.after,
+                priority: submit.priority,
+                no_wait: submit.no_wait,
+                subject: submit.subject,
+                drive: submit.drive,
+                check: false,
+                head: submit.head,
+                match_head_commit: submit.match_head_commit,
+                status: submit.status,
+                worktree: submit.worktree,
+                json: submit.json,
+                confirm: submit.confirm,
+                confirm_landing: submit.confirm_landing,
+                launch: submit.launch,
+            })
+        }
         Request::Amend {
             id,
             after,

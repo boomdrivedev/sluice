@@ -3174,6 +3174,7 @@ async fn answer(
         | Request::ReleaseWorktree { .. }
         | Request::Previews { .. }
         | Request::Submit { .. }
+        | Request::SubmitCommit { .. }
         | Request::Amend { .. }
         | Request::Withdraw { .. }
         | Request::Confirm { .. }
@@ -3390,12 +3391,17 @@ fn hello_of(line: &str) -> Result<Hello> {
 /// The request `line` of a client of sluice `hello`, as this host process,
 /// sluice `own`, reads it; or, for a request it does not know, the words
 /// that say so and name the sluice to run. It answers only the requests of
-/// its own release.
+/// its own release. A submit under the other name than its commits ask for is
+/// refused too.
 fn request_of(line: &str, hello: &str, own: &str) -> std::result::Result<Request, String> {
     let line = line.trim_end();
-    serde_json::from_str(line).map_err(|_| {
+    let request: Request = serde_json::from_str(line).map_err(|_| {
         format!("{hello} asked what this host process, {own}, does not know: {line}. Run {own}.")
-    })
+    })?;
+    match request.misnamed() {
+        Some(why) => Err(why.into()),
+        None => Ok(request),
+    }
 }
 
 /// sluice's part in a subscription: a folder resolves to its repository's
@@ -3759,6 +3765,26 @@ mod tests {
             request_of(own, "sluice 0.99.0", "sluice 0.99.0"),
             Ok(Request::Step { .. })
         ));
+    }
+
+    /// A commit in a `submit` is refused, since an older host process would
+    /// pass over it, and so is a `submit-commit` that names none. Neither
+    /// answer repeats the line.
+    #[test]
+    fn a_submit_names_its_commit_under_its_own_name_alone() {
+        let read = |line: &str| request_of(line, "sluice 0.99.0", "sluice 0.99.0");
+        let named = r#""folder":"/w/a","branch":"main","match_head_commit":["4f1c9ae"]}"#;
+        let bare = r#""folder":"/w/a","branch":"main"}"#;
+        for (ask, rest, says) in [
+            ("submit", named, "asks as `submit-commit`"),
+            ("submit-commit", bare, "names no commit"),
+        ] {
+            let words = read(&format!(r#"{{"ask":"{ask}",{rest}"#)).unwrap_err();
+            assert!(words.contains(says), "{words}");
+            assert!(!words.contains("/w/a"), "{words}");
+        }
+        assert!(read(&format!(r#"{{"ask":"submit",{bare}"#)).is_ok());
+        assert!(read(&format!(r#"{{"ask":"submit-commit",{named}"#)).is_ok());
     }
     use super::*;
     use std::sync::Mutex;

@@ -1388,10 +1388,9 @@ impl Connection {
         send(&mut c.writer, request)?;
         // The branch whose status settles a submit that was asked: none
         // for `--status`, which makes nothing.
-        let settled_by = match request {
-            Request::Submit { submit, .. } if !submit.status => Some(submit.branch.clone()),
-            _ => None,
-        };
+        let settled_by = (request.submit())
+            .filter(|submit| !submit.status)
+            .map(|submit| submit.branch.clone());
         loop {
             match c.heard(line_within(request)) {
                 Ok(Answer::Stderr(line)) => {

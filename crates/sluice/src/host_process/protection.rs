@@ -52,8 +52,11 @@ enum Put {
 /// whose subscription installed the hook asks, waits on nothing for it.
 fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
     match request {
-        Request::Submit { submit, .. } if submit.status => Vec::new(),
+        Request::Submit { submit, .. } | Request::SubmitCommit { submit, .. } if submit.status => {
+            Vec::new()
+        }
         Request::Submit { folder, .. }
+        | Request::SubmitCommit { folder, .. }
         | Request::Wait { folder, .. }
         | Request::Step { folder, .. } => vec![(folder.clone(), Put::Install)],
         Request::Status { .. }

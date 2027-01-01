@@ -6361,6 +6361,58 @@ impl<F: Fn(usize)> Pause for Then<F> {
     }
 }
 
+/// Another commit lands: waiting submits on host A, of one pull request and of
+/// two as one act, offer a commit each, and another commit is pushed to each
+/// and lands on host B. Each document's `head_revision` is the commit that
+/// landed, and never the one offered.
+#[test]
+fn a_waiting_submit_names_the_commit_that_landed_on_another_host() {
+    for names in [&["moved"][..], &["moved-a", "moved-b"]] {
+        support::in_kit(|kit| {
+            let g = OnGitHub::unled(&kit, "", "");
+            g.leads("b");
+            g.be("a");
+            let ws = g.sessions(names);
+            let offered: Vec<Rev> = (ws.iter())
+                .map(|w| g.f.seams().driver.session(w).unwrap().head)
+                .collect();
+            let landed = std::cell::RefCell::new(Vec::new());
+            let pause = Then(Cell::new(0), |k| {
+                if k != 1 {
+                    return;
+                }
+                for (name, old) in names.iter().zip(&offered) {
+                    let pull = g.pull_of(name);
+                    assert_eq!(pull.head, old.0, "the submit offers its head");
+                    let new = g.push_more(pull.number, &format!("{name}-more.txt"));
+                    let title = "landed as b7d2e94";
+                    g.posted_elsewhere(pull.number, &new.0, Status::Success, title, "");
+                    g.gh().merge(pull.number).unwrap();
+                    landed.borrow_mut().push(new);
+                }
+            });
+            let mut args = vec!["submit", "main", "--json"];
+            for (w, head) in ws.iter().zip(&offered) {
+                args.extend(["--worktree", w, "--match-head-commit", head.as_str()]);
+            }
+            let (code, out) = g.sluice_pausing(&args, &pause);
+            assert_eq!(code, sluice::LANDED, "{out}");
+            let items: Vec<Value> = match names.len() {
+                1 => vec![last_document(&out)],
+                _ => {
+                    let doc: Value = serde_json::from_str(&out).unwrap();
+                    doc["submissions"].as_array().unwrap().clone()
+                }
+            };
+            assert_eq!(items.len(), names.len(), "{out}");
+            for (item, new) in items.iter().zip(landed.borrow().iter()) {
+                assert_eq!(item["state"], "landed", "{out}");
+                assert_eq!(item["head_revision"], new.as_str(), "{out}");
+            }
+        });
+    }
+}
+
 /// Its words: `sluice wait main` on host A follows its pull request while
 /// host B holds it as submission 1406, with `discovery` at ten seconds, so
 /// each pass reads it again. It says once that the request is submission

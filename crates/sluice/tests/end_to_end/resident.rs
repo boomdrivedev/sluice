@@ -2835,8 +2835,9 @@ fn a_moved_ref_reaches_a_watch_by_its_file_event_at_speed() {
 /// exits `7`, naming `W`, `change/x` and `S`; a `--check` there is answered
 /// with no conflict; and `sluice protect --list --json` there names the
 /// submitter. Once the host stops and a command starts it again, a submit
-/// in `W` exits `7` again. The test's own submit of `W`, as the process
-/// serving `S`, is queued, and `main` holds the session's submission and
+/// in `W` exits `7` again, and so does one that names its commit. The test's
+/// own submit of `W`, as the process serving `S`, names the commit and is
+/// queued at it, and `main` holds the session's submission and
 /// that one alone. Its release is taken, and once the host stops, sluice's
 /// store of the host, `sluice_host`, holds one `v5.WorktreeClaimed` and one
 /// `v5.WorktreeReleased` naming `released`, with nothing else but the
@@ -2925,19 +2926,24 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
 
         stopped(&d);
         refused(sluice_in(&d, &w, &["submit", "main", "--no-wait"]));
+        let head = d.repo.git(&["-C", at, "rev-parse", "HEAD"]);
+        let head = head.trim().to_string();
+        let at_head = ["submit", "main", "--no-wait", "--match-head-commit", &head];
+        refused(sluice_in(&d, &w, &at_head));
 
         let own = connected()
             .submitted(
-                &Request::Submit {
-                    folder: w.clone(),
-                    caller: Default::default(),
-                    submit: SubmitAsk {
+                &Request::submitting(
+                    w.clone(),
+                    Default::default(),
+                    SubmitAsk {
                         branch: "main".into(),
+                        match_head_commit: vec![head.clone()],
                         no_wait: true,
                         json: true,
                         ..SubmitAsk::default()
                     },
-                },
+                ),
                 &mut std::io::sink(),
             )
             .unwrap();
@@ -2945,6 +2951,7 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
         let doc: serde_json::Value =
             serde_json::from_str(&own.output.stdout).unwrap_or_else(|_| panic!("{:?}", own.output));
         let submitters = doc["id"].as_u64().expect("the submitter's is queued");
+        assert_eq!(doc["head_revision"], head.as_str(), "{doc}");
 
         let out = sluice_in(&d, d.repo.dir(), &["status", "main", "--all", "--json"]);
         assert!(out.status.success(), "{}", text(&out));

@@ -208,7 +208,15 @@ has `heads`, so a program that finds it knows that the head moved. The
 commands in `next` leave the old commit out: read the new one first.
 
 Every submit answers with the commit it took: `· commit 8d2e07b` in words,
-and `head_revision` with `--no-wait --json`.
+and `head_revision` with `--no-wait --json`. Where another host takes the
+pull request in, a submit that waits ends with the `head_revision` that
+landed or was sent back. That's another commit where somebody pushed to the
+pull request since.
+
+A sluice host from before this option refuses the submit and exits `3`, with
+nothing submitted. A program that asks on sluice host's socket sends
+`submit-commit` in place of `submit`, with the commits in
+`match_head_commit`.
 
 ## Refused at submit
 

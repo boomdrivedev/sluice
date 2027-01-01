@@ -7892,13 +7892,25 @@ fn submit_pull(
     })
 }
 
-/// `doc` of a pull request with the commit that a submit offered in it, where
-/// it was a submit's.
-fn with_offered(mut doc: serde_json::Value, head: Option<&Rev>) -> serde_json::Value {
+/// `doc` of a pull request with the commit `head` in it, where there is one:
+/// the one that was decided, or while none is, the one that the submit offered.
+fn with_head(mut doc: serde_json::Value, head: Option<&Rev>) -> serde_json::Value {
     if let Some(head) = head {
         doc["head_revision"] = serde_json::json!(head);
     }
     doc
+}
+
+/// The commit that `f` decided, which is not the one that a submit offered
+/// where the request moved on since; `None` where `f` decides none.
+fn decided_head(f: &Followed) -> Option<Rev> {
+    match f {
+        Followed::Done(sub, _) => Some(sub.head.clone()),
+        Followed::Landed { head, .. } | Followed::SentBack { head, .. } => {
+            Some(Rev::new(head.clone()))
+        }
+        Followed::Open { .. } | Followed::Closed => None,
+    }
 }
 
 /// How the state of a pull request that waits for something begins.
@@ -8123,8 +8135,7 @@ fn pull_once(
             return Ok(Pulled::Ended(code));
         }
         f @ (Followed::Landed { .. } | Followed::SentBack { .. }) => {
-            let head = pull.head.as_ref();
-            let code = across(number, branch, &f, head, copy, json, out)?;
+            let code = across(number, branch, &f, copy, json, out)?;
             return Ok(Pulled::Ended(code));
         }
         Followed::Closed => {
@@ -8132,7 +8143,7 @@ fn pull_once(
                 let doc = serde_json::json!({
                     "pull_request": number, "branch": branch, "state": "closed",
                 });
-                let doc = with_offered(doc, pull.head.as_ref());
+                let doc = with_head(doc, pull.head.as_ref());
                 writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
             } else {
                 writeln!(out, "#{number} was closed without landing")?;
@@ -8244,7 +8255,7 @@ fn pull_once(
                         "pull_request": number, "branch": branch, "state": now.0,
                         "wait": pull_wait(branch, number),
                     });
-                    let doc = with_offered(doc, pull.head.as_ref());
+                    let doc = with_head(doc, pull.head.as_ref());
                     let doc = There::with(doc, pull.there.as_ref())?;
                     writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
                 } else if !json {
@@ -8313,7 +8324,7 @@ fn pull_still(
             "pull_request": number, "branch": branch, "state": state,
             "wait": pull_wait(branch, number),
         });
-        let doc = with_offered(doc, pull.head.as_ref());
+        let doc = with_head(doc, pull.head.as_ref());
         let doc = There::with(doc, pull.there.as_ref())?;
         writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
     } else {
@@ -8625,7 +8636,8 @@ fn pulls_end(
                 Some(f @ (Followed::Landed { .. } | Followed::SentBack { .. })) => across_json(f),
                 _ => There::with(serde_json::json!({ "state": state(o) }), o.there.as_ref())?,
             };
-            item = with_offered(item, o.head.as_ref());
+            let decided = o.decided.as_ref().and_then(decided_head);
+            item = with_head(item, decided.as_ref().or(o.head.as_ref()));
             item["worktree"] = serde_json::json!(o.worktree);
             item["pull_request"] = serde_json::json!(o.number);
             if o.decided.is_none() {
@@ -8733,13 +8745,12 @@ fn across(
     number: u64,
     branch: &str,
     f: &Followed,
-    head: Option<&Rev>,
     copy: Option<&CopyDiffers>,
     json: bool,
     out: &mut dyn Write,
 ) -> Result<i32> {
     if json {
-        let mut doc = with_offered(across_json(f), head);
+        let mut doc = with_head(across_json(f), decided_head(f).as_ref());
         doc["pull_request"] = serde_json::json!(number);
         doc["branch"] = serde_json::json!(branch);
         writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;

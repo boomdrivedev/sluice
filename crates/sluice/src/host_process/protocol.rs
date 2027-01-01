@@ -498,7 +498,7 @@ pub enum WaitStep {
 /// The reads (`status`, `overview`, `home`, `forecast`, `inbox`, `outcomes` and
 /// `previews`) each name the client's folder, an absolute path, and the
 /// command's own arguments; `sluice host` answers each with `output`. So does
-/// each change (`submit`, `amend`, `withdraw`, `confirm`, `release`, `branch`
+/// each change (`submit`, `submit-commit`, `amend`, `withdraw`, `confirm`, `release`, `branch`
 /// and `protect`), naming its caller's session and trace context too, and
 /// so does `refresh`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -739,6 +739,17 @@ pub enum Request {
         #[serde(flatten)]
         submit: SubmitAsk,
     },
+    /// `sluice submit --match-head-commit`. A request of its own, so a
+    /// `sluice host` that does not know it answers with an error and submits
+    /// nothing: under `submit` it would pass over the commits and take the
+    /// head as it found it. Answered as `submit` is.
+    SubmitCommit {
+        folder: PathBuf,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        caller: BTreeMap<String, String>,
+        #[serde(flatten)]
+        submit: SubmitAsk,
+    },
     /// `sluice amend`.
     Amend {
         folder: PathBuf,
@@ -952,6 +963,49 @@ pub enum Request {
 }
 
 impl Request {
+    /// The submit `submit` from `folder`, under the name that its commits
+    /// ask for.
+    pub fn submitting(
+        folder: PathBuf,
+        caller: BTreeMap<String, String>,
+        submit: SubmitAsk,
+    ) -> Request {
+        match submit.match_head_commit.is_empty() {
+            true => Request::Submit {
+                folder,
+                caller,
+                submit,
+            },
+            false => Request::SubmitCommit {
+                folder,
+                caller,
+                submit,
+            },
+        }
+    }
+
+    /// What a submit asks, under either name; `None` for any other request.
+    pub fn submit(&self) -> Option<&SubmitAsk> {
+        match self {
+            Request::Submit { submit, .. } | Request::SubmitCommit { submit, .. } => Some(submit),
+            _ => None,
+        }
+    }
+
+    /// Why a submit's name and its commits do not go together; `None` where
+    /// they do, and for any other request.
+    pub fn misnamed(&self) -> Option<&'static str> {
+        match self {
+            Request::Submit { submit, .. } if !submit.match_head_commit.is_empty() => {
+                Some("a submit that names a commit asks as `submit-commit`; nothing was submitted")
+            }
+            Request::SubmitCommit { submit, .. } if submit.match_head_commit.is_empty() => {
+                Some("a `submit-commit` names no commit; nothing was submitted")
+            }
+            _ => None,
+        }
+    }
+
     /// The request as the host process's log names it: with no variable of
     /// its caller's environment, a token among them, and of a command to run
     /// its program alone, since its arguments can hold a secret
@@ -1361,7 +1415,7 @@ mod tests {
             ),
         ]);
         let changes = [
-            Request::Submit {
+            Request::SubmitCommit {
                 folder: "/w/feat".into(),
                 caller: caller.clone(),
                 submit: SubmitAsk {

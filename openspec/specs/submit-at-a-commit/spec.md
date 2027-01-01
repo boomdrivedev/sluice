@@ -117,6 +117,47 @@ A submit SHALL name the commit that it took: in words, shortened, as
 - **THEN** the words end their first line with `· commit <commit>`, and the
   document's `head_revision` is that commit in full
 
+### Requirement: The end of a request names the commit that ended
+
+Where a wait on a pull request that another host takes in ends as landed or
+sent back, `head_revision` SHALL be the commit that landed or was sent back,
+whatever commit the submit offered. While the request is undecided, it SHALL
+be the commit offered. Each item of an act of several SHALL do the same.
+
+#### Scenario: A later commit lands
+
+- **GIVEN** a waiting submit that offered one commit, to a branch that another
+  host leads
+- **WHEN** another commit is pushed to the request, and that one lands
+- **THEN** the document's `head_revision` is the commit that landed
+  (`a_waiting_submit_names_the_commit_that_landed_on_another_host` in
+  `crates/sluice/tests/in_process/requests.rs`)
+
+### Requirement: An older host process refuses a submit that names a commit
+
+On sluice host's socket, a submit that names a commit SHALL be asked as
+`submit-commit`, and any other as `submit`. The fields and the answer are the
+same. A host process that does not know `submit-commit` answers with an error
+and submits nothing. sluice host SHALL refuse a `submit` that names a commit,
+and a `submit-commit` that names none.
+
+#### Scenario: A host process from before the option
+
+- **WHEN** a host process that knows `submit` alone is asked for a submit that
+  names a commit
+- **THEN** it reads no request that it knows, and its answer is an error, never
+  a submission
+  (`an_older_host_process_refuses_a_submit_that_names_a_commit` in
+  `crates/sluice/src/asks.rs`)
+
+#### Scenario: The commit under the other name
+
+- **WHEN** a program asks sluice host for a `submit` with `match_head_commit`
+- **THEN** the answer is an error that names `submit-commit`, and nothing is
+  submitted
+  (`a_submit_names_its_commit_under_its_own_name_alone` in
+  `crates/sluice/src/host_process/mod.rs`)
+
 ### Requirement: wt submit keeps to the commit named
 
 `wt submit --match-head-commit <commit>` SHALL follow a submission that stands
