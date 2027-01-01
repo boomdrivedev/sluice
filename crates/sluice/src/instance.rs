@@ -2424,7 +2424,10 @@ mod tests {
             let none = Instance::from_text("", None, 4, 4, HostMemory::all(16 << 30), Some(&home))
                 .unwrap();
             assert_eq!(none.machine, Machine::Shared);
-            let path = settings(kit.state(), "guarding", every);
+            // Protection expands `~/` in the home of this process, which is the
+            // home of the person who runs the test.
+            let here = every.replace("~/", &format!("{}/", home.display()));
+            let path = settings(kit.state(), "guarding", &here);
             assert_eq!(
                 Instance::guarding_from(Some(&path)).unwrap().machine,
                 Machine::Shared
