@@ -18,13 +18,16 @@ pub fn setup() -> weir_resident::kit::Setup {
 /// Runs `test`, a test's synchronous body, in the kit, on the kit's pool
 /// for blocking work, as sluice host runs its core's calls, given the
 /// kit. A panic in the body fails the test with the body's own words. The
-/// process is told of an account's home that is not there before the first
-/// of its tests starts, so none names the one of the person who runs it.
+/// process is told of an account's home and of a settings folder that are not
+/// there before the first of its tests starts, so neither it nor a program
+/// that it starts reads those of the person who runs it
+/// (`a-test-reads-no-file-of-its-hosts-home@ca9854ac7889`).
 pub fn in_kit<T: Send + 'static>(test: impl FnOnce(Kit) -> T + Send + 'static) -> T {
     static TOLD: std::sync::Once = std::sync::Once::new();
     TOLD.call_once(|| {
         let var = sluice::instance::TESTS_ACCOUNT_HOME_VAR;
         std::env::set_var(var, account_home());
+        std::env::set_var("XDG_CONFIG_HOME", "/no-such-folder/config");
     });
     weir_resident::kit::run(setup(), |kit| async move {
         let given = kit.clone();
