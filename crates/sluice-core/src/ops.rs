@@ -9,7 +9,7 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
-    Contested, Formed, Holder, HostCopy, Rev, Session, SettingsRefusal, Snapshot, Spelling,
+    Contested, Formed, Holder, HostCopy, Named, Rev, Session, SettingsRefusal, Snapshot, Spelling,
     Submitter,
 };
 use tracing::debug;
@@ -102,6 +102,10 @@ pub struct GroupRequest {
     /// The launch that the act's one head is submitted for, where its caller
     /// names it.
     pub launch: Option<Launched>,
+    /// The commit that each head must be, in the heads' order, whole or
+    /// shortened; empty where the caller names none. Where a head is another,
+    /// the act is refused whole ([`SubmitRefusal::OtherHead`]).
+    pub expects: Vec<String>,
 }
 
 /// What a submit is made for, by the numbers of the one who asks for it. The
@@ -230,6 +234,23 @@ pub enum BranchHeld {
     },
 }
 
+/// A head that is not the commit that its submit names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherHead {
+    /// The commit as the submit names it, whole or shortened.
+    pub given: String,
+    /// What that is: another commit than `head`, [`Named::NotUnique`] where
+    /// more than one commit begins with it, and else [`Named::Nothing`].
+    pub expected: Named,
+    /// The commit that the submit would take.
+    pub head: Rev,
+    /// The branch submitted by its name; none from a worktree.
+    pub by_name: Option<String>,
+    /// The submission that the submit's caller numbered so before, which
+    /// holds `head`; none where the submit would make a new one.
+    pub submission: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubmitRefusal {
     /// The place holds more than its commits
@@ -271,6 +292,9 @@ pub enum SubmitRefusal {
     NotLandedOn,
     /// A group names this place already, as the place given.
     NamedTwice(String),
+    /// The submit names the commit that it is for, and the one that it would
+    /// take is another, or the id that it names gives no one commit.
+    OtherHead(OtherHead),
     /// The head does not hold what its branch holds on the remote, whose
     /// commits a push would take off the branch: where that was read, how
     /// many commits it lacks, and the first ten, each by its id and its
@@ -820,14 +844,16 @@ impl Sluice<'_> {
 
     /// Admit a head to a branch's queue, and nothing more: a group of one.
     pub fn submit(&self, req: &SubmitRequest) -> Result<Result<Accepted, SubmitRefusal>> {
-        self.submit_launched(req, None)
+        self.submit_launched(req, None, None)
     }
 
-    /// [`Sluice::submit`] for `launch`, where its caller names one.
+    /// [`Sluice::submit`] for `launch`, and of the commit `expects` alone,
+    /// where its caller names them.
     pub fn submit_launched(
         &self,
         req: &SubmitRequest,
         launch: Option<Launched>,
+        expects: Option<String>,
     ) -> Result<Result<Accepted, SubmitRefusal>> {
         let group = GroupRequest {
             branch: req.branch.clone(),
@@ -838,6 +864,7 @@ impl Sluice<'_> {
             trace: req.trace.clone(),
             drive: req.drive.clone(),
             launch,
+            expects: expects.into_iter().collect(),
         };
         Ok(match self.submit_group(&group)? {
             Ok(mut accepted) => Ok(accepted.remove(0)),
@@ -868,6 +895,14 @@ impl Sluice<'_> {
                 req.heads.len()
             );
         }
+        if !req.expects.is_empty() && req.expects.len() != req.heads.len() {
+            bail!(
+                "a submit to {} gives {} commits for {} heads",
+                req.branch,
+                req.expects.len(),
+                req.heads.len()
+            );
+        }
         if req.branch.chars().count() > BRANCH_NAME {
             let heads = req.heads.iter();
             let refused = heads.map(|h| (h.name().to_string(), SubmitRefusal::LongName));
@@ -894,7 +929,7 @@ impl Sluice<'_> {
         // Asked before the head is read: its place can be gone since.
         if let Some(launch) = &req.launch {
             if let Some(id) = self.seams.state.number_of(&req.branch, &launch.id())? {
-                return Ok(Ok(vec![self.accepted_before(&req.branch, id)?]));
+                return self.again(req, id);
             }
         }
         // Where the branch moves while the act is read, it is read again.
@@ -918,6 +953,69 @@ impl Sluice<'_> {
         });
         let line = message.ok()?.lines().next()?.trim().to_owned();
         Some(line).filter(|line| !line.is_empty())
+    }
+
+    /// The submission `id`, which has the id that `req`'s caller numbers it by
+    /// already: given back, or refused where it holds another commit than the
+    /// one that `req` names.
+    #[allow(clippy::type_complexity)]
+    fn again(
+        &self,
+        req: &GroupRequest,
+        id: u64,
+    ) -> Result<Result<Vec<Accepted>, Vec<(String, SubmitRefusal)>>> {
+        let before = self.accepted_before(&req.branch, id)?;
+        let refused = self.other_heads(req, std::slice::from_ref(&before.head), Some(id))?;
+        Ok(match refused.is_empty() {
+            true => Ok(vec![before]),
+            false => Err(refused),
+        })
+    }
+
+    /// Each head of `req` whose commit, its own of `at`, is another than the
+    /// one that `req` names for it, with why. `at` is what the submissions
+    /// record, as this reading found it, never an earlier look; `submission`
+    /// is the one that holds it already.
+    fn other_heads(
+        &self,
+        req: &GroupRequest,
+        at: &[Rev],
+        submission: Option<u64>,
+    ) -> Result<Vec<(String, SubmitRefusal)>> {
+        let mut refused = Vec::new();
+        for ((head, given), at) in req.heads.iter().zip(&req.expects).zip(at) {
+            if let Some(mut other) = self.other_head(head, given, at)? {
+                other.submission = submission;
+                refused.push((head.name().to_string(), SubmitRefusal::OtherHead(other)));
+            }
+        }
+        Ok(refused)
+    }
+
+    /// Why a submit of `head` that is for the commit `given`, whole or
+    /// shortened, does not take `at`; `None` where `at` is that commit. Writes
+    /// nothing, and asks no remote.
+    pub fn other_head(
+        &self,
+        head: &SubmitHead,
+        given: &str,
+        at: &Rev,
+    ) -> Result<Option<OtherHead>> {
+        let id = given.to_ascii_lowercase();
+        let expected = match id.len() < at.as_str().len() {
+            true => self.seams.branch.shortened(&id)?,
+            false => Named::Commit(Rev::new(id)),
+        };
+        Ok((expected != Named::Commit(at.clone())).then(|| OtherHead {
+            given: given.to_string(),
+            expected,
+            head: at.clone(),
+            by_name: match head {
+                SubmitHead::Branch(branch) => Some(branch.clone()),
+                SubmitHead::Worktree(_) => None,
+            },
+            submission: None,
+        }))
     }
 
     /// The submission `id` of `branch`, live or finished, which an earlier
@@ -1088,6 +1186,17 @@ impl Sluice<'_> {
                 }
             }
         }
+        // What is compared is what the submissions record, at each reading
+        // again: a commit can come between two.
+        let at: Vec<Rev> = submit
+            .heads
+            .iter()
+            .map(|h| h.submitted.head.clone())
+            .collect();
+        let refused = self.other_heads(req, &at, None)?;
+        if !refused.is_empty() {
+            return Ok(Some(Err(refused)));
+        }
         // Each head's own settings are read, and each place's runner is
         // asked which tasks its tree has; a tree that fails is refused, and
         // the act with it.
@@ -1137,6 +1246,9 @@ impl Sluice<'_> {
         // Said once for the act, asked again or not, and refuses nothing:
         // another computer may lead the branch later.
         let untrusted = untrusted_words(&req.branch, self.untrusted_on(&line));
+        if let Some(id) = submit.by_id.and_then(|by_id| by_id.there) {
+            return Ok(Some(self.again(req, id)?));
+        }
         if let Some(ids) = queue::given_back(&line, &submit) {
             return Ok(Some(Ok(given(&line, &submit, &ids, untrusted))));
         }
@@ -1186,6 +1298,9 @@ impl Sluice<'_> {
         };
         // Taken by another submit of the same heads, since the read above.
         if changes.is_empty() {
+            if let Some(id) = submit.by_id.and_then(|by_id| by_id.there) {
+                return Ok(Some(self.again(req, id)?));
+            }
             return match queue::given_back(&line, &submit) {
                 Some(ids) => Ok(Some(Ok(given(&line, &submit, &ids, untrusted)))),
                 None => bail!("{}'s submit was decided with no change", req.branch),
@@ -3033,6 +3148,7 @@ mod tests {
                 trace: None,
                 drive: None,
                 launch: None,
+                expects: Vec::new(),
             }
         }
     }
@@ -3089,6 +3205,10 @@ mod tests {
 
         fn named_here(&self, _: &str, _: &str) -> Result<sluice_seams::Named> {
             unreachable!("a submit names no revision")
+        }
+
+        fn shortened(&self, _: &str) -> Result<Named> {
+            unreachable!("a submit here shortens no commit")
         }
 
         fn copy(&self, _: &str) -> Result<HostCopy> {

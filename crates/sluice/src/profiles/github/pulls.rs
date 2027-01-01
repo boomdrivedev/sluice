@@ -3004,6 +3004,7 @@ impl Pulls {
                     // trace context, and stays on the host's drive `local`.
                     drive: None,
                     launch: None,
+                    expects: Vec::new(),
                 };
                 match s.submit_group(&req)? {
                     Ok(accepted) => {
@@ -3210,6 +3211,7 @@ impl Pulls {
             // trace context, and stays on the host's drive `local`.
             drive: None,
             launch: None,
+            expects: Vec::new(),
         };
         let accepted = match s.submit_group(&req)? {
             Ok(accepted) => {
@@ -3660,6 +3662,9 @@ fn refusal_word(r: &SubmitRefusal) -> String {
         SubmitRefusal::ToItself => "its head is the branch it lands on".into(),
         SubmitRefusal::NotLandedOn => "its head is no branch sluice lands on".into(),
         SubmitRefusal::NamedTwice(_) => "it is named twice".into(),
+        // Its submit compared the commit before it offered the head; the arm
+        // keeps the match whole.
+        SubmitRefusal::OtherHead(_) => "its head is not the commit that its submit names".into(),
         // Only a worktree's submit is refused so; the arm keeps the match
         // whole.
         SubmitRefusal::LacksHead { .. } => "its head lacks commits that its branch holds".into(),
@@ -4633,6 +4638,10 @@ impl Branch for FetchedOnce<'_> {
         self.branch.named_here(branch, revision)
     }
 
+    fn shortened(&self, short: &str) -> Result<sluice_seams::Named> {
+        self.branch.shortened(short)
+    }
+
     fn copy(&self, branch: &str) -> Result<HostCopy> {
         self.branch.copy(branch)
     }
@@ -4961,7 +4970,9 @@ impl crate::PullRequests for Pulls {
         branch: &str,
         subject: Option<&str>,
         priority: i64,
+        expects: Option<&str>,
     ) -> Result<Result<Opened, SubmitRefusal>> {
+        let expects: Vec<String> = expects.map(str::to_owned).into_iter().collect();
         Ok(
             match self.opening(
                 seams,
@@ -4970,6 +4981,7 @@ impl crate::PullRequests for Pulls {
                 branch,
                 &[subject],
                 priority,
+                &expects,
             )? {
                 Ok(mut opened) => Ok(opened.remove(0)),
                 Err(GroupRefused::Worktrees(mut refused)) => Err(refused.remove(0).1),
@@ -4988,7 +5000,15 @@ impl crate::PullRequests for Pulls {
         subjects: &[String],
         branch: &str,
         priority: i64,
+        expects: &[String],
     ) -> Result<Result<Vec<Opened>, GroupRefused>> {
+        if !expects.is_empty() && expects.len() != worktrees.len() {
+            bail!(
+                "a group submit to {branch} gives {} commits for {} worktrees",
+                expects.len(),
+                worktrees.len()
+            );
+        }
         // One subject per worktree, in their order, or none.
         let subjects: Vec<Option<&str>> = if subjects.is_empty() {
             vec![None; worktrees.len()]
@@ -5006,7 +5026,7 @@ impl crate::PullRequests for Pulls {
             .cloned()
             .map(SubmitHead::Worktree)
             .collect();
-        self.opening(seams, clock, &heads, branch, &subjects, priority)
+        self.opening(seams, clock, &heads, branch, &subjects, priority, expects)
     }
 
     fn find(
@@ -5821,6 +5841,7 @@ impl Pulls {
         branch: &str,
         subjects: &[Option<&str>],
         priority: i64,
+        expects: &[String],
     ) -> Result<Result<Vec<Opened>, GroupRefused>> {
         let s = Sluice::new(seams, clock);
         let mut refused = Vec::new();
@@ -5880,6 +5901,16 @@ impl Pulls {
                 None => s.submitted_head(session),
             })
             .collect::<Result<Vec<_>>>()?;
+        // What is compared is what the act pushes and offers, and intake takes
+        // no other commit.
+        for ((head, given), at) in heads.iter().zip(expects).zip(&submitted) {
+            if let Some(other) = s.other_head(head, given, &at.head)? {
+                refused.push((head.name().to_string(), SubmitRefusal::OtherHead(other)));
+            }
+        }
+        if !refused.is_empty() {
+            return Ok(Err(GroupRefused::Worktrees(refused)));
+        }
         // Refused before anything is pushed or opened: each head that changes
         // a workflow where this computer may not, then each whose tree fails
         // the settings check, then each place its runner keeps a
@@ -6073,7 +6104,7 @@ impl Pulls {
                 }
             };
             let number = pull.number;
-            let mut said = format!("{word} #{number}: {}", pull.title);
+            let mut said = format!("{word} #{number}: {} · commit {}", pull.title, head.short());
             if !submitted.from_remote {
                 said = format!("pushed {head_ref} · {said}");
             }
@@ -6164,6 +6195,7 @@ impl Pulls {
             words.push((number, head.0.clone(), word));
             opened.push(Opened {
                 number,
+                head: head.clone(),
                 said,
                 copy: submitted.copy.clone(),
                 submission: None,

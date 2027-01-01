@@ -271,6 +271,8 @@ pub struct Single {
     /// `--after` or `--priority` given: a place in the queue, which only a
     /// new submission takes.
     pub orders: bool,
+    /// The commit that the submit is for, which what stands must be too.
+    pub expects: Option<String>,
 }
 
 impl Submit {
@@ -330,6 +332,7 @@ impl Submit {
                 no_wait,
                 check,
                 head,
+                match_head_commit,
                 status,
                 worktree,
                 json,
@@ -376,6 +379,7 @@ impl Submit {
             timeout,
             json,
             orders,
+            expects: match_head_commit.into_iter().next(),
         });
         Submit {
             sluice,
@@ -530,11 +534,18 @@ pub fn asked(args: &[OsString], out: &mut dyn std::io::Write, err: &mut dyn std:
 /// reads, so the host does not end for being idle meanwhile: the read
 /// alone, `sluice submit --status`, starts none
 /// (`a-read-of-sluice-changes-nothing`).
-pub fn standing_in(branch: &str, worktree: &Path) -> std::result::Result<Standing, String> {
+///
+/// Nothing stands for a run that is for the commit `expects` where a submit
+/// would send another: that run submits, and is refused.
+pub fn standing_in(
+    branch: &str,
+    worktree: &Path,
+    expects: Option<&str>,
+) -> std::result::Result<Standing, String> {
     let _held = crate::host_process::client::Client::host()
         .and_then(|c| c.reach())
         .ok();
-    let args: Vec<OsString> = vec![
+    let mut args: Vec<OsString> = vec![
         "submit".into(),
         branch.into(),
         "--status".into(),
@@ -542,9 +553,25 @@ pub fn standing_in(branch: &str, worktree: &Path) -> std::result::Result<Standin
         "--worktree".into(),
         worktree.into(),
     ];
+    args.extend(expects.map(matching).into_iter().flatten());
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = asked(&args, &mut out, &mut err);
+    if expects.is_some() && is_other_head(code, &out) {
+        return Ok(Standing::Nothing);
+    }
     standing(Some(code), &out, &err)
+}
+
+/// The arguments that name the commit a submit is for.
+fn matching(commit: &str) -> [OsString; 2] {
+    ["--match-head-commit".into(), commit.into()]
+}
+
+/// Whether sluice refused, with exit `code` and the document `out`, since the
+/// head is not the commit that it was asked for.
+fn is_other_head(code: i32, out: &[u8]) -> bool {
+    let doc = serde_json::from_slice::<serde_json::Value>(out);
+    code == crate::CONFLICT && doc.is_ok_and(|doc| doc["error"]["heads"].is_array())
 }
 
 /// Whether worktrunk removes a worktree once it lands: the user's
@@ -658,6 +685,7 @@ mod tests {
                 timeout: None,
                 json: true,
                 orders: false,
+                expects: None,
             })
         );
         assert_eq!(
@@ -671,6 +699,14 @@ mod tests {
                 "../s"
             ]
         );
+        // The commit that it is for is kept, and sluice is told it.
+        let s = parse(&["main", "--match-head-commit", "4f1c9ae"]);
+        assert_eq!(
+            s.sluice,
+            ["submit", "main", "--match-head-commit", "4f1c9ae"]
+        );
+        let expects = s.single.and_then(|w| w.expects);
+        assert_eq!(expects.as_deref(), Some("4f1c9ae"));
         let s = parse(&["main", "--no-wait", "--after", "7"]);
         assert!(s.single.is_some_and(|w| !w.waits && w.orders && !w.json));
         let w = parse(&["main", "--worktree", "../s"]);
@@ -793,6 +829,18 @@ mod tests {
             parse(&["main", "--timeout"]).refused,
             Some("--timeout takes a duration, as 9m".into())
         );
+    }
+
+    /// Nothing stands where sluice refused the read since the head is not the
+    /// commit named; any other refusal is no such answer.
+    #[test]
+    fn another_head_is_told_from_every_other_refusal() {
+        let heads = br#"{"error":{"kind":"refused","message":"m","next":[],"heads":[{}]}}"#;
+        let other = br#"{"error":{"kind":"refused","message":"m","next":[]}}"#;
+        assert!(is_other_head(crate::CONFLICT, heads));
+        assert!(!is_other_head(crate::CONFLICT, other));
+        assert!(!is_other_head(0, heads));
+        assert!(!is_other_head(crate::CONFLICT, b""));
     }
 
     /// A run again follows a submission of the revision sluice says a
@@ -995,6 +1043,7 @@ mod tests {
                 timeout: None,
                 json: false,
                 orders: false,
+                expects: None,
             })
         );
     }

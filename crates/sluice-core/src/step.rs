@@ -13370,6 +13370,7 @@ mod tests {
                 trace: None,
                 drive: None,
                 launch: None,
+                expects: Vec::new(),
             };
             assert_eq!(
                 s.submit_group(&req).unwrap().map(|a| a.len()),

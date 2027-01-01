@@ -175,6 +175,12 @@ fn work(f: &Fakes, worktree: &str, agent: &str, changes: &[(&str, Option<&str>)]
     head
 }
 
+/// The commit that `worktree` holds, as a submit's line names it.
+fn commit(f: &Fakes, worktree: &str) -> String {
+    let session = f.seams().driver.session(worktree).unwrap();
+    format!("commit {}", session.head.short())
+}
+
 #[test]
 fn submit_waits_and_lands() {
     let f = setup();
@@ -197,7 +203,10 @@ fn submit_waits_and_lands() {
     assert_eq!(
         [&lines[..1], &lines[2..]].concat(),
         [
-            format!("submission 1 to {BRANCH} · nothing queued ahead"),
+            format!(
+                "submission 1 to {BRANCH} · nothing queued ahead · {}",
+                commit(&f, "unit/touches")
+            ),
             format!("testing {BRANCH} + #1 · 2 tasks to run, 0 replayed"),
             format!("passed · landed as {}", &tip.0[..7]),
         ]
@@ -483,7 +492,10 @@ fn submit_fails_and_names_the_combination() {
     let lines = outcome(&out);
     assert_eq!(
         lines[0],
-        format!("submission 2 to {BRANCH} · 1 queued ahead (#1)")
+        format!(
+            "submission 2 to {BRANCH} · 1 queued ahead (#1) · {}",
+            commit(&f, "unit/batch-review")
+        )
     );
     assert!(lines[1].starts_with(&format!("testing {BRANCH} + #1 + #2 · ")));
     assert_eq!(lines[2], "failed: tests:t-batch-cards");
@@ -704,7 +716,10 @@ fn a_flaky_failure_says_so() {
     let lines = outcome(&out);
     assert_eq!(
         lines[0],
-        format!("submission 2 to {BRANCH} · nothing queued ahead")
+        format!(
+            "submission 2 to {BRANCH} · nothing queued ahead · {}",
+            commit(&f, "unit/batch-review")
+        )
     );
     // The same combination as #1's: only this test of it is counted.
     assert_eq!(
@@ -920,10 +935,11 @@ fn a_conflict_exits_two_and_check_says_so_first() {
     assert_eq!(
         out,
         format!(
-            "submission 2 to {BRANCH} · 1 queued ahead (#1)\n\
+            "submission 2 to {BRANCH} · 1 queued ahead (#1) · {}\n\
              conflict: plugin/lib/plan.py\n  conflicts with #1 (crw-1-unit-1, unit/touches)\n\
              the agent working in unit/forecast merges or rebases onto {BRANCH} there and \
-             submits again\n"
+             submits again\n",
+            commit(&f, "unit/forecast")
         )
     );
 }
@@ -1386,11 +1402,12 @@ fn a_submission_the_runner_could_not_check_is_taken_with_a_warning() {
     assert_eq!(
         out,
         format!(
-            "submission 1 to {BRANCH} · nothing queued ahead\n\
+            "submission 1 to {BRANCH} · nothing queued ahead · {}\n\
              warning: could not check which of {BRANCH}'s required checks the task runner in \
              this worktree keeps out of CI, so the submission was taken unchecked: \
              [tests] toolchain exited 1: no devenv\n\
-             sluice wait 1 --branch {BRANCH} follows it\n"
+             sluice wait 1 --branch {BRANCH} follows it\n",
+            commit(&f, "unit/a")
         )
     );
 
@@ -8382,10 +8399,12 @@ impl sluice::PullRequests for Pull7 {
         _: &str,
         subject: Option<&str>,
         _: i64,
+        _: Option<&str>,
     ) -> anyhow::Result<Result<sluice::Opened, sluice_core::SubmitRefusal>> {
         self.subjects.borrow_mut().push(subject.map(String::from));
         Ok(Ok(sluice::Opened {
             number: 7,
+            head: sluice_seams::Rev::new("4f1c9ae"),
             said: "opened #7".into(),
             copy: None,
             submission: None,
@@ -9984,12 +10003,15 @@ fn a_group_is_numbered_in_the_order_given() {
     assert_eq!(
         out,
         format!(
-            "submission 1 to {BRANCH} from unit/b1 · nothing queued ahead\n\
+            "submission 1 to {BRANCH} from unit/b1 · nothing queued ahead · {}\n\
              sluice wait 1 --branch {BRANCH} follows it\n\
-             submission 2 to {BRANCH} from unit/b2 · 1 queued ahead (#1)\n\
+             submission 2 to {BRANCH} from unit/b2 · 1 queued ahead (#1) · {}\n\
              sluice wait 2 --branch {BRANCH} follows it\n\
-             submission 3 to {BRANCH} from unit/b3 · 2 queued ahead (#1, #2)\n\
-             sluice wait 3 --branch {BRANCH} follows it\n"
+             submission 3 to {BRANCH} from unit/b3 · 2 queued ahead (#1, #2) · {}\n\
+             sluice wait 3 --branch {BRANCH} follows it\n",
+            commit(&f, "unit/b1"),
+            commit(&f, "unit/b2"),
+            commit(&f, "unit/b3")
         )
     );
     assert!(f.world.started().is_empty(), "submitting runs nothing");
@@ -10003,8 +10025,9 @@ fn a_group_is_numbered_in_the_order_given() {
     assert_eq!(
         out,
         format!(
-            "submission 4 to {BRANCH} · 3 queued ahead (#1, #2, #3)\n\
-             sluice wait 4 --branch {BRANCH} follows it\n"
+            "submission 4 to {BRANCH} · 3 queued ahead (#1, #2, #3) · {}\n\
+             sluice wait 4 --branch {BRANCH} follows it\n",
+            commit(&f, "unit/b4")
         )
     );
 
@@ -10182,9 +10205,139 @@ fn head_takes_only_a_branch_sluice_lands_on() {
     assert!(queued(&f).is_empty());
 }
 
+/// A submit for a commit that is not the head is refused, exit 2, in words
+/// and under `--json`: both commits named whole, the same submit proposed
+/// without the old one, and the live submission left as it was. `--status`
+/// says the same. The commit that is the head is taken, shortened too, and the
+/// answer names it.
+#[test]
+fn a_submit_for_another_commit_is_refused_and_names_both() {
+    let f = setup();
+    f.world.hold_runs(true);
+    let seen = work(&f, "unit/a", "agent", &[("plugin/a", Some("a"))]);
+    let submit = |rest: &[&str]| {
+        let args = ["submit", BRANCH, "--worktree", "unit/a", "--no-wait"];
+        sluice(&f, &[&args[..], rest].concat())
+    };
+    let (code, out) = submit(&["--match-head-commit", &seen.0[..9]]);
+    assert_eq!(code, 0, "{out}");
+    let at = seen.short();
+    assert!(out.contains(&format!(" · commit {at}\n")), "{out}");
+
+    let head = f.world.work(&seen, &[("plugin/a", Some("b"))]);
+    f.world.session("unit/a", "agent", &head);
+    let written = f.world.events().len();
+    let (code, out) = submit(&["--match-head-commit", seen.as_str()]);
+    assert_eq!(code, CONFLICT, "{out}");
+    let words =
+        format!("this submit is for commit {seen}, and the head of unit/a is commit {head}");
+    assert_eq!(out, format!("refused: {words}\n"));
+    for rest in [&["--json"][..], &["--json", "--status"]] {
+        let (code, out) = submit(&[rest, &["--match-head-commit", seen.as_str()]].concat());
+        assert_eq!(code, CONFLICT, "{out}");
+        assert_eq!(
+            json(&out),
+            serde_json::json!({ "error": {
+                "kind": "refused", "message": words,
+                "next": [format!("sluice submit {BRANCH}")],
+                "heads": [{
+                    "given": seen, "expected_revision": seen, "head_revision": head,
+                }],
+            }})
+        );
+    }
+    assert_eq!(f.world.events().len(), written, "none wrote a thing");
+    let subs = queued(&f);
+    assert_eq!(subs.len(), 1, "{subs:?}");
+    assert_eq!(subs[0]["head"], seen.as_str());
+
+    let (code, out) = submit(&["--json", "--match-head-commit", head.as_str()]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(json(&out)["head_revision"], head.as_str(), "{out}");
+}
+
+/// A shortened commit that none begins with has no whole one to name, and the
+/// refusal proposes no submit. A branch named proposes its own submit.
+#[test]
+fn a_refusal_of_another_commit_proposes_what_can_be_done() {
+    let f = setup();
+    let w = work(&f, "unit/a", "agent", &[("plugin/w", Some("w"))]);
+    f.world.set_branch("bolt/w", &w);
+    let args = ["submit", BRANCH, "--head", "bolt/w", "--json"];
+    let submit = |given: &str| {
+        let (code, out) = sluice(&f, &[&args[..], &["--match-head-commit", given]].concat());
+        assert_eq!(code, CONFLICT, "{out}");
+        json(&out)["error"].clone()
+    };
+    let error = submit("000000000000");
+    assert_eq!(error["next"], serde_json::json!([]), "{error}");
+    assert!(error["heads"][0]["expected_revision"].is_null(), "{error}");
+    let said =
+        format!("no commit here begins with 000000000000, and the head of bolt/w is commit {w}");
+    assert_eq!(error["message"], said.as_str());
+    let error = submit(f.world.tip(BRANCH).as_str());
+    let again = format!("sluice submit {BRANCH} --head bolt/w");
+    assert_eq!(error["next"], serde_json::json!([again]), "{error}");
+}
+
+/// Several worktrees have a commit each, in their order: the one that is at
+/// another refuses the act, and is the one named.
+#[test]
+fn a_group_for_another_commit_is_refused_whole() {
+    let f = setup();
+    let a = work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
+    let b = work(&f, "unit/b", "agent-b", &[("plugin/b", Some("b"))]);
+    let of = |first: &Rev, second: &Rev| {
+        let (first, second) = (first.as_str(), second.as_str());
+        let commits = ["--match-head-commit", first, "--match-head-commit", second];
+        submit_group(
+            &f,
+            &["unit/a", "unit/b"],
+            &[&["--no-wait", "--json"][..], &commits].concat(),
+        )
+    };
+    let (code, out) = of(&a, &a);
+    assert_eq!(code, CONFLICT, "{out}");
+    let error = &json(&out)["error"];
+    assert_eq!(error["worktrees"], serde_json::json!(["unit/b"]), "{error}");
+    assert_eq!(
+        error["heads"],
+        serde_json::json!([{
+            "given": a, "expected_revision": a, "head_revision": b, "worktree": "unit/b",
+        }])
+    );
+    let again = format!("sluice submit {BRANCH} --worktree unit/a --worktree unit/b");
+    assert_eq!(error["next"], serde_json::json!([again]));
+    assert!(queued(&f).is_empty());
+    let (code, out) = of(&a, &b);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(queued(&f).len(), 2);
+}
+
+/// A commit that is not given by its id, and commits that are not one for
+/// each head, are command lines that sluice can not read: nothing is
+/// submitted for a commit that nobody named.
+#[test]
+fn a_commit_is_given_by_its_id_once_for_each_head() {
+    for given in ["HEAD", "main", "", "4f1", "4f1c9ae^", " 4f1c9ae"] {
+        let args = ["sluice", "submit", BRANCH, "--match-head-commit", given];
+        assert!(Cli::try_parse_from(args).is_err(), "{given:?} read");
+    }
+    let f = setup();
+    let a = work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
+    work(&f, "unit/b", "agent-b", &[("plugin/b", Some("b"))]);
+    let named = ["--match-head-commit", a.as_str()];
+    let (code, out) = submit_group(&f, &["unit/a", "unit/b"], &named);
+    assert_eq!(code, sluice::USAGE, "{out}");
+    assert!(out.contains("given 1 times for 2 heads"), "{out}");
+    let (code, out) = submit_group(&f, &["unit/a"], &[named, named].concat());
+    assert_eq!(code, sluice::USAGE, "{out}");
+    assert!(queued(&f).is_empty());
+}
+
 /// `a-submission-by-name-is-the-branchs-own-work`: a branch submitted by
 /// name is said by its name, `submission <n> to <target> from <branch> ·
-/// <ahead>`, and under `--no-wait --json` answered as any submit that does
+/// <ahead> · commit <commit>`, and under `--no-wait --json` answered as any submit that does
 /// not wait; its head is the branch's revision and its record names no
 /// worktree and no session.
 #[test]
@@ -10199,8 +10352,9 @@ fn head_takes_a_branch_by_name_and_says_it() {
     assert_eq!(
         out,
         format!(
-            "submission 1 to {BRANCH} from bolt/w · nothing queued ahead\n\
-             sluice wait 1 --branch {BRANCH} follows it\n"
+            "submission 1 to {BRANCH} from bolt/w · nothing queued ahead · commit {}\n\
+             sluice wait 1 --branch {BRANCH} follows it\n",
+            w.short()
         )
     );
     let v = f.world.work(&w, &[("plugin/v", Some("v"))]);
@@ -10953,7 +11107,7 @@ fn submit_from_a_bolt_says_how_its_copy_stands() {
     assert_eq!(
         out,
         format!(
-            "submission 2 to main · nothing queued ahead\n\
+            "submission 2 to main · nothing queued ahead · commit {l}\n\
              this host's {BRANCH} is at {m}, behind origin's {l}; submitted {l}\n\
              sluice wait 2 --branch main follows it\n"
         )
@@ -10983,9 +11137,12 @@ fn submit_from_a_bolt_says_how_its_copy_stands() {
     let (_, out) = sluice(&f, &["submit", "main", "--worktree", BRANCH, "--no-wait"]);
     assert_eq!(
         out,
-        "submission 2 to main · nothing queued ahead\n\
-         this head was submitted already: this is its submission, and nothing new was queued\n\
-         sluice wait 2 --branch main follows it\n"
+        format!(
+            "submission 2 to main · nothing queued ahead · commit {}\n\
+             this head was submitted already: this is its submission, and nothing new was queued\n\
+             sluice wait 2 --branch main follows it\n",
+            landing.short()
+        )
     );
     let (_, out) = sluice(
         &f,
@@ -12458,8 +12615,11 @@ mod number_on_two_branches {
         assert_eq!(code, 0, "{out}");
         assert_eq!(
             out,
-            "submission 27 to bolt/a · 1 queued ahead (#26)\n\
-             sluice wait 27 --branch bolt/a follows it\n"
+            format!(
+                "submission 27 to bolt/a · 1 queued ahead (#26) · commit {}\n\
+                 sluice wait 27 --branch bolt/a follows it\n",
+                head.short()
+            )
         );
 
         let wait: Vec<&str> = v["wait"].as_str().unwrap().split(' ').skip(1).collect();
@@ -15786,9 +15946,11 @@ fn a_branch_by_name_is_submitted_at_its_remotes_revision() {
 
     let (code, said) = sluice(&f, &["submit", "main", "--head", "bolt/x", "--no-wait"]);
     assert_eq!(code, 0, "{said}");
+    let at = remote.short();
+    let to = format!(" to main from bolt/x · nothing queued ahead · commit {at}\n");
     let line = said
         .strip_prefix("submission ")
-        .and_then(|l| l.split_once(" to main from bolt/x · nothing queued ahead\n"))
+        .and_then(|l| l.split_once(to.as_str()))
         .filter(|(n, rest)| *rest == format!("sluice wait {n} --branch main follows it\n"));
     let id: u64 = line.and_then(|(n, _)| n.parse().ok()).expect(&said);
     assert!(!said.contains("this host's"), "{said}");

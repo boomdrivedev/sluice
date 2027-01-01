@@ -2619,10 +2619,16 @@ impl World {
         if inner.refs.contains_key(revision) {
             return Named::Branch;
         }
+        World::begins_with(inner, revision)
+    }
+
+    /// The one commit that begins with `short`.
+    fn begins_with(inner: &Inner, short: &str) -> sluice_seams::Named {
+        use sluice_seams::Named;
         let mut held = inner
             .commits
             .keys()
-            .filter(|c| revision.len() >= 4 && c.as_str().starts_with(revision));
+            .filter(|c| short.len() >= 4 && c.as_str().starts_with(short));
         match (held.next(), held.next()) {
             (Some(one), None) => Named::Commit(one.clone()),
             (Some(_), Some(_)) => Named::NotUnique,
@@ -4868,6 +4874,10 @@ impl Branch for FakeBranch {
     fn named_here(&self, _: &str, revision: &str) -> Result<sluice_seams::Named> {
         let inner = self.0 .0.locked();
         Ok(World::named_by(&inner, &inner.host_tags, revision))
+    }
+
+    fn shortened(&self, short: &str) -> Result<sluice_seams::Named> {
+        Ok(World::begins_with(&self.0 .0.locked(), short))
     }
 
     fn copy(&self, branch: &str) -> Result<HostCopy> {

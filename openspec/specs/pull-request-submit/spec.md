@@ -101,15 +101,15 @@ pull request and what it waits for. Either answer SHALL exit 0.
 
 #### Scenario: No wait, in words
 - **WHEN** `main` takes pull requests with no conditions, and an agent runs `wt submit main --no-wait`
-- **THEN** after the line `pushed unit/<name> · opened #<n>: <title>` it prints `submission <id> to main from #<n> · nothing queued ahead`, and exits 0
+- **THEN** after the line `pushed unit/<name> · opened #<n>: <title> · commit <commit>` it prints `submission <id> to main from #<n> · nothing queued ahead`, and exits 0
 
 ### Requirement: A submit that does not wait answers in one document
 Under `--json`, a `--no-wait` submit's answer with a submission SHALL be
-the document a `--no-wait` submit prints on any branch, `id`, `branch`
-and `ahead`, with `pull_request`, the pull request's number, and `wait`,
+the document a `--no-wait` submit prints on any branch, `id`,
+`head_revision`, `branch` and `ahead`, with `pull_request`, the pull request's number, and `wait`,
 the wait that follows it, beside them; its answer with a pull request
 SHALL be `pull_request`, `branch`, `state`, the state sluice posts on
-it, and `wait`.
+it, `head_revision`, the commit the submit offered, and `wait`.
 
 #### Scenario: No wait, its conditions hold
 - **WHEN** `main` takes pull requests with no conditions, and an agent runs `wt submit main --no-wait --json` from a worktree on `unit/ready`

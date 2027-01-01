@@ -12,10 +12,32 @@ Full reference: <https://agentplot.github.io/sluice/reference/commands/>.
 | `--after 2,5` | Land only after those submissions. |
 | `--priority N` | Higher goes first, ahead of lower-priority submissions not yet under test; the default is 0. |
 | `--subject <text>` | One line saying what lands: the title of the pull request the submit opens, or of one it opened before, and the name of its landing commit. With several worktrees, once for each, in their order, or not at all. |
+| `--match-head-commit <commit>` | Submit that commit or nothing: see "Refused: the head is another commit". Whole, or four characters or more of it. With several worktrees, once for each, in their order. |
 | `--drive <id>` | The drive that the submission's work belongs to, as you name it: letters, digits, `-` and `_`. The submission keeps it, and its events go to that drive's store; with no `--drive`, it has none and they stay on the host. With several worktrees, every one's alike. |
 | `--worktree <path>` | Submit from another worktree than the current directory. Given more than once, every worktree's head as one act, in that order: see below. |
-| `--json` | One JSON document: the submission record when it finishes; `{id,branch,ahead,wait}` with `--no-wait`, its `wait` the command that follows it from any folder, `sluice wait <id> --branch <branch>`, and `{id,branch,ahead,pull_request,wait}` for a pull request sluice queued at once; `{"conflict":null}` or `{"conflict":{paths,with}}` with `--check`; `{pull_request,branch,state,wait}` for a pull request still waiting for its conditions, with its `head` and `draft` under `--status`, and `taken_in_by`, `{host}` naming the host that leads the branch, and `queue` where another host leads the branch and takes its pull requests in; under `--status`, with `sends`, the revision a submit from the worktree would send now; `{branch,submissions}` for several worktrees. A pull request's `wait` is the command that follows it by its number from any folder: start it in the background. |
+| `--json` | One JSON document: the submission record when it finishes; `{id,head_revision,branch,ahead,wait}` with `--no-wait`, its `head_revision` the commit it took and its `wait` the command that follows it from any folder, `sluice wait <id> --branch <branch>`, and `{id,head_revision,branch,ahead,pull_request,wait}` for a pull request sluice queued at once; `{"conflict":null}` or `{"conflict":{paths,with}}` with `--check`; `{pull_request,branch,state,head_revision,wait}` for a pull request still waiting for its conditions, or its `head` and `draft` under `--status`, and `taken_in_by`, `{host}` naming the host that leads the branch, and `queue` where another host leads the branch and takes its pull requests in; under `--status`, with `sends`, the revision a submit from the worktree would send now; `{branch,submissions}` for several worktrees. A pull request's `wait` is the command that follows it by its number from any folder: start it in the background. |
 | `--timeout 9m` | `wt submit` only: submit, then wait at most that long, exit `5` when it runs out; run again, follow the submission already made. See "Who moves the queue". |
+
+## Refused: the head is another commit
+
+```
+refused: this submit is for commit 4f1c9ae2b7d05c83e91f6a4408d2c75be3a19f60, and the head of export is commit 8d2e07b65a1f4c39d0e8b7726f5a90c41e3db812
+```
+
+You gave `--match-head-commit`, and the head was another commit as sluice took
+the submit. Nothing was queued or pushed, and an earlier submission of the
+worktree is as it was; exit `2`. Use the option where you, a check or a person
+looked at one commit: another commit made since is never submitted unseen.
+
+Look at the new commit first. Then submit again, with the new commit in the
+option. The command under `error.next` leaves the option out, so it takes
+whatever the head is by then. `--json` lists each such head under
+`error.heads`, with `given`, `expected_revision`, `head_revision` and, for
+several worktrees, `worktree`. No other refusal has `heads`.
+
+`more than one commit begins with 4f1c` means the shortened commit is too
+short: give it whole. `no commit here begins with 4f1c9ae` means this host
+doesn't hold that commit.
 
 ## Refused: the settings check
 
@@ -153,7 +175,7 @@ refusal gives.
 ## What a waiting submit prints
 
 ```
-submission 12 to feature/x · 1 queued ahead (#11)
+submission 12 to feature/x · 1 queued ahead (#11) · commit 7b52009
 testing feature/x + #11 + #12 · 3s of 15m
 testing feature/x + #11 + #12 · 30/33 tasks · running tests:t-cards 1m10s, tests:e2e 40s · 1m52s of 15m
 testing feature/x + #11 + #12 · 4 tasks to run, 29 replayed
@@ -194,7 +216,7 @@ queued.
 ```sh
 sluice submit main --worktree ../feature-a --worktree ../feature-b --worktree ../feature-c
 sluice submit main --worktree ../feature-a --worktree ../feature-b --no-wait --json
-# {"branch":"main","submissions":[{"id":41,"worktree":"../feature-a","ahead":[]},{"id":42,"worktree":"../feature-b","ahead":[41]}]}
+# {"branch":"main","submissions":[{"id":41,"head_revision":"4f1c9ae…","worktree":"../feature-a","ahead":[]},{"id":42,"head_revision":"8d2e07b…","worktree":"../feature-b","ahead":[41]}]}
 ```
 
 - All or none: a refused worktree (uncommitted changes, named twice) is
@@ -267,7 +289,7 @@ With `[branches.main.pull_requests]`:
 
 ```
 $ wt submit main --subject "Batch review cards"
-pushed batch-review · opened #41: Batch review cards
+pushed batch-review · opened #41: Batch review cards · commit d23ac2b
 waiting: needs 1 review, qa/approved
   forecast: merges without conflict behind #38, #40
 queued behind #38, #40
@@ -281,9 +303,9 @@ passed · landed as b7d2e94
 
   ```
   $ sluice submit main --no-wait --json
-  {"id":12,"branch":"main","ahead":[],"pull_request":41,"wait":"sluice wait main --pull-request 41"}
+  {"id":12,"head_revision":"8d2e07b…","branch":"main","ahead":[],"pull_request":41,"wait":"sluice wait main --pull-request 41"}
   $ sluice submit main --no-wait --json
-  {"pull_request":41,"branch":"main","state":"waiting: needs 1 review","wait":"sluice wait main --pull-request 41"}
+  {"pull_request":41,"branch":"main","state":"waiting: needs 1 review","head_revision":"8d2e07b…","wait":"sluice wait main --pull-request 41"}
   $ sluice wait main --pull-request 41 --timeout 9m --json
   ```
 

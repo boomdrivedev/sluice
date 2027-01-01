@@ -4556,11 +4556,13 @@ fn no_wait_waiting_for_a_review_answers_with_the_pull_request() {
         let g = OnGitHub::new(&kit, "reviews = 1");
         let w = g.session("unreviewed", &[("u.txt", "u\n")]);
         let doc: Value = serde_json::from_str(&g.submitted(&w, &["--no-wait", "--json"])).unwrap();
-        let n = g.pull_from("unit/unreviewed").number;
+        let pull = g.pull_from("unit/unreviewed");
+        let n = pull.number;
         assert_eq!(
             doc,
             serde_json::json!({
                 "pull_request": n, "branch": "main", "state": "waiting: needs 1 review",
+                "head_revision": pull.head,
                 "wait": format!("sluice wait main --pull-request {n}"),
             })
         );
@@ -4600,10 +4602,12 @@ fn no_wait_says_its_submission() {
         g.f.world.hold_runs(true);
         let w = g.session("worded", &[("worded.txt", "w\n")]);
         let said = g.submitted(&w, &["--no-wait"]);
-        let n = g.pull_from("unit/worded").number;
+        let pull = g.pull_from("unit/worded");
+        let (n, at) = (pull.number, Rev::new(pull.head));
+        let at = at.short();
         let id = g.of(n)[0]["id"].as_u64().unwrap();
         let lines: Vec<&str> = said.lines().collect();
-        let opened = format!("pushed unit/worded · opened #{n}: unit/worded");
+        let opened = format!("pushed unit/worded · opened #{n}: unit/worded · commit {at}");
         let at = lines.iter().position(|l| *l == opened).expect(&said);
         assert_eq!(
             lines.get(at + 1).copied(),
@@ -4895,8 +4899,9 @@ fn a_group_submit_queues_three_pull_requests_in_order() {
         let lines: Vec<&str> = said.lines().collect();
         for (k, name) in names.iter().enumerate() {
             let opened = format!(
-                "pushed unit/{name} · opened #{}: unit/{name} · marked ready for review",
-                ns[k]
+                "pushed unit/{name} · opened #{}: unit/{name} · commit {} · marked ready for review",
+                ns[k],
+                g.pushed(&format!("unit/{name}")).unwrap().short()
             );
             let at = lines
                 .iter()
@@ -4930,6 +4935,91 @@ fn a_group_submit_queues_three_pull_requests_in_order() {
                 g.of(*n)[0]["tested"]["submissions"],
                 serde_json::json!(ids),
                 "one combination of all three"
+            );
+        }
+    });
+}
+
+/// A submit for a commit that is not the head pushes nothing, opens nothing
+/// and leaves the pull request's live submission queued. A commit made while
+/// the submit is taken is not pushed: the one named is, and the answer names
+/// it.
+#[test]
+fn a_pull_request_offers_the_commit_named_or_nothing() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("cards", &[("a.txt", "a\n")]);
+        let seen = g.f.seams().driver.session(&w).unwrap().head;
+        let none = g.f.world.tip("main");
+        let (code, said) = g.submit(&w, &["--no-wait", "--match-head-commit", none.as_str()]);
+        assert_eq!(code, 2, "{said}");
+        assert!(
+            said.contains(none.as_str()) && said.contains(seen.as_str()),
+            "{said}"
+        );
+        assert_eq!(g.pushed("unit/cards"), None);
+        assert!(g.forge.held().unwrap().pulls.is_empty());
+
+        let (moved, name) = (g.f.world.work(&seen, &[("a.txt", Some("b\n"))]), w.clone());
+        let later = moved.clone();
+        g.f.world
+            .before_read(move |world| world.session(&name, &name, &later));
+        let out = g.submitted(
+            &w,
+            &[
+                "--no-wait",
+                "--json",
+                "--match-head-commit",
+                &seen.as_str()[..12],
+            ],
+        );
+        let doc: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}"));
+        assert_eq!(doc["head_revision"], seen.as_str(), "{doc}");
+        assert_eq!(g.pushed("unit/cards"), Some(seen.clone()));
+        let n = g.pull_from("unit/cards").number;
+        assert_eq!(g.of(n)[0]["head"], seen.as_str());
+
+        assert_eq!(g.f.seams().driver.session(&w).unwrap().head, moved);
+        let (code, said) = g.submit(&w, &["--no-wait", "--match-head-commit", seen.as_str()]);
+        assert_eq!(code, 2, "{said}");
+        assert_eq!(g.pushed("unit/cards"), Some(seen.clone()));
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_ne!(subs[0]["state"], "withdrawn", "{subs:?}");
+    });
+}
+
+/// Two worktrees of pull requests have a commit each: where one is at
+/// another, no branch is pushed and no pull request opened; else each item
+/// names its own.
+#[test]
+fn a_group_of_pull_requests_offers_the_commits_named_or_nothing() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let ws = g.sessions(&["c1", "c2"]);
+        let at = |w: &str| g.f.seams().driver.session(w).unwrap().head;
+        let (one, two) = (at(&ws[0]), at(&ws[1]));
+        let submit = |first: &Rev, second: &Rev| {
+            let (first, second) = (first.as_str(), second.as_str());
+            let commits = ["--match-head-commit", first, "--match-head-commit", second];
+            g.submit_group(&ws, &[&["--no-wait", "--json"][..], &commits].concat())
+        };
+        let (code, out) = submit(&one, &one);
+        assert_eq!(code, 2, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}"));
+        assert_eq!(doc["error"]["heads"][0]["head_revision"], two.as_str());
+        assert!(g.pushed("unit/c1").is_none() && g.pushed("unit/c2").is_none());
+        assert!(g.forge.held().unwrap().pulls.is_empty());
+        let (code, out) = submit(&one, &two);
+        assert_eq!(code, 0, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}"));
+        for (k, head) in [&one, &two].into_iter().enumerate() {
+            assert_eq!(
+                doc["submissions"][k]["head_revision"],
+                head.as_str(),
+                "{doc}"
             );
         }
     });
@@ -8374,8 +8464,9 @@ fn run_again_marks_ready_a_draft_another_host_sent_back() {
         let g = OnGitHub::unled(&kit, "", "");
         let (w, pull) = g.held_on_b("redrafted", &[("broken", "b\n")]);
         let n = pull.number;
-        let waiting = serde_json::json!({
-            "pull_request": n, "branch": "main", "state": "waiting to be taken in by b",
+        let mut waiting = serde_json::json!({
+            "pull_request": n, "branch": "main", "head_revision": pull.head,
+            "state": "waiting to be taken in by b",
             "wait": format!("sluice wait main --pull-request {n}"),
             "taken_in_by": { "host": "b" },
             "queue": {
@@ -8400,6 +8491,8 @@ fn run_again_marks_ready_a_draft_another_host_sent_back() {
         ]);
         assert_eq!(code, sluice::WAITING, "{out}");
         let doc: Value = serde_json::from_str(&out).unwrap();
+        // A wait takes no commit, so it names none.
+        waiting.as_object_mut().unwrap().remove("head_revision");
         assert_eq!(doc, waiting);
         assert_eq!(marks(), before, "nothing marked");
         assert_eq!(g.pushed("unit/redrafted"), pushed);

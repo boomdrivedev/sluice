@@ -727,7 +727,7 @@ impl LocalRefs {
             }
         }
         match name == revision && is_hex(revision) {
-            true => self.shortened(&revision.to_ascii_lowercase()),
+            true => self.begins_with(&revision.to_ascii_lowercase()),
             false => Ok(Named::Nothing),
         }
     }
@@ -745,7 +745,7 @@ impl LocalRefs {
 
     /// The one commit that begins with `short`, as git reads a shortened
     /// commit: an object of another kind that does is passed over.
-    fn shortened(&self, short: &str) -> Result<Named> {
+    fn begins_with(&self, short: &str) -> Result<Named> {
         let Ok(prefix) = gix::hash::Prefix::from_hex(short) else {
             return Ok(Named::Nothing);
         };
@@ -1115,6 +1115,10 @@ impl Branch for LocalRefs {
     /// them alone.
     fn named_here(&self, branch: &str, revision: &str) -> Result<Named> {
         self.named(branch, revision)
+    }
+
+    fn shortened(&self, short: &str) -> Result<Named> {
+        self.begins_with(&short.to_ascii_lowercase())
     }
 
     /// The host's ref is the branch here: it has no copy apart from it.

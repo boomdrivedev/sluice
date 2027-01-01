@@ -247,6 +247,9 @@ pub struct PullWait {
     /// submission of the request it reads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub takes_own: bool,
+    /// The commit that the submit offered, where the wait is a submit's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<sluice_seams::Rev>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own: Option<sluice_core::records::Submission>,
     /// Its state and the lines beneath it, as last said.
@@ -295,6 +298,9 @@ pub struct PullItem {
     pub worktree: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<sluice_core::ops::CopyDiffers>,
+    /// The commit that the act offers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<sluice_seams::Rev>,
     /// The submission the act queued for it, where it took its group
     /// whole, and what was queued ahead of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -343,6 +349,9 @@ pub struct SubmitAsk {
     pub drive: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+    /// The commit that each head must be, in their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub match_head_commit: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub status: bool,
     /// The worktrees as the command names them, each from its folder.
@@ -1362,6 +1371,7 @@ mod tests {
                     no_wait: true,
                     subject: vec!["a line".into()],
                     drive: Some("7c9e6679-7425-40de-944b-e07fc1f90ae7".into()),
+                    match_head_commit: vec!["4f1c9ae".into(), "8d2e07b".into()],
                     worktree: vec![".".into(), "../b".into()],
                     json: true,
                     ..Default::default()
@@ -1507,6 +1517,7 @@ mod tests {
                         number: 1,
                         worktree: "/w/a".into(),
                         copy: None,
+                        head: Some(sluice_seams::Rev::new("9a1b")),
                         id: Some(1),
                         ahead: vec![],
                         decided: Some(crate::Followed::Done(

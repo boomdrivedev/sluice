@@ -259,7 +259,7 @@ sluice submit main          # or: wt submit main
 It waits, and says what happened:
 
 ```
-submission 3 to main · 1 queued ahead (#2)
+submission 3 to main · 1 queued ahead (#2) · commit 77de68d
 testing main + #2 + #3 · 4 tasks to run, 2 replayed
 passed · landed as 9f2c1e4
 ```

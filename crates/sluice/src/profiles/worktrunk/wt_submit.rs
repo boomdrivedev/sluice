@@ -56,8 +56,13 @@ impl Tools for InProcess {
         Ok((code, out))
     }
 
-    fn standing(&self, branch: &str, worktree: &Path) -> std::result::Result<Standing, String> {
-        standing_in(branch, worktree)
+    fn standing(
+        &self,
+        branch: &str,
+        worktree: &Path,
+        expects: Option<&str>,
+    ) -> std::result::Result<Standing, String> {
+        standing_in(branch, worktree, expects)
     }
 
     fn removes_on_landing(&self, _: &Path) -> bool {

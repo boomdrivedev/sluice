@@ -193,7 +193,7 @@ while submission 1's push is on its way:
 
 ```console
 $ wt submit main
-submission 1 to main · nothing queued ahead
+submission 1 to main · nothing queued ahead · commit 356a192
 testing main + #1 · 1 tasks to run, 0 replayed
 passed · landed as f2a1614
 ```

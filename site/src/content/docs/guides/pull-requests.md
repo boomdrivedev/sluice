@@ -273,7 +273,7 @@ that runs `main`'s queue and where the request stands in that host's queue.
 
 ```console
 $ wt submit main --subject "Batch review cards"
-pushed batch-review · opened #41: Batch review cards
+pushed batch-review · opened #41: Batch review cards · commit d23ac2b
 waiting: needs 1 review, qa/approved
   forecast: merges without conflict behind #38, #40
 ```
@@ -357,7 +357,7 @@ is also the head submitted:
 
 ```console
 $ wt submit main
-opened #52: feature/review-cards
+opened #52: feature/review-cards · commit b464ddd
 this host's feature/review-cards is at 10e4791, behind origin's 8079db3; submitted 8079db3
 waiting: needs 1 review
 ```
@@ -415,8 +415,8 @@ one short of its conditions with what it lacks, and exits `2`:
 
 ```console
 $ sluice submit main --worktree ../feature-a --worktree ../feature-b --no-wait --subject "Runner credentials" --subject "Runner cache"
-pushed feature/a · opened #51: Runner credentials
-pushed feature/b · opened #52: Runner cache
+pushed feature/a · opened #51: Runner credentials · commit 13d1c60
+pushed feature/b · opened #52: Runner cache · commit b464ddd
 refused: #51 from ../feature-a needs 1 review
 refused: #52 from ../feature-b needs 1 review
 nothing submitted: #51, #52 are drafts at their heads
@@ -433,9 +433,9 @@ submission:
 
 ```console
 $ sluice submit main --worktree ../feature-a --worktree ../feature-b --no-wait
-pushed feature/a · updated #51: Runner credentials · marked ready for review
+pushed feature/a · updated #51: Runner credentials · commit 9ebd682 · marked ready for review
 submission 61 to main from #51 · nothing queued ahead
-pushed feature/b · updated #52: Runner cache · marked ready for review
+pushed feature/b · updated #52: Runner cache · commit f05e681 · marked ready for review
 submission 62 to main from #52 · 1 queued ahead (#51)
 ```
 

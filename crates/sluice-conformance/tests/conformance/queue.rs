@@ -61,7 +61,10 @@ fn launched_as(
         launch_event: event,
         submission: number,
     };
-    let submitted = h.sluice().submit_launched(&request, Some(launch)).unwrap();
+    let submitted = h
+        .sluice()
+        .submit_launched(&request, Some(launch), None)
+        .unwrap();
     submitted.expect("accepted")
 }
 
@@ -154,7 +157,7 @@ fn a_numbered_submit_after_a_push_with_no_answer_makes_nothing_twice() {
             launch_event: Some(7),
             submission: 1,
         };
-        let failed = h.sluice().submit_launched(&request, Some(launch));
+        let failed = h.sluice().submit_launched(&request, Some(launch), None);
         let failed = failed.expect_err("the push failed");
         let told = sluice_seams::push_unanswered(&failed);
         assert_eq!(told.is_some(), unanswered, "{how:?}: {failed:#}");

@@ -491,6 +491,10 @@ impl Branch for Branches {
         }
     }
 
+    fn shortened(&self, short: &str) -> Result<Named> {
+        self.local.shortened(short)
+    }
+
     fn copy(&self, branch: &str) -> Result<HostCopy> {
         match self.route(branch)? {
             Some(p) => p.copy(branch),

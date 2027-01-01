@@ -2729,6 +2729,11 @@ pub trait Branch {
     /// no remote (`a-read-of-sluice-changes-nothing`).
     fn named_here(&self, branch: &str, revision: &str) -> Result<Named>;
 
+    /// The commit that begins with `short`, of those that this host holds,
+    /// with no fetch: [`Named::Commit`], [`Named::NotUnique`] or
+    /// [`Named::Nothing`]. A tag and a branch of that name are no answer.
+    fn shortened(&self, short: &str) -> Result<Named>;
+
     /// What this host holds of the branch apart from it, read on the host
     /// alone, with no fetch.
     fn copy(&self, branch: &str) -> Result<HostCopy>;

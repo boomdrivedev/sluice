@@ -4,11 +4,12 @@
 //! as its delivery's message.
 
 use sluice_core::notice::NO_CHECK_READS;
+use sluice_core::ops::OtherHead;
 use sluice_core::records::{BesideWhy, FlakyKey, Recorded, State};
 use sluice_core::takes::OpenTake;
 use sluice_core::workflows::{is_barred, BARRED};
 use sluice_core::{BranchHeld, KeptOut};
-use sluice_seams::{Outcome, Rev, SettingsRefusal, Submitter};
+use sluice_seams::{Named, Outcome, Rev, SettingsRefusal, Submitter};
 
 use crate::profiles::fetches::CopyAge;
 use crate::profiles::github::readable::FORM;
@@ -714,6 +715,31 @@ pub fn settings_refusal(
     let way_on = settings_way_on(Mover::Agent(worktree), refusals);
     s.push_str(&format!("\n{way_on}"));
     s
+}
+
+/// A submit refused since the commit that it would take, of `head`, is not the
+/// one that it names.
+pub fn other_head_refusal(head: &str, other: &OtherHead) -> String {
+    let OtherHead {
+        given, head: at, ..
+    } = other;
+    let holds = match other.submission {
+        Some(id) => {
+            format!("submission {id}, the one made under this submit's number, holds commit {at}")
+        }
+        None => format!("the head of {head} is commit {at}"),
+    };
+    match &other.expected {
+        Named::Commit(expected) => {
+            format!("refused: this submit is for commit {expected}, and {holds}")
+        }
+        Named::NotUnique => format!(
+            "refused: more than one commit begins with {given}, and {holds}: name the commit in full"
+        ),
+        Named::Branch | Named::Nothing => format!(
+            "refused: no commit here begins with {given}, and {holds}"
+        ),
+    }
 }
 
 /// A submission refused since its own work changes the workflows `files`, for

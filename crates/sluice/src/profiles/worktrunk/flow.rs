@@ -10,7 +10,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use super::{Single, Standing, Submit};
+use super::{matching, Single, Standing, Submit};
 use crate::{INTERNAL, LANDED, USAGE};
 
 /// The exit of a run whose `sluice` could not be started.
@@ -25,9 +25,14 @@ pub trait Tools {
     /// and its standard output.
     fn sluice_output(&self, args: &[OsString]) -> Result<(i32, Vec<u8>)>;
 
-    /// What stands of `worktree`'s last submission to `branch`, or why it
-    /// could not be read.
-    fn standing(&self, branch: &str, worktree: &Path) -> std::result::Result<Standing, String>;
+    /// What stands of `worktree`'s last submission to `branch`, nothing where
+    /// its head is not the commit `expects`; or why it could not be read.
+    fn standing(
+        &self,
+        branch: &str,
+        worktree: &Path,
+        expects: Option<&str>,
+    ) -> std::result::Result<Standing, String>;
 
     /// Whether worktrunk removes `worktree` once it lands.
     fn removes_on_landing(&self, worktree: &Path) -> bool;
@@ -67,7 +72,7 @@ pub fn run(submit: &Submit, tools: &dyn Tools) -> i32 {
     }
     // Never a guess: a submit at the revision standing withdraws it
     // (`a-new-submission-from-a-place-withdraws-its-earlier-entry`).
-    let standing = match tools.standing(&one.branch, &one.worktree) {
+    let standing = match tools.standing(&one.branch, &one.worktree, one.expects.as_deref()) {
         Ok(standing) => standing,
         Err(e) => {
             tools.say(&format!(
@@ -126,6 +131,7 @@ pub fn run(submit: &Submit, tools: &dyn Tools) -> i32 {
             if one.json {
                 args.push("--json".into());
             }
+            args.extend(one.expects.as_deref().map(matching).into_iter().flatten());
             return sluice(tools, &args);
         }
         standing => {
@@ -181,7 +187,7 @@ fn sluice(tools: &dyn Tools, args: &[OsString]) -> i32 {
 /// would send now. A worktree is removed on this, never on an exit alone.
 fn landed(tools: &dyn Tools, branch: &str, worktree: &Path) -> bool {
     matches!(
-        tools.standing(branch, worktree),
+        tools.standing(branch, worktree, None),
         Ok(Standing::Submission { landed: true, .. } | Standing::PullRequest { landed: true, .. })
     )
 }
@@ -290,8 +296,14 @@ mod tests {
             Ok((self.submit, self.submitted.clone()))
         }
 
-        fn standing(&self, _: &str, _: &Path) -> std::result::Result<Standing, String> {
-            self.call("standing".into());
+        fn standing(
+            &self,
+            _: &str,
+            _: &Path,
+            expects: Option<&str>,
+        ) -> std::result::Result<Standing, String> {
+            let of = expects.map(|c| format!(" of {c}")).unwrap_or_default();
+            self.call(format!("standing{of}"));
             let mut q = self.standing.borrow_mut();
             match q.len() {
                 0 => Ok(Standing::Nothing),
@@ -397,6 +409,36 @@ mod tests {
                 "{calls:?}"
             );
         }
+    }
+
+    /// A run for one commit reads what stands of that commit alone: where
+    /// nothing does, sluice's submit is given the commit too, and its refusal
+    /// is the run's. What stands there is followed, or read for that commit.
+    #[test]
+    fn a_run_for_one_commit_names_it_to_sluice_each_time() {
+        let named = ["--match-head-commit", "4f1c9ae"];
+        let f = Fake {
+            submit: crate::CONFLICT,
+            keeps: true,
+            ..Fake::default()
+        };
+        assert_eq!(run(&submit(&named), &f), crate::CONFLICT);
+        assert_eq!(
+            f.calls(),
+            [
+                "standing of 4f1c9ae",
+                "sluice submit bolt/x --worktree /w/a --match-head-commit 4f1c9ae",
+            ]
+        );
+        let f = Fake::standing(vec![queued(1)]);
+        run(&submit(&[&named[..], &["--no-wait"]].concat()), &f);
+        assert_eq!(
+            f.calls(),
+            [
+                "standing of 4f1c9ae",
+                "sluice submit bolt/x --status --worktree /w/a --match-head-commit 4f1c9ae",
+            ]
+        );
     }
 
     /// A blame exits as sluice's submit does, and keeps the worktree

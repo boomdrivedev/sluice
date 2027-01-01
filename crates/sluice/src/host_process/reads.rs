@@ -300,6 +300,7 @@ pub(crate) fn cli_of(request: Request) -> Option<Cli> {
                 drive: None,
                 check: true,
                 head,
+                match_head_commit: Vec::new(),
                 status: false,
                 worktree: vec![path(worktree)],
                 json,

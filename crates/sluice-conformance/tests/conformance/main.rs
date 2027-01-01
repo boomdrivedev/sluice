@@ -30,6 +30,7 @@ mod landing;
 mod landing_proof;
 mod landing_takes;
 mod lead_ref;
+mod match_head_commit;
 mod number_on_two_branches;
 mod peers;
 mod places;

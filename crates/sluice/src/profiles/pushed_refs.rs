@@ -1451,6 +1451,10 @@ impl Branch for PushedRefs {
         )
     }
 
+    fn shortened(&self, short: &str) -> Result<sluice_seams::Named> {
+        Branch::shortened(&self.local, short)
+    }
+
     /// The host's `refs/heads/<branch>`, sluice's copy of the remote's
     /// branch, read with no fetch.
     fn copy(&self, branch: &str) -> Result<HostCopy> {

@@ -8,7 +8,7 @@ sidebar:
 | Command | |
 |---|---|
 | `sluice` | Where this worktree stands: its submission, each branch's queue, its place, and what to run next. `--json` for a status line. |
-| `sluice submit <branch>` | Queue this worktree's head and wait for the outcome; to a branch with pull requests, open one for it instead. `--no-wait` returns once queued or opened; `--status` reports where the last submission from this worktree stands; `--check` only reports whether it would conflict, and `--check --head <branch>` whether a branch no worktree holds would; `--after 2,5` lands it after those; `--json` for scripts. `--head <branch>` without `--check` submits that branch, one sluice lands on, in place of this worktree's head, from anywhere in the repository ([below](#submitting-a-branch-by-name)). `--subject <text>`, one line saying what lands, titles the pull request it opens and names its landing commit. Under the default [landing subject](/reference/configuration/#landing), a Conventional Commit, such as `feat: batch review cards`, is the commit's first line whole. Any other subject follows `chore(land): #<number>`. `--drive <id>` names the drive that the submission's work belongs to, as its caller names it, and the submission keeps it; with no `--drive`, it has none, and `--drive host` is refused ([the drive's store](/reference/state/#the-drives-store)). `--worktree <path>` given more than once submits each worktree's head as one act, in that order, with one `--subject` per `--worktree` or none ([below](#submitting-several-worktrees-as-one-act)). |
+| `sluice submit <branch>` | Queue this worktree's head and wait for the outcome; to a branch with pull requests, open one for it instead. `--no-wait` returns once queued or opened; `--status` reports where the last submission from this worktree stands; `--check` only reports whether it would conflict, and `--check --head <branch>` whether a branch no worktree holds would; `--after 2,5` lands it after those; `--json` for scripts. `--head <branch>` without `--check` submits that branch, one sluice lands on, in place of this worktree's head, from anywhere in the repository ([below](#submitting-a-branch-by-name)). `--match-head-commit <commit>` submits that commit or nothing ([below](#submitting-one-commit)). `--subject <text>`, one line saying what lands, titles the pull request it opens and names its landing commit. Under the default [landing subject](/reference/configuration/#landing), a Conventional Commit, such as `feat: batch review cards`, is the commit's first line whole. Any other subject follows `chore(land): #<number>`. `--drive <id>` names the drive that the submission's work belongs to, as its caller names it, and the submission keeps it; with no `--drive`, it has none, and `--drive host` is refused ([the drive's store](/reference/state/#the-drives-store)). `--worktree <path>` given more than once submits each worktree's head as one act, in that order, with one `--subject` per `--worktree` or none ([below](#submitting-several-worktrees-as-one-act)). |
 | `sluice wait <id>` | Wait for a submission's outcome, following sluice's host process, which runs the rounds, as a waiting submit does; `sluice wait <branch>` for this worktree's last submission to it. It runs no round of its own. `--timeout 9m` returns after that long with the submission as it stands, and exits `5`; however short the time, the wait first reads what one pass of the host process left; `--json` prints its record. sluice's host process reads the queue of every repository it holds, and every wait and watch follows what it read ([below](#who-runs-the-rounds)). |
 | `sluice inbox` | Hand over every outcome still owed to this worktree's submissions, printing each with the key to confirm it by. Each is handed over again by every inbox until it, or a later outcome of the worktree in the same store, is confirmed. Run once when a session starts again, or by a tool that submits without waiting. `--confirm` confirms each on receipt, `--new` hands over only what nothing has yet, and `--json` is for scripts ([below](#sluice-inbox)). |
 | `sluice outcomes` | Every outcome of this repository in one drive's store past a position, for a tool that keeps its own position in a store of its own, such as flume host: the outcomes in the store's order, and the position, one number, to save with what it does with them. `--drive <id>` names the drive, `local` where none is given, and `--drive host` is refused ([the drive's store](/reference/state/#the-drives-store)); `--after <number>` reads past the position an earlier read gave, and `--json` is for scripts. It records nothing ([below](#sluice-outcomes)). |
@@ -99,7 +99,7 @@ beyond its commits refuses nothing.
 
 ```console
 $ sluice submit main --head feature/runner
-submission 52 to main from feature/runner · 1 queued ahead (#51)
+submission 52 to main from feature/runner · 1 queued ahead (#51) · commit a933498
 testing main + #51 + #52 · 12s of 45m
 testing main + #51 + #52 · 4 tasks to run, 9 replayed
 passed · landed as b7d2e94
@@ -114,7 +114,7 @@ submit would withdraw, so the forecast says what the submit would meet.
 
 It takes `--after`, `--priority`, `--no-wait`, `--json` and one
 `--subject`, as any submit does. `--no-wait --json` answers
-`{"id","branch","ahead"}`. With no subject, the landing commit names the
+`{"id","branch","head_revision","ahead"}`. With no subject, the landing commit names the
 branch. `--head` with `--worktree`, with `--status` or with more than
 one `--subject` exits `64` before anything is read. It refuses, exits
 `2` and writes nothing for a branch that doesn't exist, `no branch
@@ -162,6 +162,53 @@ To a branch that takes pull requests, the submit opens or updates the
 pull request from the branch, ready for review, and titles it by
 `--subject` or the branch's name. It pushes nothing. sluice takes the
 pull request in as any other and posts its outcome on it.
+
+## Submitting one commit
+
+sluice reads the head as it takes the submit. Another commit can be made
+between your look at the head and that moment. `--match-head-commit
+<commit>` names the commit you tested, read or signed, as `gh pr merge`
+does. sluice submits that commit or nothing:
+
+```console
+$ sluice submit main --match-head-commit 4f1c9ae
+refused: this submit is for commit 4f1c9ae2b7d05c83e91f6a4408d2c75be3a19f60, and the head of runner is commit 8d2e07b65a1f4c39d0e8b7726f5a90c41e3db812
+```
+
+The refusal exits `2` and names both commits. Nothing is queued, pushed or
+opened, and an earlier submission of the worktree stays in the queue as it
+was. Any other commit is refused, one that only merges the branch in too.
+
+sluice compares the commit that the submission records. It reads the head
+again each time the branch moves while it takes the submit, and it compares
+again each time. For a branch that sluice lands on, that commit is the
+remote's, not this host's copy.
+
+Give the commit by its id, whole or shortened to four characters or more.
+A name such as `HEAD` exits `64`. sluice refuses a shortened id that more
+than one commit begins with, or that none on this host does. That refusal
+names the head and proposes no submit.
+
+With several worktrees, give the option once for each, in their order. One
+that's at another commit refuses them all, and any other count exits `64`.
+The option goes with `--head`, `--subject` and `--no-wait`, and not with
+`--check`. With `--status`, sluice refuses where a submit would be refused.
+
+Under `--json`, `error.heads` lists each head that is another commit:
+
+```json
+{"error":{"kind":"refused","message":"this submit is for commit 4f1c9ae…, and the head of runner is commit 8d2e07b…","next":["sluice submit main"],"heads":[{"given":"4f1c9ae","expected_revision":"4f1c9ae2b7d05c83e91f6a4408d2c75be3a19f60","head_revision":"8d2e07b65a1f4c39d0e8b7726f5a90c41e3db812"}]}}
+```
+
+`given` is the commit as you named it, and `expected_revision` is `null`
+where that names no one commit. An item of several worktrees also has its
+`worktree`. An item has `submission` where a tool's own number for this submit
+already made that submission, which holds another commit. No other refusal
+has `heads`, so a program that finds it knows that the head moved. The
+commands in `next` leave the old commit out: read the new one first.
+
+Every submit answers with the commit it took: `· commit 8d2e07b` in words,
+and `head_revision` with `--no-wait --json`.
 
 ## Refused at submit
 
@@ -363,9 +410,9 @@ branch as one act, in the order given:
 
 ```console
 $ sluice submit main --worktree ../feature-a --worktree ../feature-b --worktree ../feature-c
-submission 41 to main from ../feature-a · nothing queued ahead
-submission 42 to main from ../feature-b · 1 queued ahead (#41)
-submission 43 to main from ../feature-c · 2 queued ahead (#41, #42)
+submission 41 to main from ../feature-a · nothing queued ahead · commit 761f22b
+submission 42 to main from ../feature-b · 1 queued ahead (#41) · commit 92cfceb
+submission 43 to main from ../feature-c · 2 queued ahead (#41, #42) · commit 0286dd5
 ```
 
 sluice queues all of them or none. When a worktree holds changes beyond
@@ -403,8 +450,8 @@ is contested with:
 
 ```console
 $ sluice submit main --worktree ../feature-a --worktree ../feature-b
-submission 44 to main from ../feature-a · nothing queued ahead
-submission 45 to main from ../feature-b · 1 queued ahead (#44)
+submission 44 to main from ../feature-a · nothing queued ahead · commit 98fbc42
+submission 45 to main from ../feature-b · 1 queued ahead (#44) · commit fb64435
 #44 queued
 testing main + #44 + #45 · 12s of 45m
 submission 44 from ../feature-a:
@@ -423,8 +470,8 @@ exits `0` once all are queued.
 
 Under `--json` it prints one document however it ends,
 `{"branch","submissions"}`, one item per worktree in the order given,
-each with its `worktree`. With `--no-wait` an item holds `id` and
-`ahead`, and `warnings` when it was taken unchecked; waiting, it is the submission's record, as `sluice status <id>
+each with its `worktree`. With `--no-wait` an item holds `id`, `ahead` and
+`head_revision`, and `warnings` when it was taken unchecked; waiting, it is the submission's record, as `sluice status <id>
 --json` prints it but for its `notice`. A refusal's error document lists the refused
 worktrees under `worktrees`. `--check` and `--status` take one worktree,
 and exit `64` given more.
@@ -1891,7 +1938,7 @@ worktrunk](/guides/worktrunk/) has the move from `wt merge`.
 
 ```console
 $ wt submit feature/concurrent-units
-submission 12 to feature/concurrent-units · nothing queued ahead
+submission 12 to feature/concurrent-units · nothing queued ahead · commit 7b52009
 testing feature/concurrent-units + #12 · 4s of 15m
 testing feature/concurrent-units + #12 · 31/33 tasks · running tests:t-cards 1m10s, tests:e2e 40s · 1m52s of 15m
 testing feature/concurrent-units + #12 · 32/33 tasks · running tests:t-cards 1m31s · 2m13s of 15m
@@ -1934,7 +1981,7 @@ any other, and sluice submits it once they hold:
 
 ```console
 $ wt submit main --subject "Batch review cards"
-pushed batch-review · opened #41: Batch review cards
+pushed batch-review · opened #41: Batch review cards · commit d23ac2b
 waiting: needs 1 review, qa/approved
   forecast: merges without conflict behind #38, #40
 queued behind #38, #40
@@ -1957,16 +2004,16 @@ beside it:
 
 ```console
 $ wt submit main --no-wait --subject "Batch review cards"
-pushed batch-review · opened #41: Batch review cards
+pushed batch-review · opened #41: Batch review cards · commit d23ac2b
 submission 12 to main from #41 · nothing queued ahead
 wait: sluice wait main --pull-request 41
 $ wt submit main --no-wait --json
-{"id":12,"branch":"main","ahead":[],"pull_request":41,"wait":"sluice wait main --pull-request 41"}
+{"id":12,"head_revision":"8d2e07b65a1f4c39d0e8b7726f5a90c41e3db812","branch":"main","ahead":[],"pull_request":41,"wait":"sluice wait main --pull-request 41"}
 ```
 
 Otherwise it answers with the pull request and what it waits for, as
 `wt submit main --status` reports it later: under `--json`,
-`{"pull_request":41,"branch":"main","state":"waiting: needs 1 review","wait":"sluice wait main --pull-request 41"}`,
+`{"pull_request":41,"branch":"main","state":"waiting: needs 1 review","head_revision":"8d2e07b…","wait":"sluice wait main --pull-request 41"}`,
 with no `id`. Either way, `wait` is the command that follows the pull
 request by its number, from any folder and on any host, and the words
 end with it: `wait: sluice wait main --pull-request 41`.
@@ -1981,7 +2028,7 @@ like any others. After a run the time limit ended, with no new commits:
 
 ```console
 $ wt submit main
-pushed batch-review · updated #41: Batch review cards · marked ready for review
+pushed batch-review · updated #41: Batch review cards · commit 4eaf81e · marked ready for review
 queued behind #38
 testing main + #38 + #41
 testing main + #38 + #41 · 2 tasks to run, 0 replayed
@@ -2888,7 +2935,7 @@ as `sluice wait` exits `5`:
 
 ```console
 $ sluice submit main --no-wait --json
-{"id":12,"branch":"main","ahead":[]}
+{"id":12,"head_revision":"8d2e07b65a1f4c39d0e8b7726f5a90c41e3db812","branch":"main","ahead":[]}
 $ sluice wait 12 --timeout 9m --json
 ```
 

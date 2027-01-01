@@ -685,6 +685,7 @@ fn cli_of(request: Request) -> Cli {
             drive: submit.drive,
             check: false,
             head: submit.head,
+            match_head_commit: submit.match_head_commit,
             status: submit.status,
             worktree: submit.worktree,
             json: submit.json,

@@ -69,6 +69,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use sluice_core::ops::OtherHead;
 use sluice_core::overview::{in_queue, BranchView, CandidateView, Held};
 use sluice_core::records::{Beside, BranchHold, CopyBehind, Event, FailedTask, State, Submission};
 use sluice_core::start_failures::StartFailureView;
@@ -77,7 +78,7 @@ use sluice_core::{
     Lookup, Owed, Requester, Seams, Several, Sluice, Status, SubmitHead, SubmitRefusal,
     SubmitRequest, Unread, WithdrawRefusal, Withdrew,
 };
-use sluice_seams::{Decided, Rev, Session, SessionPlace, Submitter};
+use sluice_seams::{Decided, Named, Rev, Session, SessionPlace, Submitter};
 use told::Kind;
 
 /// Exits of a waiting submit and `sluice wait`.
@@ -197,6 +198,7 @@ Examples:
   $ sluice submit main --after 12,14 --priority 5
   $ sluice submit main --worktree ../b1 --worktree ../b2   both heads as one act
   $ sluice submit main --head feature/x --no-wait   a branch sluice lands on, by name
+  $ sluice submit main --match-head-commit 4f1c9ae   that commit, or nothing
 
 Exit codes:
   0    landed, whatever failed after the landing (said on stderr)
@@ -528,6 +530,17 @@ pub enum Command {
         /// the branch whose revision to forecast.
         #[arg(long, value_name = "BRANCH")]
         head: Option<String>,
+        /// The commit that this submit is for, whole or shortened to four
+        /// characters or more. Where the head is another one as sluice takes
+        /// it, nothing is submitted, and the refusal names both. With several
+        /// worktrees, once for each, in their order.
+        #[arg(
+            long,
+            value_name = "COMMIT",
+            value_parser = commit_id,
+            conflicts_with = "check"
+        )]
+        match_head_commit: Vec<String>,
         /// Only say where this worktree's last submission, or its pull
         /// request, stands.
         #[arg(long)]
@@ -1109,6 +1122,8 @@ impl Pushers for () {
 /// What `sluice submit` to a branch with pull requests opened or updated.
 pub struct Opened {
     pub number: u64,
+    /// The commit that it offers.
+    pub head: Rev,
     /// What it did: the branch pushed, if it pushed one, and the pull
     /// request.
     pub said: String,
@@ -1425,7 +1440,8 @@ pub trait PullRequests {
     /// (`a-submit-pushes-nothing-to-a-branch-sluice-lands-on`). A branch
     /// named is read through the core's session, never the driver's. The
     /// pull request carries `priority`, so whichever host takes it in
-    /// queues it at the priority its submit named.
+    /// queues it at the priority its submit named. Where the head is another
+    /// commit than `expects`, nothing is pushed, opened or withdrawn.
     #[allow(clippy::too_many_arguments)]
     fn open(
         &self,
@@ -1435,6 +1451,7 @@ pub trait PullRequests {
         branch: &str,
         subject: Option<&str>,
         priority: i64,
+        expects: Option<&str>,
     ) -> Result<Result<Opened, SubmitRefusal>>;
 
     /// Push each of `worktrees`' branches and open or update its
@@ -1443,7 +1460,8 @@ pub trait PullRequests {
     /// worktree, or none of them when any worktree is refused; then, for
     /// more than one, mark each ready and queue them all in one write, or,
     /// when any falls short of its conditions, leave each a draft and
-    /// queue none. Each carries `priority`, as in [`PullRequests::open`].
+    /// queue none. Each carries `priority`, as in [`PullRequests::open`], and
+    /// has its own commit of `expects`, which are empty or one per worktree.
     #[allow(clippy::too_many_arguments)]
     fn open_group(
         &self,
@@ -1453,6 +1471,7 @@ pub trait PullRequests {
         _subjects: &[String],
         branch: &str,
         _priority: i64,
+        _expects: &[String],
     ) -> Result<Result<Vec<Opened>, GroupRefused>> {
         anyhow::bail!("{branch} takes no pull requests")
     }
@@ -1579,6 +1598,7 @@ impl PullRequests for () {
         branch: &str,
         _: Option<&str>,
         _: i64,
+        _: Option<&str>,
     ) -> Result<Result<Opened, SubmitRefusal>> {
         anyhow::bail!("{branch} takes no pull requests")
     }
@@ -2532,6 +2552,7 @@ pub fn submit_run(
         subject,
         drive,
         head,
+        match_head_commit,
         status,
         worktree,
         json,
@@ -2551,6 +2572,7 @@ pub fn submit_run(
         subject,
         drive,
         head,
+        match_head_commit,
         status,
         worktree,
         json,
@@ -2663,6 +2685,7 @@ fn dispatch(
             drive,
             check,
             head,
+            match_head_commit,
             status,
             worktree,
             json,
@@ -2678,6 +2701,7 @@ fn dispatch(
                 subject,
                 drive,
                 head,
+                match_head_commit,
                 status,
                 worktree,
                 json,
@@ -3532,6 +3556,15 @@ fn drive_id(drive: &str) -> std::result::Result<String, String> {
     Ok(id.as_str().to_owned())
 }
 
+/// A commit by its id, whole or shortened as git shortens one. A name such as
+/// `HEAD` says nothing of which commit its caller saw, so it is none.
+fn commit_id(given: &str) -> std::result::Result<String, String> {
+    match (4..=64).contains(&given.len()) && given.bytes().all(|b| b.is_ascii_hexdigit()) {
+        true => Ok(given.to_ascii_lowercase()),
+        false => Err("give a commit by its id, four characters of it or more".into()),
+    }
+}
+
 /// `sluice submit`, as `sluice host` makes it: the submission written, its
 /// pull request opened where its branch takes them, and what it says; then,
 /// for a waiting submit, the wait it follows, which its command follows.
@@ -3553,6 +3586,7 @@ pub fn submit_command(
         subject,
         drive,
         head,
+        match_head_commit: expects,
         status,
         worktree,
         json,
@@ -3630,6 +3664,15 @@ pub fn submit_command(
             given(subject.len(), "subject"),
             given(worktree.len(), "worktree")
         ))
+    } else if let Some(why) = expects.iter().find_map(|c| commit_id(c).err()) {
+        Some(format!("--match-head-commit: {why}"))
+    } else if !expects.is_empty() && expects.len() != worktree.len() {
+        Some(format!(
+            "--match-head-commit is given {} times for {} heads; give it once for each, in their \
+             order, or not at all",
+            expects.len(),
+            worktree.len()
+        ))
     } else {
         None
     };
@@ -3657,6 +3700,7 @@ pub fn submit_command(
             trace,
             drive,
             launch: None,
+            expects,
         };
         if takes_pulls(s, &req.branch)? {
             return submit_pull_group(s, host, pulls, clock, req, no_wait, json, out);
@@ -3665,6 +3709,7 @@ pub fn submit_command(
     }
     let worktree = worktree.into_iter().next().unwrap_or_else(|| ".".into());
     let subject = subject.into_iter().next();
+    let expects = expects.into_iter().next();
     if check {
         let code = forecast(
             here,
@@ -3686,6 +3731,7 @@ pub fn submit_command(
                 no_wait,
                 subject: subject.as_deref(),
                 priority,
+                expects: expects.as_deref(),
             };
             let named = SubmitHead::Branch(named);
             return submit_pull(
@@ -3708,11 +3754,25 @@ pub fn submit_command(
                 drive,
             },
             launch,
+            expects,
             no_wait,
             json,
             confirms,
             out,
         );
+    }
+    // `--status` of the commit that a submit would send, or the refusal that
+    // the submit would get.
+    if let (true, Some(given)) = (status, &expects) {
+        let session = s.seams().driver.session(&worktree)?;
+        let sends = s.submitted_head(&session)?.head;
+        let at = SubmitHead::Worktree(worktree.clone());
+        if let Some(other) = s.other_head(&at, given, &sends)? {
+            let r = SubmitRefusal::OtherHead(other);
+            let text = refusal(&r, &worktree, &head_name(s, &at), &branch, pushers)?;
+            tell_refusal(out, json, &r, &text, &branch)?;
+            return Ok(Submitted::Done(CONFLICT));
+        }
     }
     if takes_pulls(s, &branch)? {
         let mode = if status {
@@ -3722,6 +3782,7 @@ pub fn submit_command(
                 no_wait,
                 subject: subject.as_deref(),
                 priority,
+                expects: expects.as_deref(),
             }
         };
         let worktree = SubmitHead::Worktree(worktree);
@@ -3750,6 +3811,7 @@ pub fn submit_command(
             drive,
         },
         launch,
+        expects,
         no_wait,
         json,
         confirms,
@@ -4044,6 +4106,7 @@ fn refusal(
         SubmitRefusal::NamedTwice(earlier) => {
             format!("refused: {worktree} is {earlier}'s worktree, named twice")
         }
+        SubmitRefusal::OtherHead(other) => words::other_head_refusal(named, other),
         SubmitRefusal::LacksHead {
             held,
             missing,
@@ -4068,8 +4131,9 @@ fn refusal(
 }
 
 /// Say a refused submit's `text`, or with `json` its document, which holds
-/// each thing the settings check refused under `settings`, and each take
-/// under test that it was refused for under `takes`.
+/// each thing the settings check refused under `settings`, each take under
+/// test that it was refused for under `takes`, and a head that is not the
+/// commit that the submit names under `heads`.
 fn tell_refusal(
     out: &mut dyn Write,
     json: bool,
@@ -4089,8 +4153,32 @@ fn tell_refusal(
             doc["error"]["takes"] = takes.iter().map(take_json).collect();
             Ok(writeln!(out, "{}", crate::json::line(&doc))?)
         }
+        SubmitRefusal::OtherHead(other) if json => {
+            let mut doc = told::document(Kind::Refused, text, &next);
+            doc["error"]["heads"] = serde_json::json!([other_head_json(other)]);
+            Ok(writeln!(out, "{}", crate::json::line(&doc))?)
+        }
         _ => told::tell(out, json, Kind::Refused, text, &next),
     }
+}
+
+/// A head that is not the commit that its submit names, as the error document
+/// gives it. No other refusal gives one, so a program reads from it that the
+/// head moved.
+fn other_head_json(other: &OtherHead) -> serde_json::Value {
+    let expected = match &other.expected {
+        Named::Commit(rev) => Some(rev),
+        _ => None,
+    };
+    let mut doc = serde_json::json!({
+        "given": other.given,
+        "expected_revision": expected,
+        "head_revision": other.head,
+    });
+    if let Some(id) = other.submission {
+        doc["submission"] = id.into();
+    }
+    doc
 }
 
 /// A take under test as the error document gives it: its number, and its
@@ -4109,6 +4197,15 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
         | SubmitRefusal::LacksHead { .. } => {
             vec![format!("sluice submit {branch}")]
         }
+        // With no commit in it: whoever read the new one names it.
+        SubmitRefusal::OtherHead(other) => match (&other.expected, other.submission) {
+            (_, Some(id)) => vec![wait_command(id, branch)],
+            (Named::Commit(_), None) => vec![match &other.by_name {
+                Some(name) => format!("sluice submit {branch} --head {name}"),
+                None => format!("sluice submit {branch}"),
+            }],
+            _ => vec![],
+        },
         SubmitRefusal::Workflows(_) => vec![],
         SubmitRefusal::Detached | SubmitRefusal::LongName | SubmitRefusal::Unfit(_) => vec![],
         SubmitRefusal::NoBranch => vec![
@@ -4296,12 +4393,13 @@ fn submit(
     clock: &dyn Clock,
     req: SubmitRequest,
     launch: Option<sluice_core::ops::Launched>,
+    expects: Option<String>,
     no_wait: bool,
     json: bool,
     confirms: Confirms,
     out: &mut dyn Write,
 ) -> Result<Submitted> {
-    let accepted = match s.submit_launched(&req, launch)? {
+    let accepted = match s.submit_launched(&req, launch, expects)? {
         Ok(a) => a,
         Err(r) => {
             let named = head_name(s, &req.head);
@@ -4352,7 +4450,12 @@ fn submit(
             SubmitHead::Worktree(_) => String::new(),
             SubmitHead::Branch(b) => format!(" from {b}"),
         };
-        writeln!(out, "submission {id} to {}{from} · {ahead}", req.branch)?;
+        let at = accepted.head.short();
+        writeln!(
+            out,
+            "submission {id} to {}{from} · {ahead} · commit {at}",
+            req.branch
+        )?;
         if accepted.already_submitted {
             writeln!(out, "{}", ALREADY_SUBMITTED)?;
         }
@@ -4480,7 +4583,12 @@ fn submit_group(
     if !json {
         for (w, a) in &items {
             let ahead = queued_ahead(&a.ahead, |i| format!("#{i}"));
-            writeln!(out, "submission {} to {branch} from {w} · {ahead}", a.id)?;
+            let at = a.head.short();
+            writeln!(
+                out,
+                "submission {} to {branch} from {w} · {ahead} · commit {at}",
+                a.id
+            )?;
             if a.already_submitted {
                 writeln!(out, "{}", ALREADY_SUBMITTED)?;
             }
@@ -4618,6 +4726,9 @@ fn refused_group(
     let mut settings = Vec::new();
     // The takes under test that it was refused for, each with its worktree.
     let mut takes = Vec::new();
+    // The heads that are not the commits that the act names, each with its
+    // worktree.
+    let mut heads = Vec::new();
     for (w, r) in refused {
         let named = match req.heads.iter().find(|h| h.name() == w) {
             Some(h) => head_name(s, h),
@@ -4647,6 +4758,11 @@ fn refused_group(
                 settings.push(one);
             }
         }
+        if let SubmitRefusal::OtherHead(other) = r {
+            let mut one = other_head_json(other);
+            one["worktree"] = serde_json::json!(w);
+            heads.push(one);
+        }
         if let SubmitRefusal::TakeOpen { takes: open, .. } = r {
             for take in open {
                 let mut one = take_json(take);
@@ -4667,6 +4783,9 @@ fn refused_group(
         }
         if !takes.is_empty() {
             doc["error"]["takes"] = takes.into();
+        }
+        if !heads.is_empty() {
+            doc["error"]["heads"] = heads.into();
         }
         writeln!(out, "{}", crate::json::line(&doc))?;
     } else {
@@ -7581,6 +7700,8 @@ enum PullMode<'a> {
         no_wait: bool,
         subject: Option<&'a str>,
         priority: i64,
+        /// The commit that the head must be.
+        expects: Option<&'a str>,
     },
     /// Only say where it stands.
     Status,
@@ -7666,6 +7787,8 @@ fn submit_pull(
     let no_wait = matches!(mode, PullMode::Open { no_wait: true, .. });
     // How the host's copy differed from what the submit opened.
     let mut copy = None;
+    // The commit that the submit offers.
+    let mut offered = None;
     let number = match mode {
         PullMode::Status => match pulls.find(seams, clock, branch, worktree)? {
             Some(n) => n,
@@ -7677,14 +7800,18 @@ fn submit_pull(
             }
         },
         PullMode::Open {
-            subject, priority, ..
-        } => match pulls.open(seams, clock, head, branch, subject, priority)? {
+            subject,
+            priority,
+            expects,
+            ..
+        } => match pulls.open(seams, clock, head, branch, subject, priority, expects)? {
             Ok(o) => {
                 if !json {
                     writeln!(out, "{}", o.said)?;
                 }
                 warn_of_branch(s, branch, json, out)?;
                 copy = o.copy;
+                offered = Some(o.head);
                 o.number
             }
             Err(r) => {
@@ -7718,6 +7845,7 @@ fn submit_pull(
         number,
         delivered_to,
         takes_own: !status && !no_wait,
+        head: offered,
         ..Default::default()
     };
     let once = PullOnce {
@@ -7756,6 +7884,15 @@ fn submit_pull(
             queued: false,
         },
     })
+}
+
+/// `doc` of a pull request with the commit that a submit offered in it, where
+/// it was a submit's.
+fn with_offered(mut doc: serde_json::Value, head: Option<&Rev>) -> serde_json::Value {
+    if let Some(head) = head {
+        doc["head_revision"] = serde_json::json!(head);
+    }
+    doc
 }
 
 /// How the state of a pull request that waits for something begins.
@@ -7980,13 +8117,16 @@ fn pull_once(
             return Ok(Pulled::Ended(code));
         }
         f @ (Followed::Landed { .. } | Followed::SentBack { .. }) => {
-            return Ok(Pulled::Ended(across(number, branch, &f, copy, json, out)?));
+            let head = pull.head.as_ref();
+            let code = across(number, branch, &f, head, copy, json, out)?;
+            return Ok(Pulled::Ended(code));
         }
         Followed::Closed => {
             if json {
                 let doc = serde_json::json!({
                     "pull_request": number, "branch": branch, "state": "closed",
                 });
+                let doc = with_offered(doc, pull.head.as_ref());
                 writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
             } else {
                 writeln!(out, "#{number} was closed without landing")?;
@@ -8030,8 +8170,8 @@ fn pull_once(
                     // The wait that follows the request from any folder,
                     // beside the submission.
                     let doc = serde_json::json!({
-                        "id": sub.id, "branch": branch, "ahead": ahead,
-                        "pull_request": number, "wait": pull_wait(branch, number),
+                        "id": sub.id, "head_revision": sub.head, "branch": branch,
+                        "ahead": ahead, "pull_request": number, "wait": pull_wait(branch, number),
                     });
                     writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
                 } else {
@@ -8098,6 +8238,7 @@ fn pull_once(
                         "pull_request": number, "branch": branch, "state": now.0,
                         "wait": pull_wait(branch, number),
                     });
+                    let doc = with_offered(doc, pull.head.as_ref());
                     let doc = There::with(doc, pull.there.as_ref())?;
                     writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
                 } else if !json {
@@ -8166,6 +8307,7 @@ fn pull_still(
             "pull_request": number, "branch": branch, "state": state,
             "wait": pull_wait(branch, number),
         });
+        let doc = with_offered(doc, pull.head.as_ref());
         let doc = There::with(doc, pull.there.as_ref())?;
         writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
     } else {
@@ -8260,25 +8402,32 @@ fn submit_pull_group(
     let seams = s.seams();
     let branch = &req.branch;
     let names = req.names();
-    let opened =
-        match pulls.open_group(seams, clock, &names, &req.subjects, branch, req.priority)? {
-            Ok(o) => o,
-            Err(GroupRefused::Worktrees(refused)) => {
-                return Ok(Submitted::Done(refused_group(
-                    s,
-                    &req,
-                    &refused,
-                    &(),
-                    json,
-                    out,
-                )?))
-            }
-            Err(GroupRefused::Short { opened, short }) => {
-                let code = short_group(&req, &opened, &short, json, out)?;
-                warn_of_branch(s, branch, json, out)?;
-                return Ok(Submitted::Done(code));
-            }
-        };
+    let opened = match pulls.open_group(
+        seams,
+        clock,
+        &names,
+        &req.subjects,
+        branch,
+        req.priority,
+        &req.expects,
+    )? {
+        Ok(o) => o,
+        Err(GroupRefused::Worktrees(refused)) => {
+            return Ok(Submitted::Done(refused_group(
+                s,
+                &req,
+                &refused,
+                &(),
+                json,
+                out,
+            )?))
+        }
+        Err(GroupRefused::Short { opened, short }) => {
+            let code = short_group(&req, &opened, &short, json, out)?;
+            warn_of_branch(s, branch, json, out)?;
+            return Ok(Submitted::Done(code));
+        }
+    };
     if !json {
         // What is queued ahead is named as on a pull request: the act's
         // own by their pull requests, the rest as intake last read them.
@@ -8321,6 +8470,7 @@ fn submit_pull_group(
                 number: o.number,
                 worktree: w.clone(),
                 copy: o.copy.clone(),
+                head: Some(o.head.clone()),
                 id: o.submission.as_ref().map(|a| a.id),
                 ahead: o
                     .submission
@@ -8469,6 +8619,7 @@ fn pulls_end(
                 Some(f @ (Followed::Landed { .. } | Followed::SentBack { .. })) => across_json(f),
                 _ => There::with(serde_json::json!({ "state": state(o) }), o.there.as_ref())?,
             };
+            item = with_offered(item, o.head.as_ref());
             item["worktree"] = serde_json::json!(o.worktree);
             item["pull_request"] = serde_json::json!(o.number);
             if o.decided.is_none() {
@@ -8576,12 +8727,13 @@ fn across(
     number: u64,
     branch: &str,
     f: &Followed,
+    head: Option<&Rev>,
     copy: Option<&CopyDiffers>,
     json: bool,
     out: &mut dyn Write,
 ) -> Result<i32> {
     if json {
-        let mut doc = across_json(f);
+        let mut doc = with_offered(across_json(f), head);
         doc["pull_request"] = serde_json::json!(number);
         doc["branch"] = serde_json::json!(branch);
         writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;

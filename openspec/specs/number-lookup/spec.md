@@ -268,9 +268,9 @@ other lines (record 0114 as amended 2026-11-26).
 - **WHEN** `sluice submit bolt/b --no-wait --json` runs in `unit/b` and
   gets number 26, and `sluice submit bolt/a --no-wait` runs in `unit/c`
   and gets number 27
-- **THEN** the first prints `{"id":26,"branch":"bolt/b","ahead":[],
-  "wait":"sluice wait 26 --branch bolt/b"}`, the second prints
-  `submission 27 to bolt/a · 1 queued ahead (#26)` and then
+- **THEN** the first prints `{"id":26,"head_revision":"<commit>",
+  "branch":"bolt/b","ahead":[],"wait":"sluice wait 26 --branch bolt/b"}`, the second prints
+  `submission 27 to bolt/a · 1 queued ahead (#26) · commit <commit>` and then
   `sluice wait 27 --branch bolt/a follows it`, and the first `wait`
   follows `bolt/b`'s 26 to its landing from any folder
   (`a_submits_answer_gives_the_wait_that_names_its_branch`)
