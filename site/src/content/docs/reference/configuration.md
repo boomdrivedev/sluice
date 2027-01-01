@@ -2323,7 +2323,9 @@ they can any other file of the host.
 
 sluice refuses a `deny` that holds the whole home. It refuses a `file`
 that lies in its own list or in `deny`, or that holds anything on them, so
-nothing here opens one. It refuses a `variable` that sluice or a
+nothing here opens one. Both are judged in the account's home as well as in
+sluice's own, and sluice's host process does not start with settings that it
+refuses. It refuses a `variable` that sluice or a
 [`[[caches]]`](#caches) sets. A run is refused
 too, with the same reason, where the home of the command that asks for it is
 what a `deny` holds, or where the given `file` is kept in that home.
