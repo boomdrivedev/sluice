@@ -37,6 +37,65 @@ The refusal SHALL stand over all else that the run's profile opens.
   (`one_list_is_one_text_of_the_grant_wherever_the_home_is` in
   `crates/sluice/src/credentials.rs`)
 
+### Requirement: A place under the home is kept in the account's home too
+
+Each place of the list, and of `[credentials] deny`, that is given by `~`
+SHALL be kept from every run in two homes: the one that sluice was started
+with, and that of the account that it runs as, whose rights its checks have.
+sluice SHALL read the second from the system's own record of the account,
+and from no variable. Where the two are one, or the system has no record of
+the account, the first SHALL stand alone.
+
+#### Scenario: A sluice with a home of its own
+
+- **WHEN** sluice is started with another home than its account's, and a
+  check in the sandbox, and one under the open executor, reads a file in
+  each place of the list and of `deny` in both homes
+- **THEN** the system refuses each, and the check reads any other file of
+  either home
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_either_home`
+  in `crates/sluice/tests/end_to_end/processes.rs`)
+
+#### Scenario: What each system is told
+
+- **WHEN** a run's hold is written on macOS and on Linux
+- **THEN** it names each place in both homes, beside the folders that the
+  person's variables moved
+  (`each_place_is_kept_in_the_accounts_home_too` and
+  `bubblewrap_hides_a_place_in_the_accounts_home_too` in
+  `crates/sluice/src/credentials.rs`)
+
+#### Scenario: One grant for one home or two
+
+- **WHEN** one sluice runs with its account's home and another with a home
+  of its own, both with one list and one `deny`
+- **THEN** a sandboxed run has one grant under both, so each counts the
+  other's results (`each_place_is_kept_in_the_accounts_home_too`)
+
+### Requirement: What cannot be kept in the account's home is refused
+
+Where the system's record of the account cannot be read, sluice SHALL start
+no run and say why, as a computer that cannot hold one does. A file that
+`[[credentials.give]]` names SHALL be refused where it lies in a place of
+either home, and a `deny` where in either it holds the home that sluice was
+started with.
+
+#### Scenario: A record that does not read
+
+- **WHEN** the system fails as sluice asks for its account's record
+- **THEN** no run starts, and the reason is the system's
+  (`bubblewrap_hides_a_place_in_the_accounts_home_too` in
+  `crates/sluice/src/credentials.rs`)
+
+#### Scenario: Settings under two homes
+
+- **WHEN** the settings of a sluice with a home of its own name a `deny` by
+  `~` and one by its whole path
+- **THEN** the first is read in both homes and the second where it is, and
+  a `give` of a file that either home's places hold is refused
+  (`a_deny_under_the_home_is_read_in_the_accounts_too` in
+  `crates/sluice/src/instance.rs`)
+
 ### Requirement: No run reaches the socket on which sluice takes commands
 
 The host process SHALL take commands on one socket, which no run reaches

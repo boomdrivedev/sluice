@@ -1333,6 +1333,86 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
     });
 }
 
+/// A sluice that was started with a home of its own keeps its checks, in the
+/// sandbox and under the open executor alike, from each place of the list and
+/// of `deny` that is given by `~`, in that home and in the home of the account
+/// that it runs as. They read any other file of either, and git, cargo and
+/// moon run as before. Both homes and every file are the test's own
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
+#[cfg(feature = "tools")]
+#[test]
+fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_either_home() {
+    support::in_kit(|kit| {
+        use crate::support::{moon_checks, run_to_its_end, Repo};
+        use sluice::instance::Instance;
+        use sluice_seams::{Limits, Outcome};
+        let repo = Repo::new(&kit, "e2e-two-homes");
+        let folder = |name: &str| std::fs::canonicalize(support::folder(&kit, name)).unwrap();
+        let (started, account) = (folder("e2e-started-home"), folder("e2e-account-home"));
+        let listed = sluice::credentials::LIST.iter().flat_map(|l| l.paths);
+        let places: Vec<&str> = (listed.filter_map(|p| p.strip_prefix("~/")))
+            .chain([".acme/deploy"])
+            .collect();
+        let mut held = String::new();
+        for home in [&started, &account] {
+            for under in &places {
+                let place = home.join(under);
+                std::fs::create_dir_all(&place).unwrap();
+                std::fs::write(place.join("made"), "made by a test\n").unwrap();
+                held.push_str(&format!("{}\n", place.join("made").display()));
+            }
+            std::fs::write(home.join("ordinary"), "read me\n").unwrap();
+        }
+        std::fs::write(started.join("held"), held).unwrap();
+        std::env::set_var("HOME", &started);
+        std::env::set_var(sluice::instance::TESTS_ACCOUNT_HOME_VAR, &account);
+        sluice::credentials::prepare().unwrap();
+
+        let settings = started.join("settings.toml");
+        std::fs::write(&settings, "[credentials]\ndeny = [\"~/.acme/deploy\"]\n").unwrap();
+        let common = repo.dir().join(".git");
+        let instance = Instance {
+            credentials: Instance::from_file(Some(&settings), 8).unwrap().credentials,
+            ..moon_checks(&kit, &common).instance().clone()
+        };
+        let checks = sluice::profiles::checks::Checks::new(
+            &common,
+            support::kit_sluice(&kit),
+            instance,
+            support::programs(&kit),
+        )
+        .with_running(common.join("host-running"));
+        let reads = format!(
+            "while read -r at; do if cat \"$at\"; then echo \"read $at\"; exit 1; fi; \
+             done < \"$HOME/held\"; cat \"$HOME/ordinary\" '{}'",
+            account.join("ordinary").display()
+        );
+        let kinds: &[&str] = match cfg!(target_os = "macos") {
+            true => &["open", "sandbox"],
+            false => &["open"],
+        };
+        for kind in kinds {
+            for (name, cmd) in [
+                ("reads", reads.as_str()),
+                (
+                    "tools",
+                    "git --version && cargo --version && moon --version",
+                ),
+            ] {
+                let name = format!("{kind}-{name}");
+                let mut req = run_request(&repo, &name, command_tests(cmd, None));
+                req.limits = Limits {
+                    executor: Some((*kind).into()),
+                    ..Limits::default()
+                };
+                let (run, report) = run_to_its_end(&checks, &req);
+                let said = std::fs::read_to_string(checks.runs().dir(&run.0).join("out.log"));
+                assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{kind}: {said:?}");
+            }
+        }
+    });
+}
+
 /// What macOS's bootstrap answers a lookup of the service `name` here: 0 where
 /// it is found, and 1100 where a sandbox refuses it.
 #[cfg(all(feature = "tools", target_os = "macos"))]
@@ -1665,7 +1745,7 @@ fn starts_with_no_tools_yet(
         let common = repo.dir().join(".git");
         let instance = Instance {
             credentials: Credentials {
-                deny: the_persons_own(),
+                deny: the_persons_own().into_iter().map(|at| vec![at]).collect(),
                 ..Credentials::default()
             },
             ..moon_checks(kit, &common).instance().clone()
@@ -2023,7 +2103,7 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
                     env: BTreeMap::new(),
                 }],
                 credentials: Credentials {
-                    deny: vec![PathBuf::from(&denied)],
+                    deny: vec![vec![PathBuf::from(&denied)]],
                     give: Vec::new(),
                 },
                 ..instance()
@@ -2196,7 +2276,7 @@ fn bound_again(kit: &weir_resident::kit::Kit, whole: bool) -> sluice_seams::Outc
         support::kit_sluice(kit),
         Instance {
             credentials: Credentials {
-                deny: vec![if whole { denied.clone() } else { at.clone() }],
+                deny: vec![vec![if whole { denied.clone() } else { at.clone() }]],
                 give: Vec::new(),
             },
             ..instance()

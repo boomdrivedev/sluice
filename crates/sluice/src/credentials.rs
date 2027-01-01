@@ -25,7 +25,7 @@ use std::sync::Mutex;
 
 use anyhow::{bail, Context as _, Result};
 
-use crate::instance::{Instance, Machine, Source};
+use crate::instance::{Homes, Instance, Machine, Source};
 use crate::profiles::refusals::Refusal;
 use crate::programs::Programs;
 use crate::Locked as _;
@@ -34,8 +34,9 @@ use crate::Locked as _;
 pub struct Listed {
     /// What sluice calls it, in a refusal's words and in a grant.
     pub name: &'static str,
-    /// Its files, folders and sockets, under `~/`, under `$run/`, the folder
-    /// of the user's running services on Linux, or absolute; or [`COMMANDS`].
+    /// Its files, folders and sockets, under `~/` in each of [`Homes`],
+    /// under `$run/`, the folder of the user's running services on Linux, or
+    /// absolute; or [`COMMANDS`].
     pub paths: &'static [&'static str],
     /// Why no check needs it.
     pub why: &'static str,
@@ -439,6 +440,9 @@ pub struct Kept {
     /// What [`STATE_VAR`] tells a run; `None` where the person moved no
     /// state folder.
     state: Option<String>,
+    /// Why the home of the account is not known, where the system's record of
+    /// it could not be read: then nothing is held, and no run starts.
+    unread: Option<String>,
 }
 
 impl Kept {
@@ -446,21 +450,22 @@ impl Kept {
     /// checks of the repository whose common directory is `common`.
     pub fn here(instance: &Instance, common: &Path) -> Kept {
         Kept::of(
-            crate::instance::home().as_deref(),
+            &Homes::here(),
             |name| std::env::var_os(name).map(PathBuf::from),
             instance,
             common,
         )
     }
 
-    /// As [`Kept::here`], on a computer whose home is `home` and whose
+    /// As [`Kept::here`], on a computer whose homes are `homes` and whose
     /// variables `var` gives.
     fn of(
-        home: Option<&Path>,
+        homes: &Homes,
         var: impl Fn(&str) -> Option<PathBuf>,
         instance: &Instance,
         common: &Path,
     ) -> Kept {
+        let home = homes.started.as_deref();
         let set = |name: &str| var(name).filter(|d| d.is_absolute());
         let running = set("XDG_RUNTIME_DIR").unwrap_or_else(|| {
             Path::new("/run/user").join(nix::unistd::Uid::current().to_string())
@@ -492,7 +497,7 @@ impl Kept {
                     });
                     continue;
                 };
-                paths.extend(home.map(|h| h.join(under)));
+                paths.extend(homes.each().map(|h| h.join(under)));
                 // A folder that the person moved is kept where it is too.
                 for (moved, from) in [
                     ("XDG_CONFIG_HOME", ".config/"),
@@ -518,8 +523,10 @@ impl Kept {
         }
         // What the computer's settings add, each named as they name it.
         let named = |path: &Path| crate::profiles::checks::cache_name(path, home);
-        for path in &instance.credentials.deny {
-            places.push(Place::new(&named(path), vec![path.clone()]));
+        for paths in &instance.credentials.deny {
+            if let Some(first) = paths.first() {
+                places.push(Place::new(&named(first), paths.clone()));
+            }
         }
         let given = instance
             .credentials
@@ -537,6 +544,7 @@ impl Kept {
             places,
             given,
             state,
+            unread: homes.unread.clone(),
             hook: sluices.map(|(_, hook)| hook),
         }
     }
@@ -741,7 +749,10 @@ impl Kept {
         }
         match found {
             Found::Unlooked => Ok(Vec::new()),
-            Found::Way(way) => self.held_by(way, file, mark),
+            Found::Way(way) => match &self.unread {
+                Some(why) => bail!("{why}"),
+                None => self.held_by(way, file, mark),
+            },
             Found::None(why) => bail!("{why}"),
         }
     }
@@ -890,18 +901,19 @@ fn agents_folders(tmp: &Path) -> Vec<PathBuf> {
 }
 
 /// What the list calls the place that `path` lies in, or that lies in
-/// `path`, in the home `home`, by the path given and by where it leads;
+/// `path`, in each of `homes`, by the path given and by where it leads;
 /// `None` for a path apart from every place. The computer's settings give a
 /// run no file of the list.
-pub fn listed(path: &Path, home: Option<&Path>) -> Option<&'static str> {
+pub(crate) fn listed(path: &Path, homes: &Homes) -> Option<&'static str> {
     let given = crate::profiles::checks::given_and_resolved(path);
     LIST.iter()
         .find(|l| {
             l.paths
                 .iter()
-                .filter_map(|at| match at.strip_prefix("~/") {
-                    Some(under) => Some(home?.join(under)),
-                    None => at.starts_with('/').then(|| PathBuf::from(at)),
+                .flat_map(|at| match at.strip_prefix("~/") {
+                    Some(under) => homes.each().map(|h| h.join(under)).collect(),
+                    None if at.starts_with('/') => vec![PathBuf::from(at)],
+                    None => Vec::new(),
                 })
                 .flat_map(|at| crate::profiles::checks::given_and_resolved(&at))
                 .any(|at| {
@@ -1022,8 +1034,10 @@ fn bwrap_on(path: &std::ffi::OsStr) -> Result<PathBuf> {
         )
 }
 
-/// The way that a command which does nothing ran in.
+/// The way that a command which does nothing ran in. The home of the account
+/// is read first, since a run is kept from the credentials in it.
 fn way(programs: &Programs) -> Result<Way> {
+    crate::instance::account_home()?;
     let tried = |mut command: std::process::Command| -> Result<()> {
         command.env_clear().stdin(std::process::Stdio::null());
         let out = programs.output("hold", command)?;
@@ -1060,7 +1074,12 @@ mod tests {
 
     /// What a computer whose home is `home`, with no variable set, keeps.
     fn kept(home: &Path) -> Kept {
-        Kept::of(Some(home), |_| None, &plain(), Path::new("/repo/.git"))
+        Kept::of(
+            &Homes::one(Some(home)),
+            |_| None,
+            &plain(),
+            Path::new("/repo/.git"),
+        )
     }
 
     /// Each credential has one name and a reason, and lies in the home, so
@@ -1141,6 +1160,107 @@ mod tests {
         assert_eq!(Kept::default().seatbelt(Some("m1"), false), "");
     }
 
+    /// The homes of a sluice that was started with `started` and runs as an
+    /// account whose home is `account`.
+    fn two(started: &Path, account: &Path) -> Homes {
+        Homes {
+            account: Some(account.to_path_buf()),
+            ..Homes::one(Some(started))
+        }
+    }
+
+    /// Each place of the list and of `deny` that is given by `~` is kept in
+    /// the home that sluice was started with and in its account's, beside the
+    /// folders that its variables moved, and a refusal in either is named
+    /// alike. The grant is the one of a sluice whose two homes are one.
+    #[test]
+    fn each_place_is_kept_in_the_accounts_home_too() {
+        let (started, account) = (
+            Path::new("/no-such-folder/a"),
+            Path::new("/no-such-folder/b"),
+        );
+        let of = |homes: &Homes| {
+            let instance = Instance::read_in(
+                "[credentials]\ndeny = [\"~/.acme/deploy\", \"/keys/deploy\"]\n",
+                None,
+                4,
+                4,
+                crate::instance::HostMemory::all(1 << 30),
+                homes,
+            )
+            .unwrap();
+            let var = |name: &str| (name == "XDG_CONFIG_HOME").then(|| "/moved".into());
+            Kept::of(homes, var, &instance, Path::new("/repo/.git"))
+        };
+        let both = of(&two(started, account));
+        let text = both.seatbelt(None, false);
+        let listed = LIST
+            .iter()
+            .flat_map(|l| l.paths.iter().map(|p| (l.name, *p)));
+        let places = listed.chain([("~/.acme/deploy", "~/.acme/deploy")]);
+        for (name, under) in places.filter_map(|(n, p)| Some((n, p.strip_prefix("~/")?))) {
+            for home in [started, account] {
+                let at = home.join(under);
+                let rule = format!(
+                    "(deny file-read* file-write* (subpath \"{}\"))",
+                    at.display()
+                );
+                assert!(text.lines().any(|l| l == rule), "{rule}: {text}");
+                let read = refusal("file-read-data", &at.join("made").to_string_lossy());
+                assert_eq!(both.name_of(&read), Some(name), "{read:?}");
+            }
+        }
+        for at in ["/moved/gh/hosts.yml", "/keys/deploy"] {
+            assert!(
+                text.contains(&format!("(subpath \"{at}\")")),
+                "{at}: {text}"
+            );
+        }
+        let above = "(deny file-write-unlink file-clone (literal \"/no-such-folder/b/.config\"))";
+        assert!(text.lines().any(|l| l == above), "{text}");
+
+        let one = of(&Homes::one(Some(started)));
+        assert_eq!(of(&two(started, started)), one);
+        assert_eq!(
+            both.seatbelt(Some("m"), true),
+            one.seatbelt(Some("m"), true)
+        );
+    }
+
+    /// On Linux too, a run finds nothing at a place of either home. Where the
+    /// system's record of the account cannot be read, none starts.
+    #[test]
+    fn bubblewrap_hides_a_place_in_the_accounts_home_too() {
+        crate::in_kit(|kit, _| {
+            let root = std::fs::canonicalize(kit.state()).unwrap();
+            let (started, account) = (root.join("started"), root.join("account"));
+            for home in [&started, &account] {
+                std::fs::create_dir_all(home.join(".ssh")).unwrap();
+                std::fs::write(home.join(".npmrc"), "made").unwrap();
+            }
+            let of = |homes: &Homes| Kept::of(homes, |_| None, &plain(), Path::new("/repo/.git"));
+            let bwrap = Found::Way(Way::Bubblewrap("/bin/bwrap".into()));
+            let file = root.join("credentials.sb");
+            let hold = |kept: Kept| kept.hold_as(&bwrap, Machine::Shared, &file, None);
+            let words = hold(of(&two(&started, &account))).unwrap();
+            for home in [&started, &account] {
+                let at = |under: &str| home.join(under).to_string_lossy().into_owned();
+                let hides = |words: &[String], hidden: &[&str]| {
+                    words.windows(hidden.len()).any(|w| w == hidden)
+                };
+                assert!(hides(&words, &["--tmpfs", &at(".ssh")]), "{words:?}");
+                let file = ["--ro-bind", "/dev/null", &at(".npmrc")];
+                assert!(hides(&words, &file), "{words:?}");
+            }
+            let unread = Homes {
+                unread: Some("no record was read".into()),
+                ..Homes::one(Some(&started))
+            };
+            let refused = hold(of(&unread)).unwrap_err();
+            assert_eq!(refused.to_string(), "no record was read");
+        })
+    }
+
     /// Every run is kept from the socket on which sluice's host process takes
     /// commands, wherever the state folder is, and from no other of its
     /// sockets: the git hook's stays open, in a folder that no rule names.
@@ -1156,7 +1276,12 @@ mod tests {
             _ => scratch(name),
         };
         let of = |var: &dyn Fn(&str) -> Option<PathBuf>| {
-            Kept::of(Some(home), var, &plain(), Path::new("/repo/.git"))
+            Kept::of(
+                &Homes::one(Some(home)),
+                var,
+                &plain(),
+                Path::new("/repo/.git"),
+            )
         };
         let (one, two) = (of(&scratch), of(&moved));
         let mut sockets = Vec::new();
@@ -1214,7 +1339,12 @@ mod tests {
                     (name == crate::profiles::places::USER_SCRATCH_VAR).then(|| user.clone())
                 };
                 let home = Path::new("/no-such-folder/me");
-                Kept::of(Some(home), var, &plain(), Path::new("/repo/.git"))
+                Kept::of(
+                    &Homes::one(Some(home)),
+                    var,
+                    &plain(),
+                    Path::new("/repo/.git"),
+                )
             };
             let alone = of();
             let (live, left) = (user.join("host-a.sock"), user.join("host-b.sock"));
@@ -1238,7 +1368,7 @@ mod tests {
         let told = |state: Option<&str>| {
             let var = |name: &str| (name == "XDG_STATE_HOME").then(|| state.map(PathBuf::from));
             let kept = Kept::of(
-                Some(home),
+                &Homes::one(Some(home)),
                 |name| var(name).flatten(),
                 &plain(),
                 Path::new("/repo/.git"),
@@ -1271,7 +1401,7 @@ mod tests {
             ..plain()
         };
         let moved = Kept::of(
-            Some(Path::new("/no-such-folder/you")),
+            &Homes::one(Some(Path::new("/no-such-folder/you"))),
             |name| match name {
                 "XDG_CONFIG_HOME" => Some("/moved".into()),
                 "SSH_AUTH_SOCK" => Some("/agents/ssh.sock".into()),
@@ -1393,7 +1523,14 @@ mod tests {
             Some(home),
         )
         .unwrap();
-        let of = |common: &str| Kept::of(Some(home), |_| None, &instance, &home.join(common));
+        let of = |common: &str| {
+            Kept::of(
+                &Homes::one(Some(home)),
+                |_| None,
+                &instance,
+                &home.join(common),
+            )
+        };
         let given = |kept: &Kept| {
             let mut env = BTreeMap::from([
                 ("PATH".to_string(), "/bin".to_string()),

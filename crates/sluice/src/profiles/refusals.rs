@@ -358,7 +358,7 @@ mod tests {
         let kept = Kept::here(
             &crate::instance::Instance {
                 credentials: crate::instance::Credentials {
-                    deny: vec!["/keys/deploy".into()],
+                    deny: vec![vec!["/keys/deploy".into()]],
                     give: Vec::new(),
                 },
                 ..crate::instance::Instance::from_file(None, 4).unwrap()

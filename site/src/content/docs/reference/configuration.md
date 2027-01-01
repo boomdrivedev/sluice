@@ -320,6 +320,12 @@ The computer's own settings add folders and files of its own, and give one
 repository's tests a credential that was made for them:
 [`[credentials]`](#credentials). Nothing is ever taken off the list.
 
+A sluice can be started with another `HOME` than that of the account it runs
+as. Each place under `~/`, of the list and of `deny`, is then closed in both
+homes. sluice takes the account's from the system's own record of it, such as
+`/etc/passwd`, never from a variable. An account that the system has no record
+of has the one home.
+
 On macOS, a test that reaches for one gets the system's refusal, and
 sluice says so beside its fail, by the credential's name and never its
 path or content: `the run reached for a credential of this computer, which
@@ -2276,7 +2282,7 @@ No test on the host reaches what is on
 
 | key | values | meaning |
 |---|---|---|
-| `deny` | a list of paths | Files and folders that no test reaches either, each an absolute path or one under `~/`. Unset, none. |
+| `deny` | a list of paths | Files and folders that no test reaches either, each an absolute path or one under `~/`, which is closed in [both homes](#what-no-test-may-reach) where sluice has two. Unset, none. |
 
 A folder in `deny` closes the unix sockets in it too, under any executor.
 So a tool of yours that takes orders on a socket in its state folder is

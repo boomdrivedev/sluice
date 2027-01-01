@@ -56,6 +56,7 @@ pub fn host_env(kit: &Kit) -> Vec<(OsString, OsString)> {
                 .any(|v| k == v)
                 && k != sluice::profiles::places::USER_SCRATCH_VAR
                 && k != sluice::credentials::TESTS_HOLD_NONE_VAR
+                && k != sluice::instance::TESTS_ACCOUNT_HOME_VAR
                 && !fenced.iter().any(|(v, _)| k == v)
         })
         .collect();
@@ -70,6 +71,10 @@ pub fn host_env(kit: &Kit) -> Vec<(OsString, OsString)> {
             user_scratch(kit).into_os_string(),
         ),
         (sluice::credentials::TESTS_HOLD_NONE_VAR.into(), "1".into()),
+        (
+            sluice::instance::TESTS_ACCOUNT_HOME_VAR.into(),
+            kit::account_home(),
+        ),
     ]);
     env
 }
