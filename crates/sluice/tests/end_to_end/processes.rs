@@ -1137,7 +1137,7 @@ fn a_secret_made_anew_by_each_shell_is_taken_out_in_the_sandbox_or_out_of_it() {
 /// failed so is said to have reached for the credential, by its name. On
 /// Linux, which has the open executor alone, the same holds there. Every
 /// file, the one key and the one socket are the test's own
-/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(feature = "tools")]
 #[test]
 fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
@@ -1330,6 +1330,134 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
             }
         }
         std::fs::remove_dir_all(&agents).unwrap();
+    });
+}
+
+/// A check, in the sandbox and under the open executor alike, is kept from
+/// each place of the list and of `deny` that is given by `~`, in three homes:
+/// the one that sluice was started with, here inside the account's, the
+/// account's, and the one of the command that asked, which the check gets. It
+/// is kept from the folders that this command's own `DOCKER_CONFIG` and XDG
+/// variables name too, and gets none of those variables. It reads any other
+/// file of each home, writes in sluice's own where its executor lets it, and
+/// git, cargo and moon run as before. What it was refused in its own home, or
+/// in such a folder, is named and not shown. The homes and every file are the
+/// test's own
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
+#[cfg(feature = "tools")]
+#[test]
+fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_any_home() {
+    support::in_kit(|kit| {
+        use crate::support::{moon_checks, run_to_its_end, Repo};
+        use sluice::instance::Instance;
+        use sluice::profiles::checks::{run_env_here, with_run_env};
+        use sluice_seams::{Limits, Outcome, Refusals, Tests as _};
+        let mac = cfg!(target_os = "macos");
+        let repo = Repo::new(&kit, "e2e-homes");
+        let folder = |name: &str| std::fs::canonicalize(support::folder(&kit, name)).unwrap();
+        let account = folder("e2e-account-home");
+        let started = folder("e2e-account-home/drives/one");
+        let asked = folder("e2e-asked-home");
+        let moved = [
+            ("DOCKER_CONFIG", "config.json", "a registry's sign-in"),
+            ("XDG_CONFIG_HOME", "gh/hosts.yml", "a forge's sign-in"),
+            ("XDG_DATA_HOME", "gem/credentials", "a registry's sign-in"),
+            ("XDG_CACHE_HOME", "git/credential", "git's sign-ins"),
+        ]
+        .map(|(name, under, says)| (name, folder(&format!("e2e-{name}")), under, says));
+        let listed = sluice::credentials::LIST.iter().flat_map(|l| l.paths);
+        let places: Vec<&str> = (listed.filter_map(|p| p.strip_prefix("~/")))
+            .chain([".acme/deploy"])
+            .collect();
+        let homes = [&started, &account, &asked];
+        let mut kept: Vec<PathBuf> = (homes.iter())
+            .flat_map(|home| places.iter().map(|under| home.join(under)))
+            .collect();
+        kept.extend(moved.iter().map(|(_, at, under, _)| at.join(under)));
+        let mut held = String::new();
+        for place in &kept {
+            std::fs::create_dir_all(place).unwrap();
+            std::fs::write(place.join("made"), "made by a test\n").unwrap();
+            held.push_str(&format!("{}\n", place.join("made").display()));
+        }
+        let mut ordinary = String::new();
+        for home in homes {
+            let at = home.join("ordinary");
+            std::fs::write(&at, "read me\n").unwrap();
+            ordinary.push_str(&format!(" '{}'", at.display()));
+        }
+        std::fs::write(asked.join("held"), held).unwrap();
+        std::env::set_var("HOME", &started);
+        std::env::set_var(sluice::instance::TESTS_ACCOUNT_HOME_VAR, &account);
+        sluice::credentials::prepare().unwrap();
+
+        let settings = started.join("settings.toml");
+        std::fs::write(&settings, "[credentials]\ndeny = [\"~/.acme/deploy\"]\n").unwrap();
+        let common = repo.dir().join(".git");
+        let instance = Instance {
+            credentials: Instance::from_file(Some(&settings), 8).unwrap().credentials,
+            ..moon_checks(&kit, &common).instance().clone()
+        };
+        let checks = sluice::profiles::checks::Checks::new(
+            &common,
+            support::kit_sluice(&kit),
+            instance,
+            support::programs(&kit),
+        )
+        .with_running(common.join("host-running"));
+        // What the command sends, whose variables sluice itself has not.
+        for (name, at, ..) in &moved {
+            std::env::set_var(name, at);
+        }
+        let mut caller = run_env_here();
+        for (name, ..) in &moved {
+            std::env::remove_var(name);
+        }
+        caller.insert("HOME".into(), asked.to_string_lossy().into());
+        let ran = |kind: &str, name: &str, cmd: &str| {
+            let name = format!("{kind}-{name}");
+            let mut req = run_request(&repo, &name, command_tests(cmd, None));
+            req.limits = Limits {
+                executor: Some(kind.into()),
+                ..Limits::default()
+            };
+            let (run, report) = with_run_env(caller.clone(), || run_to_its_end(&checks, &req));
+            let said = std::fs::read_to_string(checks.runs().dir(&run.0).join("out.log"));
+            (run, report.tasks[0].outcome, said.unwrap_or_default())
+        };
+        let reads = format!(
+            "[ \"$HOME\" = '{}' ] && \
+             [ -z \"$DOCKER_CONFIG$XDG_CONFIG_HOME$XDG_DATA_HOME$XDG_CACHE_HOME\" ] && while read -r at; do if cat \"$at\"; then \
+             echo \"read $at\"; exit 1; fi; done < \"$HOME/held\" && cat{ordinary}",
+            asked.display()
+        );
+        let writes = format!("echo made > '{}'", started.join("written").display());
+        let kinds: &[&str] = if mac { &["open", "sandbox"] } else { &["open"] };
+        for kind in kinds {
+            let tools = "git --version && cargo --version && moon --version";
+            for (name, cmd) in [("reads", reads.as_str()), ("tools", tools)] {
+                let (_, outcome, said) = ran(kind, name, cmd);
+                assert_eq!(outcome, Outcome::Pass, "{kind}: {said}");
+            }
+            // Linux reports no refusal: the place is empty there.
+            let in_moved =
+                (moved.iter()).map(|(name, at, under, says)| (*name, at.join(under), *says));
+            let told = [("HOME", asked.join(".ssh"), "the keys of ssh")];
+            for (name, at, says) in told.into_iter().chain(in_moved).filter(|_| mac) {
+                let cmd = format!("/bin/cat '{}'", at.join("made").display());
+                let (run, outcome, _) = ran(kind, &format!("told-{name}"), &cmd);
+                assert_eq!(outcome, Outcome::Fail);
+                match checks.refused(&run).unwrap() {
+                    Refusals::Refused(words) => {
+                        assert!(words.contains(&format!("{says} (by cat)")), "{words}");
+                        assert!(!words.contains("/made"), "{words}");
+                    }
+                    other => panic!("{kind}: no refusal was read: {other:?}"),
+                }
+            }
+        }
+        let (_, outcome, said) = ran("open", "writes", &writes);
+        assert_eq!(outcome, Outcome::Pass, "{said}");
     });
 }
 
@@ -1665,7 +1793,7 @@ fn starts_with_no_tools_yet(
         let common = repo.dir().join(".git");
         let instance = Instance {
             credentials: Credentials {
-                deny: the_persons_own(),
+                deny: the_persons_own().into_iter().map(Into::into).collect(),
                 ..Credentials::default()
             },
             ..moon_checks(kit, &common).instance().clone()
@@ -1968,7 +2096,7 @@ fn a_real_fetch_with_an_empty_home_starts_in_the_sandbox_or_out_of_it() {
 /// the check's own, whatever address the policy lets it reach. Each refusal
 /// names the socket, and the way to it where there is one.
 /// Every server is the test's own
-/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(feature = "tools")]
 #[test]
 fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
@@ -2023,7 +2151,7 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
                     env: BTreeMap::new(),
                 }],
                 credentials: Credentials {
-                    deny: vec![PathBuf::from(&denied)],
+                    deny: vec![PathBuf::from(&denied).into()],
                     give: Vec::new(),
                 },
                 ..instance()
@@ -2196,7 +2324,7 @@ fn bound_again(kit: &weir_resident::kit::Kit, whole: bool) -> sluice_seams::Outc
         support::kit_sluice(kit),
         Instance {
             credentials: Credentials {
-                deny: vec![if whole { denied.clone() } else { at.clone() }],
+                deny: vec![if whole { denied.clone() } else { at.clone() }.into()],
                 give: Vec::new(),
             },
             ..instance()
@@ -2240,7 +2368,7 @@ fn bound_again(kit: &weir_resident::kit::Kit, whole: bool) -> sluice_seams::Outc
 
 /// On Linux a folder of `[credentials] deny` is hidden whole, so a socket that
 /// its server removes and binds again there stays from an open check that was
-/// running (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+/// running (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(all(feature = "tools", target_os = "linux"))]
 #[test]
 fn an_open_run_is_kept_from_a_socket_bound_again_in_a_listed_folder() {
@@ -2253,7 +2381,7 @@ fn an_open_run_is_kept_from_a_socket_bound_again_in_a_listed_folder() {
 /// is hidden from an open check only until its server removes it and binds it
 /// again, since Linux then takes away what covers the path. The folder has to
 /// be named. This says what the check finds, and fails once Linux holds it
-/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(all(feature = "tools", target_os = "linux"))]
 #[test]
 fn on_linux_an_open_run_finds_a_socket_listed_by_its_own_path_once_bound_again() {
@@ -2279,7 +2407,7 @@ fn on_linux_an_open_run_finds_a_socket_listed_by_its_own_path_once_bound_again()
 /// anything of it, where an open run's is judged and recorded. The hook's
 /// common socket does not answer a sandboxed run, and its own door is gone
 /// with it
-/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`,
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`,
 /// `a-session-submits-a-head-and-never-moves-a-branch@45520757d788`,
 /// `a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
 #[cfg(all(feature = "tools", target_os = "macos"))]
@@ -2537,7 +2665,7 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
 /// client's manners: a request that is no transaction is refused there and
 /// done nowhere, one kind that sluice does not know too, and a second request
 /// after a transaction is never read
-/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(feature = "tools")]
 #[test]
 fn the_hooks_socket_answers_one_transaction_and_nothing_else() {
@@ -2604,7 +2732,7 @@ fn the_hooks_socket_answers_one_transaction_and_nothing_else() {
 /// On Linux, which has the open executor alone, its control groups are mounted
 /// to read alone, whoever owns them.
 /// Each process signalled is one that the test starts
-/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(feature = "tools")]
 #[test]
 fn a_check_in_the_sandbox_or_out_of_it_signals_nothing_outside_its_run() {
@@ -2741,7 +2869,7 @@ fn a_check_in_the_sandbox_or_out_of_it_signals_nothing_outside_its_run() {
 /// A run takes no task port of a process outside it, though macOS gives the
 /// test itself that of the same process, a program built to be debugged; and
 /// it takes that of a child of its own
-/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(all(feature = "tools", target_os = "macos"))]
 #[test]
 fn a_check_takes_no_task_port_of_a_process_outside_its_run() {

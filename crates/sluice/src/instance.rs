@@ -143,10 +143,10 @@
 //!
 //! `[credentials] deny` adds files and folders to the list of what no check
 //! on the host reaches ([`crate::credentials::LIST`]), which nothing takes
-//! from. Each `[[credentials.give]]` is a credential made for the checks of
+//! from, one under `~/` in each of the host's [`Homes`]. Each `[[credentials.give]]` is a credential made for the checks of
 //! one repository: its `file`, and the `variable` that tells the runs of
 //! `repository` alone its path. A file that the list holds is refused there
-//! (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+//! (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 //!
 //! Branch protection's hook reads only `[forge]`, how sluice reaches a
 //! branch's remote, and passes over every other table and field, known
@@ -251,9 +251,44 @@ pub struct Aws {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Credentials {
     /// Files and folders that no check reaches, beside sluice's own list.
-    pub deny: Vec<PathBuf>,
+    pub deny: Vec<Denied>,
     /// The credentials made for the checks of one repository.
     pub give: Vec<Given>,
+}
+
+/// One path of `[credentials] deny`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Denied {
+    /// Where it is, `~/` expanded in the home that sluice was started with.
+    pub at: PathBuf,
+    /// What follows `~/` where it is given so: it is kept in each of
+    /// [`Homes`].
+    pub under_home: Option<PathBuf>,
+}
+
+impl From<PathBuf> for Denied {
+    /// The whole path `at`.
+    fn from(at: PathBuf) -> Denied {
+        Denied {
+            at,
+            under_home: None,
+        }
+    }
+}
+
+impl Denied {
+    /// Its paths where the homes are `homes`, the one of `at` first.
+    pub(crate) fn paths(&self, homes: &Homes) -> Vec<PathBuf> {
+        let under = self.under_home.iter();
+        let each = under.flat_map(|under| homes.each().into_iter().map(move |h| h.join(under)));
+        std::iter::once(self.at.clone()).chain(each).collect()
+    }
+
+    /// Whether, given by `~`, it holds the whole of `home` in one of `homes`.
+    pub(crate) fn holds(&self, home: Option<&Path>, homes: &Homes) -> bool {
+        self.under_home.is_some()
+            && home.is_some_and(|h| self.paths(homes).iter().any(|at| h.starts_with(at)))
+    }
 }
 
 /// One `[[credentials.give]]`: a credential made for the checks of one
@@ -613,20 +648,18 @@ impl Instance {
     /// them: fewer where its affinity or quota limits sluice. Its memory is
     /// the host's own, [`host_memory`].
     pub fn from_host(path: Option<&Path>, given: usize, all: usize) -> Result<Instance> {
-        Instance::from_text(
+        Instance::read_in(
             &settings_text(path)?,
             path,
             given,
             all,
             host_memory(),
-            home().as_deref(),
+            &Homes::here(),
         )
     }
 
-    /// As [`Instance::from_host`], from the settings' `text`, read from
-    /// `path`, on a host of `memory`, with `~/` expanded in `home`: so a
-    /// test gives each, and sets no `HOME` beside the tests on other
-    /// threads, and a take-up binds the text it read.
+    /// As [`Instance::read_in`], for a test whose one home is `home`.
+    #[cfg(test)]
     pub(crate) fn from_text(
         text: &str,
         path: Option<&Path>,
@@ -635,6 +668,23 @@ impl Instance {
         memory: HostMemory,
         home: Option<&Path>,
     ) -> Result<Instance> {
+        Instance::read_in(text, path, given, all, memory, &Homes::one(home))
+    }
+
+    /// As [`Instance::from_host`], from the settings' `text`, read from
+    /// `path`, on a host of `memory`, with `~/` expanded in the home that
+    /// sluice was started with, of `homes`: so a test gives each, and sets
+    /// no `HOME` beside the tests on other threads, and a take-up binds the
+    /// text it read.
+    pub(crate) fn read_in(
+        text: &str,
+        path: Option<&Path>,
+        given: usize,
+        all: usize,
+        memory: HostMemory,
+        homes: &Homes,
+    ) -> Result<Instance> {
+        let home = homes.started.as_deref();
         let form: ConfigForm = from_toml(text)
             .with_context(|| format!("reading {}", path.unwrap_or(Path::new("")).display()))?;
         // What sluice may use: the host's limit where it gives one, the
@@ -728,7 +778,7 @@ impl Instance {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let credentials = credentials(form.credentials, &own, &caches, home)?;
+        let credentials = credentials(form.credentials, &own, &caches, homes)?;
         let aws = form.aws.map(|f| Aws { profile: f.profile });
         if aws.iter().any(|a| a.profile.as_deref() == Some("")) {
             bail!("[aws] profile names no profile; leave it out for the machine's own identity");
@@ -1089,17 +1139,19 @@ fn caches(forms: Vec<CacheForm>, home: Option<&Path>) -> Result<Vec<HostCache>> 
     Ok(out)
 }
 
-/// The host's `[credentials]`, `~/` expanded in each path; refused, naming
-/// the key, where a path is neither absolute nor under `~/`, where `deny`
-/// names a folder that holds the home, and where a `give` names a file that
-/// no check reaches, by the list, by `deny` or as one of sluice's `own`
-/// keys, or a variable that is set already.
+/// The host's `[credentials]`, `~/` expanded in each path, and in each of
+/// `homes` for a `deny`; refused, naming the key, where a path is neither
+/// absolute nor under `~/`, where `deny` names a folder that holds the home,
+/// and where a `give` names a file that no check reaches, by the list, by
+/// `deny` or as one of sluice's `own` keys, or a variable that is set
+/// already.
 fn credentials(
     form: CredentialsForm,
     own: &[&Path],
     caches: &[HostCache],
-    home: Option<&Path>,
+    homes: &Homes,
 ) -> Result<Credentials> {
+    let home = homes.started.as_deref();
     let path = |which: &str, p: &str| -> Result<PathBuf> {
         match (p.strip_prefix("~/"), home) {
             (Some(rest), Some(home)) => Ok(home.join(rest)),
@@ -1110,14 +1162,17 @@ fn credentials(
     };
     let mut deny = Vec::new();
     for text in &form.deny {
-        let at = path("[credentials] deny", text)?;
-        if home.is_some_and(|h| h.starts_with(&at)) {
+        let denied = Denied {
+            at: path("[credentials] deny", text)?,
+            under_home: text.strip_prefix("~/").map(PathBuf::from),
+        };
+        if home.is_some_and(|h| h.starts_with(&denied.at)) || denied.holds(home, homes) {
             bail!(
                 "[credentials] deny {text:?} holds the whole home, which each check needs: name \
                  the credential's own file or folder"
             );
         }
-        deny.push(at);
+        deny.push(denied);
     }
     let mut give: Vec<Given> = Vec::new();
     for (i, value) in form.give.into_iter().enumerate() {
@@ -1126,18 +1181,9 @@ fn credentials(
             .try_into()
             .map_err(|e: toml::de::Error| anyhow!("{which}: {}", e.message().trim()))?;
         let file = path(&format!("{which} file"), &form.file)?;
-        let kept = crate::credentials::listed(&file, home)
-            .map(str::to_string)
-            .or_else(|| {
-                own.iter()
-                    .any(|k| *k == file)
-                    .then(|| "sluice's own keys".to_string())
-            })
-            .or_else(|| {
-                deny.iter()
-                    .any(|k| file.starts_with(k) || k.starts_with(&file))
-                    .then(|| "[credentials] deny".to_string())
-            });
+        let of_own = own.iter().any(|k| *k == file);
+        let kept = crate::credentials::keeps(&file, &deny, homes)
+            .or_else(|| of_own.then(|| "sluice's own keys".to_string()));
         if let Some(kept) = kept {
             bail!(
                 "{which} file {:?} is of {kept}, which no check reaches: make a credential for \
@@ -1377,6 +1423,136 @@ pub(crate) fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
+}
+
+/// The variable that gives a test's sluice the home of its account, so no
+/// test reads or names the one of the person who runs it. Only a build with
+/// debug assertions reads it, so no release of sluice does.
+pub const TESTS_ACCOUNT_HOME_VAR: &str = "SLUICE_TESTS_ACCOUNT_HOME";
+
+/// The variables of the command that asked for a run by which its credentials
+/// lie elsewhere than the list says. They choose what the run is kept from and
+/// are recorded beside it, and [`Homes::of_run`] alone reads them: none is
+/// given to a check for it.
+pub(crate) const MOVES: [&str; 6] = [
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
+    "DOCKER_CONFIG",
+    "SSH_AUTH_SOCK",
+];
+
+/// The homes in which a credential that is given by `~` is kept from a check,
+/// whose rights are the account's in each
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`). They are
+/// one where all three are the same folder.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Homes {
+    /// The one that sluice was started with, [`home`].
+    pub(crate) started: Option<PathBuf>,
+    /// The one that the run's checks get: of the command that asked for it.
+    pub(crate) asked: Option<PathBuf>,
+    /// What that command's own [`MOVES`] name, each a whole path.
+    pub(crate) moved: BTreeMap<&'static str, PathBuf>,
+    /// The account's, by the system's own record of users and by no variable,
+    /// or why that record gives none.
+    pub(crate) account: Option<Result<PathBuf, String>>,
+}
+
+impl Homes {
+    /// This process's, of no run.
+    pub(crate) fn here() -> Homes {
+        Homes {
+            started: home(),
+            account: Some(account_home()),
+            ..Homes::default()
+        }
+    }
+
+    /// As [`Homes::here`], with those of a run that gets the variables `run`.
+    pub(crate) fn of_run(run: &BTreeMap<String, String>) -> Homes {
+        let named = |name: &str| {
+            let at = run.get(name).map(PathBuf::from);
+            at.filter(|at| at.is_absolute())
+        };
+        Homes {
+            asked: named("HOME"),
+            moved: (MOVES.into_iter())
+                .filter_map(|name| Some((name, named(name)?)))
+                .collect(),
+            ..Homes::here()
+        }
+    }
+
+    /// A test's, whose sluice was started with its account's home.
+    #[cfg(test)]
+    pub(crate) fn one(home: Option<&Path>) -> Homes {
+        Homes {
+            started: home.map(Path::to_path_buf),
+            ..Homes::default()
+        }
+    }
+
+    /// Each of them once, the one that sluice was started with first.
+    pub(crate) fn each(&self) -> Vec<&Path> {
+        let account = self.account.iter().flatten();
+        let mut each: Vec<&Path> = Vec::new();
+        for home in self.started.iter().chain(&self.asked).chain(account) {
+            if !each.contains(&home.as_path()) {
+                each.push(home);
+            }
+        }
+        each
+    }
+}
+
+/// What `sluice status` warns of where the system's record of users gives no
+/// home for the account that sluice runs as.
+pub(crate) fn no_account_home() -> Option<String> {
+    let why = account_home().err()?;
+    Some(format!(
+        "{why}: a credential in that account's home is kept from the checks only where it is \
+         the home that sluice or the command that asks is started with"
+    ))
+}
+
+/// The home of the account that this process runs as, by the system's own
+/// record of users, or why it gives none. One that was read stands while the
+/// process does.
+fn account_home() -> Result<PathBuf, String> {
+    use nix::errno::Errno;
+    if cfg!(debug_assertions) {
+        if let Some(home) = std::env::var_os(TESTS_ACCOUNT_HOME_VAR) {
+            return home_of(Ok(Some(home.into())));
+        }
+    }
+    if cfg!(test) {
+        return Ok("/no-such-folder/account".into());
+    }
+    static READ: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(home) = READ.get() {
+        return Ok(home.clone());
+    }
+    let record = match nix::unistd::User::from_uid(nix::unistd::Uid::current()) {
+        Ok(user) => Ok(user.map(|user| user.dir)),
+        // Some systems say that they have no record by one of these.
+        Err(Errno::ENOENT | Errno::ESRCH) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    };
+    home_of(record).map(|home| READ.get_or_init(|| home).clone())
+}
+
+/// The home that `record`, the system's of an account, gives: an absolute
+/// path, and otherwise why it gives none.
+fn home_of(record: Result<Option<PathBuf>, String>) -> Result<PathBuf, String> {
+    let what = "the system's record of the account that sluice runs as";
+    match record {
+        Ok(Some(home)) if home.is_absolute() => Ok(home),
+        Ok(Some(_)) => Err(format!("{what} gives no whole path of a home")),
+        Ok(None) => Err("the system has no record of the account that sluice runs as".into()),
+        Err(why) => Err(format!("{what} could not be read ({why})")),
+    }
 }
 
 /// The host's own state, shared by every repository on it:
@@ -2424,7 +2600,10 @@ mod tests {
             let none = Instance::from_text("", None, 4, 4, HostMemory::all(16 << 30), Some(&home))
                 .unwrap();
             assert_eq!(none.machine, Machine::Shared);
-            let path = settings(kit.state(), "guarding", every);
+            // Protection expands `~/` in the home of this process, which is the
+            // home of the person who runs the test.
+            let here = every.replace("~/", &format!("{}/", home.display()));
+            let path = settings(kit.state(), "guarding", &here);
             assert_eq!(
                 Instance::guarding_from(Some(&path)).unwrap().machine,
                 Machine::Shared
@@ -2490,6 +2669,80 @@ mod tests {
         ] {
             let refused = format!("{:#}", read(&text).unwrap_err());
             assert!(refused.contains(says), "{text}: {refused}");
+        }
+    }
+
+    /// A `deny` that is given by `~` is kept in each home, and a whole path
+    /// where it is. A `deny` that in the account's home holds the home that
+    /// sluice was started with is refused, naming the key, and so is a `give`
+    /// of a file that the list or `deny` holds there. A `deny` inside a home
+    /// that lies in the account's holds.
+    #[test]
+    fn a_deny_under_the_home_is_read_in_the_accounts_too() {
+        let homes = Homes {
+            account: Some(Ok("/no-such-folder/account".into())),
+            ..Homes::one(Some(Path::new("/no-such-folder/account/drives/one")))
+        };
+        let read = |deny: &str, file: &str| {
+            let text = format!(
+                "[credentials]\ndeny = [{deny:?}, \"/keys/deploy\"]\n\n[[credentials.give]]\n\
+                 repository = \"~/code/acme\"\nfile = {file:?}\nvariable = \"A\"\n"
+            );
+            Instance::read_in(&text, None, 4, 4, HostMemory::all(16 << 30), &homes)
+        };
+        let credentials = read("~/.acme/deploy", "~/.acme/reads").unwrap().credentials;
+        let mut paths = credentials.deny[0].paths(&homes);
+        paths.dedup();
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("/no-such-folder/account/drives/one/.acme/deploy"),
+                PathBuf::from("/no-such-folder/account/.acme/deploy"),
+            ]
+        );
+        assert_eq!(
+            credentials.deny[1].paths(&homes),
+            [PathBuf::from("/keys/deploy")]
+        );
+        let given = Path::new("/no-such-folder/account/drives/one/.acme/reads");
+        assert_eq!(credentials.give[0].file, given);
+        for (deny, file, says) in [
+            (
+                "~/drives",
+                "~/.acme/reads",
+                "[credentials] deny \"~/drives\" holds the whole home",
+            ),
+            (
+                "~/.acme/deploy",
+                "/no-such-folder/account/.ssh/made",
+                "the keys of ssh",
+            ),
+            (
+                "~/.acme/deploy",
+                "/no-such-folder/account/.acme/deploy/made",
+                "[credentials] deny",
+            ),
+        ] {
+            let refused = format!("{:#}", read(deny, file).unwrap_err());
+            assert!(refused.contains(says), "{deny}, {file}: {refused}");
+        }
+    }
+
+    /// A record of users gives a home by a whole path alone. None at all, an
+    /// empty one, a relative one and one that does not read each give a
+    /// reason.
+    #[test]
+    fn a_record_of_users_gives_a_home_or_says_why_it_gives_none() {
+        let given = |home: &str| home_of(Ok(Some(home.into())));
+        assert_eq!(given("/no-such-folder/a"), Ok("/no-such-folder/a".into()));
+        for (found, says) in [
+            (given(""), "gives no whole path of a home"),
+            (given("a"), "gives no whole path of a home"),
+            (home_of(Ok(None)), "has no record of the account"),
+            (home_of(Err("EIO".into())), "could not be read (EIO)"),
+        ] {
+            let why = found.unwrap_err();
+            assert!(why.contains(says), "{why}");
         }
     }
 
@@ -2607,7 +2860,10 @@ mod tests {
                     },
                     early_check: Some(Duration::from_secs(900)),
                     credentials: Credentials {
-                        deny: vec![home.join(".config/acme/deploy-key")],
+                        deny: vec![Denied {
+                            at: home.join(".config/acme/deploy-key"),
+                            under_home: Some(".config/acme/deploy-key".into()),
+                        }],
                         give: vec![Given {
                             repository: home.join("code/acme"),
                             file: home.join(".config/acme/registry-reads"),

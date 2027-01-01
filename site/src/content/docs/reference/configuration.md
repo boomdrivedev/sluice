@@ -320,6 +320,20 @@ The computer's own settings add folders and files of its own, and give one
 repository's tests a credential that was made for them:
 [`[credentials]`](#credentials). Nothing is ever taken off the list.
 
+sluice, the command that asks for a test and the account they run as can each
+have a home of its own. Each place under `~/`, of the list and of `deny`, is
+closed in all of them. sluice takes the account's home from the system's own
+record of users, such as `/etc/passwd`, never from a variable. A folder that
+the command moved by `DOCKER_CONFIG` or an `XDG_` variable is closed where
+it is, as is one that sluice's own variables moved. Where the system's record
+gives the account no home, tests still run, and `sluice status` warns that
+only the other homes are covered. The release's Linux builds read `/etc/passwd` and ask
+`nscd`, so an account that only a directory service knows can have no home
+there.
+
+So a test that uses ssh, which looks in the account's home whatever `HOME`
+says, finds no key, no settings and no `known_hosts` there.
+
 On macOS, a test that reaches for one gets the system's refusal, and
 sluice says so beside its fail, by the credential's name and never its
 path or content: `the run reached for a credential of this computer, which
@@ -2276,7 +2290,7 @@ No test on the host reaches what is on
 
 | key | values | meaning |
 |---|---|---|
-| `deny` | a list of paths | Files and folders that no test reaches either, each an absolute path or one under `~/`. Unset, none. |
+| `deny` | a list of paths | Files and folders that no test reaches either, each an absolute path or one under `~/`, which is closed in [each home](#what-no-test-may-reach). Unset, none. |
 
 A folder in `deny` closes the unix sockets in it too, under any executor.
 So a tool of yours that takes orders on a socket in its state folder is
@@ -2309,8 +2323,12 @@ they can any other file of the host.
 
 sluice refuses a `deny` that holds the whole home. It refuses a `file`
 that lies in its own list or in `deny`, or that holds anything on them, so
-nothing here opens one. It refuses a `variable` that sluice or a
-[`[[caches]]`](#caches) sets.
+nothing here opens one. Both are judged in the account's home as well as in
+sluice's own, and sluice's host process does not start with settings that it
+refuses. It refuses a `variable` that sluice or a
+[`[[caches]]`](#caches) sets. A run is refused
+too, with the same reason, where the home of the command that asks for it is
+what a `deny` holds, or where the given `file` is kept in that home.
 
 ### `[aws]`
 

@@ -353,7 +353,7 @@ impl Bound {
         let caches = instance.caches.clone();
         let machine = instance.machine;
         let aws = instance.aws.clone();
-        let kept = crate::credentials::Kept::here(&instance, &common);
+        let (keeping, of) = (instance.clone(), common.clone());
         Ok(Bound {
             // A session's place's release command is the check seam's to
             // build, and the end of a preview's containers the check seam's
@@ -370,6 +370,9 @@ impl Bound {
                 .with_release(
                     Box::new(checks::names_release),
                     Box::new(move |place, tests, limits, dir| {
+                        // By the variables that the release gets.
+                        let run = checks::run_vars();
+                        let kept = crate::credentials::Kept::here(&keeping, &of, &run);
                         checks::release_request(
                             place, tests, limits, machine, jobs, &caches, &kept, dir, &releasing,
                         )
@@ -816,6 +819,10 @@ impl crate::exec::Host for Bound {
         let home = home.context("this host names [aws], and HOME is not set")?;
         let retry = Arc::new(crate::retry::Policy::command());
         Ok(Some(Box::new(codebuild::sdk::Host::new(aws, &home, retry))))
+    }
+
+    fn no_account_home(&self) -> Option<String> {
+        crate::instance::no_account_home()
     }
 
     fn reserved(&self) -> usize {

@@ -684,9 +684,12 @@ combination's: `sluice exec` sends it the worktree, the arguments and
 the variables of its own environment that a run keeps, `PATH`, `HOME`
 and the locale among them, and prints what the run writes as it comes.
 The run takes those variables, so it finds what the agent's own shell
-finds. Ctrl-C on `sluice exec`, or the command killed, ends the run,
-gives its cores and memory back and leaves the worktree's last result
-`stopped`; a `sluice exec` stopped while it waits for room is counted
+finds. It also sends where the command's own credentials lie, by
+`DOCKER_CONFIG`, `SSH_AUTH_SOCK` and the `XDG_` variables of its folders:
+the run is [kept from them](/reference/configuration/#what-no-test-may-reach)
+there, and gets none of those variables for it. Ctrl-C on `sluice exec`,
+or the command killed, ends the run, gives its cores and memory back and
+leaves the worktree's last result `stopped`; a `sluice exec` stopped while it waits for room is counted
 nowhere. When sluice's host process stops, the run ends with it, and
 `sluice exec` says that sluice's host process ended and exits `3`.
 

@@ -59,6 +59,10 @@ pub fn isolated<'a>(c: &'a mut Command, kit: &Kit) -> &'a mut Command {
             user_scratch(kit),
         )
         .env(sluice::credentials::TESTS_HOLD_NONE_VAR, "1")
+        .env(
+            sluice::instance::TESTS_ACCOUNT_HOME_VAR,
+            super::kit::account_home(),
+        )
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .env_remove("GIT_ASKPASS")
