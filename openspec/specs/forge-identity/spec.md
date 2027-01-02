@@ -50,15 +50,20 @@ sluice.
 
 ### Requirement: forge check verifies the setup
 `sluice forge check [<branch>]` SHALL report, for the branch's remote,
-whether every ruleset on the branch lets only the app through, and
-SHALL exit non-zero when any check fails, naming which. With a key, it
-SHALL also report whether the key reads, a token mints, and the app is
+whether every ruleset on the branch lets the app through, in the bypass
+mode `always`, and nobody else, and SHALL exit non-zero when any check
+fails, naming which (`only-sluices-identity-moves-a-branch-on-its-remote`).
+With a key, it SHALL also report whether the key reads, a token mints, and the app is
 installed on the repository with permission to write contents,
 workflows, checks and pull requests.
 
 #### Scenario: A ruleset that lets the operator through
 - **WHEN** the ruleset on `main` lists the operator's account as a bypass beside the app
 - **THEN** `sluice forge check main` exits non-zero and names the extra bypass
+
+#### Scenario: No ruleset
+- **WHEN** no ruleset on GitHub applies to `main`
+- **THEN** `sluice forge check main` exits non-zero and says that anyone who may push to the repository may move `main`
 
 #### Scenario: All set
 - **WHEN** the app is installed with the permissions it needs and is the ruleset's only bypass

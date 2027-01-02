@@ -44,7 +44,8 @@ The Rust of sluice's events SHALL be committed in the repository as `weir schema
 
 The outcome of a submission with no drive SHALL go to the drive `local`,
 the host's own, whose store is `sluice_local`. Each drive's store SHALL
-be named `sluice_<drive>` and kept in the host process's folder, at
+be named `sluice_<drive>`, the drive's id whole after the first underscore
+(`a-store-of-a-drive-is-named-by-its-store-and-its-drive`), and kept in the host process's folder, at
 `$XDG_STATE_HOME/sluice/host/stores/sluice_<drive>/`. The store of
 `local` SHALL have no backend: nothing of it leaves the host.
 
@@ -135,12 +136,19 @@ SHALL take a submission's drive from no other source. A submit with no
 
 ### Requirement: A drive that is not of a drive's form is refused
 
-`sluice submit` SHALL refuse a `--drive` that is empty or that holds a character other than a letter, a digit, `-` or `_`. It SHALL exit 64 and name the drive given, before it reads the branch or makes a submission. `--drive` given with `--check` or `--status` SHALL be a usage error that exits 64.
+`sluice submit` SHALL refuse a `--drive` that is empty or that holds a character other than a letter, a digit, `-` or `_`, or that is `host`, since `sluice_host` is the store of the host and one store's name names one store (`a-store-of-a-drive-is-named-by-its-store-and-its-drive`). `sluice preview` SHALL refuse the same. It SHALL exit 64 and name the drive given, before it reads the branch or makes a submission. `--drive` given with `--check` or `--status` SHALL be a usage error that exits 64.
 
 #### Scenario: A drive with a slash
 
 - **WHEN** an agent runs `sluice submit main --drive a/b`
 - **THEN** it exits 64, its words name `a/b`, and the branch's records hold no new submission
+
+#### Scenario: The drive host
+
+- **WHEN** an agent runs `sluice submit main --drive host`
+- **THEN** it exits 64, its words name `host` and `sluice_host`, and the
+  branch's records hold no new submission (`a_drive_is_of_a_drives_form`
+  in `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A drive with a status
 

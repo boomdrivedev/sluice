@@ -30,17 +30,6 @@ hook where none stands (1, 124;
 
 ## ADDED Requirements
 
-### Requirement: sluice host puts back the hook
-
-`sluice host` SHALL put back the hook in each repository that it binds for a change, where sluice's hook names another sluice. The hook SHALL name the executable of `sluice host`. No command SHALL put back the hook in its own process. (`residents-do-the-network-and-git-work@a2d68cf95ffe`)
-
-Before: each command put back the hook in its own process, by its own path. Now: `sluice host` puts it back by its own path.
-
-#### Scenario: A command with no git
-
-- **WHEN** `sluice host` runs, the hook names another sluice's path, and `sluice exec main -- true` runs in the repository with no git on its `PATH`
-- **THEN** the repository's hook names the path of `sluice host`, and `sluice exec` prints what it printed before this change, with no warning of the hook
-
 ### Requirement: The hook asks sluice host
 
 The hook SHALL send each transaction in `prepared` to `sluice host`, with its folder, `GIT_DIR` and git's command line, and SHALL exit with the code that `sluice host` answers. It SHALL NOT read a file of the repository, the records or the host's settings. (`clients-never-fetch-or-start-a-tool@8aa9c57f19b2`, `reads-go-through-the-resident@69134e5825d7`)
@@ -83,23 +72,3 @@ Before: a transaction that the hook could not read for a reason of its own passe
 
 - **WHEN** a process holds the socket of `sluice host`, answers `hello`, and does not answer the hook's request, and a person runs `git update-ref refs/heads/feature/y <revision>`
 - **THEN** after ten seconds git fails, and its error output says that sluice's host process did not answer and names `sluice protect --remove`
-
-### Requirement: The git commands of sluice host pass by its name
-
-Each git command that `sluice host` runs SHALL carry `SLUICE_HOST_PROCESS`, which names the pid of `sluice host` and its start time. The hook SHALL let that command's transaction go with no ask where that pid runs and started at that time. A check, a command of a session, a preview's command, a release command and an equip step SHALL NOT carry it. (record 0110)
-
-#### Scenario: A fetch of sluice host whose packing runs the hook
-
-- **WHEN** origin keeps `main` and its state, and the repository holds twenty more branches in loose files
-- **AND** a round of `sluice host` fetches `main`, and git's maintenance after the fetch packs the refs and prunes `main`'s loose file
-- **THEN** the round ends, `main` is packed at the revision it held, and the log of `sluice host` names no request of the hook
-
-#### Scenario: A check that writes main
-
-- **WHEN** `sluice exec main -- git update-ref refs/heads/main <revision>` runs in a worktree
-- **THEN** the check's git fails with the refusal, and `main` is where it was
-
-#### Scenario: A name that an ended sluice host gave
-
-- **WHEN** a person runs `git update-ref refs/heads/main <revision>` with `SLUICE_HOST_PROCESS` set to the pid and start time of a `sluice host` that ended
-- **THEN** the hook asks `sluice host`, and the write is refused

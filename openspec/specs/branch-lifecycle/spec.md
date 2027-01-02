@@ -72,6 +72,27 @@ readable.
 - **WHEN** a submission on `bolt/x` is queued or under test
 - **THEN** the delete exits 2 naming it
 
+### Requirement: Making or deleting a branch is no landing
+
+`sluice branch create` and `sluice branch delete` SHALL write no commit,
+record no verdict and read no result of a check: each is one move of the
+branch from the revision it expects. Where the remote refuses the move,
+the command SHALL fail with the remote's words and SHALL NOT try it again
+(`making-or-removing-a-branch-is-no-landing`).
+
+#### Scenario: A branch made
+
+- **WHEN** `sluice branch create bolt/y --from main` runs
+- **THEN** `bolt/y` is at `main`'s own revision, with no commit between
+  (`a_branch_is_made_once_at_the_other_branchs_revision` in
+  `crates/sluice-conformance/tests/conformance/branches.rs`)
+
+#### Scenario: The remote refuses
+
+- **WHEN** the remote refuses the push that makes `bolt/y`
+- **THEN** the command fails saying `the forge refused making bolt/y` and
+  the remote's words, and no second push is made
+
 ### Requirement: A branch sluice makes is read from the revision it made it at
 `sluice branch create` SHALL record, in the branch's records, the
 revision it made the branch at as the revision later reads of the branch

@@ -436,7 +436,8 @@ line in the branch's log saying why in the carrier's words (51; weir
 the repository, the branch, the submission, the key, the way and where
 it reached, the pane, the request, the path or the agent; and each
 confirmation as one line naming the submission, the key, the reader and
-who confirmed it. The branch's log SHALL hold neither, and no store
+who confirmed it: `confirm`, `operator`, `resubmission`, a wait or a post
+(`sluice-says-where-a-hand-over-reached-on-the-hosts-log`). The branch's log SHALL hold neither, and no store
 SHALL hold where a hand-over reached.
 
 #### Scenario: A collect outside any multiplexer

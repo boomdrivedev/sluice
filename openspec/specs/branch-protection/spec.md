@@ -414,6 +414,53 @@ such hook SHALL stay until a change in its repository.
   (`a_hook_written_before_is_written_anew_as_its_service_starts` in
   `crates/sluice/tests/end_to_end/git.rs`)
 
+### Requirement: sluice host puts back the hook
+
+`sluice host` SHALL put back the hook in each repository that it binds
+for a change, where sluice's hook names another sluice and is no other
+service's. The hook SHALL name the executable of `sluice host`. No
+command SHALL put back the hook in its own process
+(`the-git-hook-asks-sluice-host`).
+
+#### Scenario: A command from another path
+
+- **WHEN** `sluice host` runs, the hook names another sluice's path, and
+  `sluice exec main -- true` runs in the repository
+- **THEN** the repository's hook names the path of `sluice host`, and
+  `sluice exec` says nothing of the hook
+
+### Requirement: The git commands of sluice host pass by its name
+
+Each git command that `sluice host` runs SHALL carry
+`SLUICE_HOST_PROCESS`, which names the pid of `sluice host` and its start
+time. The hook SHALL let that command's transaction go with no ask where
+that pid runs and started at that time. A check, a command of a session, a
+preview's command, a release command, an equip step and a credential
+command SHALL NOT carry it (record 0110; `the-git-hook-asks-sluice-host`).
+
+#### Scenario: A fetch of sluice host
+
+- **WHEN** `sluice host` starts a git that calls the remote
+- **THEN** that git carries the name of `sluice host`, and a git that any
+  other process of sluice starts carries none
+  (`a_remote_calls_git_names_sluice_host_to_the_hook` in
+  `crates/sluice/src/profiles/pushed_refs.rs`)
+
+#### Scenario: A check that writes main
+
+- **WHEN** `sluice exec main -- git update-ref refs/heads/main <revision>`
+  runs in a worktree
+- **THEN** the check's git fails with the refusal, and `main` is where it
+  was
+
+#### Scenario: A name that an ended sluice host gave
+
+- **WHEN** `SLUICE_HOST_PROCESS` holds the pid and start time of a
+  `sluice host` that ended, whatever runs at that pid now
+- **THEN** it names no `sluice host`, and the hook asks
+  (`a_host_is_named_only_while_it_runs` in
+  `crates/sluice/src/protect.rs`)
+
 ### Requirement: A hook of another service stays
 
 A service SHALL NOT write over the hook of another service whose state folder

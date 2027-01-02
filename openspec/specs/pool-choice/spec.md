@@ -43,7 +43,9 @@ SHALL be able to take it, and with none the leading host alone.
 ### Requirement: The start of a pool's job is its claim
 
 For a pool's job, the start of the job SHALL be the claim. The leading
-host SHALL write the run's state, and the job SHALL write none.
+host SHALL write the run's state, and the job SHALL write none. The lead
+SHALL name the pool's runner for the run's system, and no machine
+(`a-pools-job-start-is-its-claim-and-a-lost-job-lapses`).
 
 #### Scenario: A job is started
 

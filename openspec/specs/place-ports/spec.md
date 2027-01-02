@@ -41,6 +41,18 @@ which no port is held by a live place and each port is free.
   (`a_port_in_use_is_passed_by` in
   `crates/sluice/src/profiles/places.rs`)
 
+### Requirement: The host keeps one file for each held port
+
+The host SHALL keep one file for each held port, naming the record of the
+place that holds it, and SHALL change those files under one lock
+(`each-place-holds-its-own-ports-for-its-whole-life`).
+
+#### Scenario: Two places made at once
+
+- **WHEN** two places of two repositories are made at once on one host
+- **THEN** the second takes its ports once the first has written its
+  files, and no port is held by both
+
 ### Requirement: A place's ports are fixed when it is made
 
 A place's ports SHALL be recorded with the place when it is made, and

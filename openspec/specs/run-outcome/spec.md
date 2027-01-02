@@ -373,46 +373,42 @@ until the run's next result.
   (`a_pass_nothing_proves_has_no_outcome_and_runs_again` in
   `crates/sluice-conformance/tests/conformance/unkept_proof.rs`)
 
-### Requirement: A test that did not pass in a run the sandbox refused something records no result
+### Requirement: A test that fails in a run the sandbox refused something is a fail
 
-After a run in which a test did not pass and its time limit did not end,
-sluice SHALL read what the sandbox refused the run. Where it refused
-anything, each test that failed, was failed by a task it depends on, or
-was left without a result SHALL be not run, naming what was refused,
-with nothing recorded under its key and nobody blamed. A pass SHALL
-stand (114, 139, 149).
+After a run in which a test did not pass and its time limit did not
+end, sluice SHALL read what the sandbox refused the run. A test that
+failed, or was failed by a task it depends on, SHALL keep its result:
+the fail is recorded under its key and its submission is blamed. What the
+sandbox refused SHALL be said beside the fail, on the run's `detail`
+line in the branch's log, in `sluice status` and in `sluice exec`. A
+pass SHALL stand (139, 149;
+`a-fail-stands-whatever-the-sandbox-refused`).
 
 #### Scenario: A refused run
 
 - **WHEN** a run of `main`'s combination has `a:test`, which fails, and
   `b:test`, which passes, and the sandbox reports refusing the run
   `network-outbound /private/var/run/mDNSResponder`
-- **THEN** `b:test`'s pass is recorded under its key, `a:test` is listed
-  as not run, saying sluice's sandbox refused the run a name lookup, no
-  result is recorded for it, no submission is blamed, and the
-  combination is tested again
+- **THEN** `b:test`'s pass and `a:test`'s fail are recorded under their
+  keys, the submission is blamed after that one run, and the run's
+  `detail` line says sluice's sandbox refused the run a name lookup
+  (`a_check_failed_in_a_refused_run_is_a_fail_that_names_the_refusal`
+  in `crates/sluice-conformance/tests/conformance/could_not_run.rs`)
 
 #### Scenario: No refusal
 
 - **WHEN** a test fails in a run the sandbox reports refusing nothing
-- **THEN** the fail is recorded under its key and blamed, as before, as
-  the next run of the combination in the scenario above is
+- **THEN** the fail is recorded under its key and blamed, with no word of
+  a refusal
 
 #### Scenario: A test failed by a task the run was refused
 
 - **WHEN** a required test is skipped for a task it depends on that
   failed, in a run the sandbox reports refusing something
-- **THEN** neither the test nor the task has a result, and nothing is
-  recorded under the task's key
-
-#### Scenario: A refusal in every run
-
-- **WHEN** the sandbox refuses every run of a combination something, and
-  a test fails in each
-- **THEN** after as many runs in a row as the deployment states, the
-  combination is not passed and its session is told the test could not
-  run, naming what the sandbox refused
-  (`a_refusal_in_every_run_reads_not_passed_at_the_bound_naming_it`)
+- **THEN** the task's fail is recorded under its key, the test is
+  failed by it, and the submission is blamed
+  (`a_refusal_leaves_a_check_failed_by_a_dependency_failed_by_it` in
+  `crates/sluice-conformance/tests/conformance/failed_dependency.rs`)
 
 ### Requirement: The sandbox's refusals are read only from its own report
 
@@ -531,13 +527,14 @@ branch's log (139).
   the run: log: exited 1` (`an_unread_report_is_said` in
   `crates/sluice/src/words.rs`)
 
-### Requirement: A switch, a refusal and an engine gone give one reason
+### Requirement: A switch and an engine gone give one reason
 
 After a run in which a test did not pass, sluice SHALL ask first whether
 the host's system was switched, then what the sandbox refused, then,
-where the policy asks for one, whether the container engine has gone.
-The first that holds SHALL be the reason, and none after it SHALL be
-asked (84, 114, 139; records 0074, 0097).
+where the policy asks for one, whether the container engine has gone. A
+switch SHALL be the reason, and nothing after it SHALL be asked. An
+engine gone SHALL be the reason where the system was not switched,
+whatever the sandbox refused (84, 114, 139; records 0074, 0097).
 
 #### Scenario: A switch and a refusal
 
@@ -553,36 +550,27 @@ asked (84, 114, 139; records 0074, 0097).
 - **WHEN** `main`'s policy says `docker = true`, a test fails, the
   sandbox refused the run something, and the container engine no longer
   answers after it
-- **THEN** the test is not run, naming what the sandbox refused, and
-  the engine is not looked at
-  (`a_refusal_and_an_engine_gone_name_the_refusal`)
+- **THEN** the test is not run, saying the container engine no longer
+  answers, and nobody is blamed
+  (`a_refusal_and_an_engine_gone_name_the_engine` in
+  `crates/sluice-conformance/tests/conformance/could_not_run.rs`)
 
 ### Requirement: sluice exec reads a refusal as a combination's run does
 
 A session's run of the branch's tests SHALL read what the sandbox
-refused it as a combination's run does, recording nothing for a test
-left not run. A command after `--` SHALL never be read so (92, 139;
-record 0074).
+refused it as a combination's run does: a fail is recorded, and what
+was refused is said after the run's lines. A command after `--` SHALL
+never be read so (92, 139; record 0074;
+`a-fail-stands-whatever-the-sandbox-refused`).
 
 #### Scenario: A session's run refused something
 
 - **WHEN** a session's run of the branch's tests has a test that fails
   and the sandbox refused the run something
-- **THEN** the test is listed as not run, naming what was refused, and
-  nothing is recorded under its key
-  (`a_session_run_refused_something_records_no_fail` in
+- **THEN** the fail is recorded under its key, and the run's report
+  names what was refused
+  (`a_session_run_refused_something_records_its_fail` in
   `crates/sluice-conformance/tests/conformance/could_not_run.rs`)
-
-#### Scenario: S66
-
-- **WHEN** `sluice exec` runs a test that writes a folder the host does
-  not declare, and then runs it again once the host's `[[caches]]`
-  declares that folder
-- **THEN** the first run lists the test as not run, naming the write the
-  sandbox refused, and records nothing; the second records its pass
-  under the wider grant, the only result under the test's key
-  (`exec_records_nothing_for_a_test_the_sandbox_refused_and_its_pass_under_a_wider_grant`
-  in `crates/sluice/tests/in_process/exec.rs`)
 
 ### Requirement: A run whose checkout could not be made counts toward nothing
 
