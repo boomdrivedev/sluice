@@ -155,16 +155,17 @@ fn change_request_from(
             drive,
             check: false,
             head,
+            match_head_commit,
             status,
             worktree,
             json,
             confirm,
             confirm_landing,
             launch,
-        }) => Request::Submit {
+        }) => Request::submitting(
             folder,
             caller,
-            submit: SubmitAsk {
+            SubmitAsk {
                 branch: branch.clone(),
                 after: after.clone(),
                 priority: *priority,
@@ -172,6 +173,7 @@ fn change_request_from(
                 subject: subject.clone(),
                 drive: drive.clone(),
                 head: head.clone(),
+                match_head_commit: match_head_commit.clone(),
                 status: *status,
                 worktree: worktree.clone(),
                 json: *json,
@@ -179,7 +181,7 @@ fn change_request_from(
                 confirm_landing: *confirm_landing,
                 launch: launch.clone(),
             },
-        },
+        ),
         Some(Command::Amend {
             id,
             after,
@@ -684,13 +686,15 @@ fn asked_change(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i
     let reads = matches!(
         &request,
         Some(Request::ForgeCheck { .. } | Request::PoolCheck { .. })
-    ) || matches!(&request, Some(Request::Submit { submit, .. }) if submit.status);
+    ) || (request.as_ref())
+        .and_then(Request::submit)
+        .is_some_and(|submit| submit.status);
     if let (true, Some(request)) = (reads, &request) {
         let answered = running().and_then(|r| match r {
             Err(words) => Ok(Err(words)),
-            Ok(mut c) => match request {
-                Request::Submit { .. } => c.submitted(request, &mut *err).map(|s| Ok(s.output)),
-                _ => c.read_output(request, None).map(Ok),
+            Ok(mut c) => match request.submit() {
+                Some(_) => c.submitted(request, &mut *err).map(|s| Ok(s.output)),
+                None => c.read_output(request, None).map(Ok),
             },
         });
         return Some(match answered {
@@ -713,19 +717,16 @@ fn asked_change(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i
         };
     }
     let request = request?;
-    if !matches!(request, Request::Submit { .. }) {
+    let Some(submit) = request.submit() else {
         return match client.output(&request) {
             Ok(output) => Some(printed(&output, out, err)),
             Err(e) => did_not(e, out, err),
         };
-    }
+    };
     // A submit that waits follows `sluice host` before it submits, so
     // each pass that its submission starts reports to it, what the pass
     // released among it, however soon the pass ends.
-    let waits = matches!(
-        &request,
-        Request::Submit { submit, .. } if !submit.no_wait && !submit.status
-    );
+    let waits = !submit.no_wait && !submit.status;
     let process = crate::host_process::Socketed::over(client.clone());
     let mut waiter = crate::subscriber::Waiter::new(&process, None, folder.clone());
     if waits {
@@ -1317,6 +1318,49 @@ mod tests {
                 "check": { "revision": "v0.42.0", "checks": ["cli:e2e"] },
             })
         );
+    }
+
+    /// A submit that names a commit is a request of its own. So a `sluice
+    /// host` of before it, which reads a submit and passes over each field
+    /// that it does not know, reads none, and answers with an error in place
+    /// of a submission of another commit. A submit that names none is asked
+    /// as it was.
+    #[test]
+    fn an_older_host_process_refuses_a_submit_that_names_a_commit() {
+        /// The submit as a host process of before the option reads it.
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "ask", rename_all = "kebab-case")]
+        enum Older {
+            Submit { branch: String },
+        }
+        let folder = Path::new("/work/repo");
+        for status in [&[][..], &["--status"]] {
+            let sent = |more: &[&str]| {
+                let line = [&["submit", "main"], status, more].concat();
+                let asked = change_request_from(&cli(&line), folder, Default::default()).unwrap();
+                assert!(crate::host_process::changes::is_change(&asked));
+                assert_eq!(
+                    crate::host_process::changes::is_read(&asked),
+                    !status.is_empty()
+                );
+                let sent = serde_json::to_value(&asked).unwrap();
+                let read = serde_json::from_value::<crate::host_process::protocol::Request>;
+                assert_eq!(read(sent.clone()).unwrap(), asked);
+                sent
+            };
+            let named = sent(&["--match-head-commit", "4f1c9ae"]);
+            assert_eq!(named["ask"], "submit-commit");
+            assert_eq!(
+                named["match_head_commit"],
+                serde_json::json!(["4f1c9ae"]),
+                "{named}"
+            );
+            let refused = serde_json::from_value::<Older>(named).map(|_| ());
+            let why = refused.unwrap_err().to_string();
+            assert!(why.contains("unknown variant `submit-commit`"), "{why}");
+            let Older::Submit { branch } = serde_json::from_value(sent(&[])).unwrap();
+            assert_eq!(branch, "main");
+        }
     }
 
     /// A submit sends `sluice host` its caller's session and trace context,

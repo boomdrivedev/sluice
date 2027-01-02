@@ -37,6 +37,132 @@ The refusal SHALL stand over all else that the run's profile opens.
   (`one_list_is_one_text_of_the_grant_wherever_the_home_is` in
   `crates/sluice/src/credentials.rs`)
 
+### Requirement: A place under the home is kept in each home
+
+Each place of the list, and of `[credentials] deny`, that is given by `~`
+SHALL be kept from every run in three homes: the one that sluice was started
+with, the one that the run's checks get, of the command that asked for it,
+and that of the account, whose rights the checks have. Each place is kept
+one by one, and no home as a whole.
+
+#### Scenario: Three homes, one inside another
+
+- **WHEN** sluice is started with a home inside its account's, a command
+  with a third one asks for a check, in the sandbox and under the open
+  executor, and the check reads a file in each place in all three
+- **THEN** the system refuses each, the check reads any other file of each
+  home and writes in sluice's own where its executor lets it, and a refusal
+  is said by the credential's name
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_any_home`
+  in `crates/sluice/tests/end_to_end/processes.rs`)
+
+#### Scenario: What each system is told
+
+- **WHEN** a run's hold is written on macOS and on Linux
+- **THEN** it names each place in each home, beside the folders that the
+  person's variables moved
+  (`each_place_is_kept_in_the_accounts_home_too`,
+  `each_place_is_kept_in_the_home_of_the_command_that_asked` and
+  `bubblewrap_hides_a_place_in_the_accounts_home_too` in
+  `crates/sluice/src/credentials.rs`)
+
+#### Scenario: One grant however many homes
+
+- **WHEN** one sluice runs with its account's home and another with a home
+  of its own, both with one list and one `deny`
+- **THEN** a sandboxed run has one grant under both, so each counts the
+  other's results (`each_place_is_kept_in_the_accounts_home_too`)
+
+### Requirement: The folders that the asking command moved are kept too
+
+Where `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`,
+`XDG_RUNTIME_DIR` or `DOCKER_CONFIG` of the command that asks for a run is a
+whole path, each place of the list that lies in such a folder SHALL be kept
+from the run there too, beside sluice's own. So SHALL the socket that its
+`SSH_AUTH_SOCK` names.
+
+#### Scenario: A command with folders of its own
+
+- **WHEN** a command whose variables name folders that sluice's own do not
+  asks for a check, in the sandbox and under the open executor, and the
+  check reads a file at a place of the list in each
+- **THEN** the system refuses each, and once the run has ended the refusal is
+  said by the credential's name and not by its path
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_any_home`
+  in `crates/sluice/tests/end_to_end/processes.rs`, and
+  `each_place_is_kept_in_the_home_of_the_command_that_asked` in
+  `crates/sluice/src/credentials.rs`)
+
+### Requirement: What the asking command moved is no variable of the run
+
+The command SHALL send the variables that say where its credentials lie only
+to have them kept, and the run's record SHALL hold them beside the run's
+environment. None SHALL reach that environment by it: a run that may reach
+the container engine gets `DOCKER_CONFIG` for the engine's client alone.
+
+#### Scenario: A check looks for the variables
+
+- **WHEN** a command whose own variables name such folders asks for a check
+- **THEN** the check finds none of them set
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_any_home`)
+
+### Requirement: The account's home comes from the system's record of users
+
+sluice SHALL read the home of its account from the system's own record of
+users. No variable SHALL give it in a release. Where the record gives no
+home by a whole path, runs SHALL start, kept from the places in the other
+homes, and `sluice status` SHALL warn of it with the reason.
+
+#### Scenario: An account with no home
+
+- **WHEN** the record has no account, one with an empty or a relative home,
+  or does not read
+- **THEN** a run starts and is kept from the places of the home that sluice
+  was started with, and the status of the host and of a branch warn of it
+  (`a_record_of_users_gives_a_home_or_says_why_it_gives_none` in
+  `crates/sluice/src/instance.rs`,
+  `bubblewrap_hides_a_place_in_the_accounts_home_too`, and
+  `a_status_says_that_the_system_gives_no_home_for_the_account` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+### Requirement: What the homes cannot hold together is refused
+
+A `deny` given by `~` SHALL be refused, naming the key, where in any home it
+holds the whole home that sluice was started with. So SHALL a
+`[[credentials.give]]` file that lies in a place of any home. Where the home
+is of the command that asked, which the settings are read without, the run
+SHALL not start, and the command SHALL be told the same.
+
+#### Scenario: Settings under two homes
+
+- **WHEN** the settings of a sluice with a home inside its account's name a
+  `deny` that holds that home from the account's, or a `give` of a file that
+  the list or `deny` holds there
+- **THEN** each is refused, naming the key
+  (`a_deny_under_the_home_is_read_in_the_accounts_too` in
+  `crates/sluice/src/instance.rs`)
+
+#### Scenario: A home that only the command has
+
+- **WHEN** a command asks for a check with a home that a `deny` holds, or in
+  which the file given to its repository is a place of the list
+- **THEN** the run does not start and the reason names the key
+  (`a_run_is_refused_a_home_that_the_settings_cannot_be_read_in` in
+  `crates/sluice/src/credentials.rs`)
+
+### Requirement: The system's folder of running services is kept beside a moved one
+
+On Linux each socket of the list in the folder of the user's running
+services SHALL be kept from every run in the one that `XDG_RUNTIME_DIR`
+names and in the system's own, `/run/user/` and the user's number.
+
+#### Scenario: A moved folder of running services
+
+- **WHEN** `XDG_RUNTIME_DIR` names another folder than the system's
+- **THEN** a run is kept from the sockets in both, under one grant
+  (`the_systems_folder_of_running_services_is_kept_beside_a_moved_one` in
+  `crates/sluice/src/credentials.rs`)
+
 ### Requirement: No run reaches the socket on which sluice takes commands
 
 The host process SHALL take commands on one socket, which no run reaches
@@ -101,7 +227,7 @@ hook SHALL take and give nothing else.
 The host's settings SHALL name the sockets of the other tools, in
 `[credentials] deny`. Sluice names no tool but an agent that holds keys. A
 socket that is not there is no tool's socket to sluice
-(`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+(`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 
 #### Scenario: A tool's socket that the settings name
 
@@ -437,6 +563,62 @@ name resolver's, the system log's and the Nix daemon's.
 - **THEN** the first is refused and the others answer
   (`a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks`)
 
+### Requirement: A sandboxed run starts no job of launchd and reads none
+
+On macOS a sandboxed run SHALL start no job of the user's launchd by a
+command, a message to its service or a notification, and SHALL read none,
+whichever program asks. Each try SHALL be refused at once. One function
+SHALL write the lines for each check, `sluice exec`, preview, release command
+and copy of a run's files
+(`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`). An open run
+SHALL have none of them.
+
+#### Scenario: An idle job
+
+- **WHEN** a job of the test's own stands loaded and idle, in the domain of
+  the user's login and in their own, and a sandboxed check asks for it by
+  `launchctl`, looks up its service and posts its notification
+- **THEN** it never starts and nothing of its environment is read, and from
+  outside it starts and tells it
+  (`a_check_in_the_sandbox_starts_and_reads_no_job_of_launchd` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
+
+#### Scenario: One text
+
+- **WHEN** a sandboxed profile is written under each `network`, and for the
+  copy of a run's files
+- **THEN** each holds the same lines, before the credentials' own
+  (`a_runs_profile_keeps_it_from_each_job_of_launchd` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+### Requirement: A sandboxed run finds the services that a build needs
+
+On macOS a sandboxed run SHALL find a service of launchd's only by a name
+that begins with `com.apple.`, inside an app's or a framework's own bundle,
+or by which the processes of a Chromium that it started find each other. Of
+these it SHALL find neither the two that pass on notifications nor the one
+that registers an app's jobs. It SHALL read a process outside the run as
+before.
+
+#### Scenario: A build in the sandbox
+
+- **WHEN** a sandboxed check compiles, links and signs a program with no
+  identity, starts it, commits with git and reads a process outside its run
+- **THEN** each succeeds
+  (`a_check_in_the_sandbox_starts_and_reads_no_job_of_launchd`)
+
+### Requirement: What the sandbox leaves of launchd is said
+
+The configuration reference SHALL name what of launchd macOS gives no way to
+refuse a sandboxed run, or a run needs: macOS's own services, a job that
+waits on a port of localhost, on a path the run may write or at a socket it is given, and the steps
+that equip a checkout.
+
+#### Scenario: A person reads what is left
+
+- **WHEN** a person reads what a sandboxed test reaches of launchd
+- **THEN** the reference names each, with its reason
+
 ### Requirement: An open run is kept from the listed sockets alone
 
 An open run SHALL be kept only from the sockets of the list and of
@@ -588,10 +770,10 @@ scheduling of it and suspend none.
 #### Scenario: A release command that signals a server
 
 - **WHEN** a check on macOS leaves a server running in a session of its own,
-  and the release command signals it by its process ID
-- **THEN** the server goes on, and the failed release's words say to have
-  the server, or what keeps it, asked to stop
-  (`a_release_command_ends_no_server_by_its_process_id_and_says_how`)
+  and the release command signals it by its process ID and fails
+- **THEN** sluice had ended the server before the command ran, and the
+  failed release's words say that it has ended already
+  (`a_release_command_that_signals_an_ended_server_is_told_so`)
 
 #### Scenario: A refused signal is said
 

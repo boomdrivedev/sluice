@@ -32,6 +32,21 @@ already reads the same, text included.
 - **WHEN** two rounds run and nothing about a pull request changed between them
 - **THEN** the second round posts nothing on it
 
+### Requirement: A pull request that sits out says that it waits for GitHub
+The `sluice` check of a queued pull request that sits out of a landing for
+GitHub's answer SHALL be queued, and SHALL say that it waits for GitHub's
+answer and since when, in UTC. The others of its group act SHALL say the same,
+naming that pull request. The time SHALL stand until GitHub answers, or until
+sluice's host starts again.
+
+#### Scenario: GitHub does not answer for one of a group
+- **WHEN** `#12` and `#13` were submitted as one act, and at 20:05 UTC on 30 December 2026 GitHub does not answer for `#12` as they are to land
+- **THEN** `#12`'s `sluice` check is titled `waiting for GitHub's answer since 2026-12-30 20:05 UTC`, and `#13`'s `waiting for GitHub's answer for #12 since 2026-12-30 20:05 UTC`
+
+#### Scenario: GitHub answers
+- **WHEN** GitHub then says that `#12`'s approvals still count
+- **THEN** the checks of both show their places in the queue again
+
 ### Requirement: A waiting pull request shows its forecast
 Each round SHALL forecast every waiting pull request against the branch
 and everything queued, running no check, and include the result in its
@@ -67,11 +82,11 @@ to the pull request's report.
 
 #### Scenario: Blamed
 - **WHEN** a hand-opened pull request's submission is blamed
-- **THEN** one comment names the failed checks, links to the report, and says to push a fix or mark it draft and ready again
+- **THEN** one comment names the failed checks, links to the report, and says to push a fix and submit it or have it approved, or to mark it draft and ready again
 
 #### Scenario: Blamed, opened by a submit
 - **WHEN** a pull request `wt submit` opened is blamed
-- **THEN** one comment names the failed checks, links to the report, and says sluice marked it a draft and that the next submit from its branch, or marking it ready for review, submits it again
+- **THEN** one comment names the failed checks, links to the report, and says sluice marked it a draft and that the next submit from its branch, an approval, or a ready mark by somebody who may push, submits it again
 
 ### Requirement: A landing merges the pull request
 A pull request's submission SHALL land by the push of its branch, never
@@ -222,28 +237,32 @@ say where the output is kept.
 
 ### Requirement: A pull request held for its submitter says so
 The `sluice` check on a pull request a submit opened, held after its
-submission left the queue, SHALL be queued and say it waits for the
-next submit from its branch or for a person to mark it ready for
-review.
+submission left the queue, SHALL be queued and say it waits for the next
+submit from its branch. Its summary SHALL name each act that brings it back:
+a submit, an approval by somebody who may push, and, unless it was withdrawn,
+a ready mark at that head by somebody who may push.
 
 #### Scenario: A draft sluice made
+- **WHEN** sluice marked a pull request `wt submit` opened a draft after it was blamed
+- **THEN** its `sluice` check reads "waiting: the next submit" and its summary names the next `sluice submit` from its branch, an approval and marking it ready for review
+
+#### Scenario: A draft sluice made on a new head
 - **WHEN** sluice marked a pull request `wt submit` opened a draft after its head moved
-- **THEN** its `sluice` check reads "waiting: the next submit" and its summary names the next `sluice submit` from its branch and marking it ready for review
+- **THEN** its `sluice` check reads "waiting: the next submit", and its summary says that a ready mark alone does not offer the new head
 
 #### Scenario: A draft a person made
 - **WHEN** a person marks a hand-opened pull request a draft
 - **THEN** its `sluice` check reads "waiting: a draft", as it does today
 
 ### Requirement: A pull request withdrawn by the operator says so
-The `sluice` check on a pull request opened by hand, whose submission
-the operator or a planner withdrew and that has had no new head or
-ready mark since, SHALL be queued, name who withdrew it, and say that
-new commits, or marking it a draft and then ready for review, submit it
-again.
+The `sluice` check on a pull request opened by hand, whose submission was
+withdrawn, by its own agent too, and whose head has had no new word since,
+SHALL be queued, name who withdrew it, and say that a submit from its branch,
+or an approval by somebody who may push, submits it again.
 
 #### Scenario: Withdrawn by the operator
 - **WHEN** the operator withdraws the submission of a pull request a person opened by hand
-- **THEN** its `sluice` check reads "waiting: withdrawn by the operator", its summary says the operator withdrew it and that new commits or marking it draft and then ready submits it again, and no comment is left
+- **THEN** its `sluice` check reads "waiting: withdrawn by the operator", its summary says the operator withdrew it and that a submit from its branch or a new approval submits it again, and no comment is left
 
 ### Requirement: sluice's check names the host that posts it and the pull request's submission there
 Every `sluice` check sluice posts on a pull request's head SHALL begin

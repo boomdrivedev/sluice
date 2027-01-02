@@ -77,6 +77,8 @@ impl Clock {
 #[derive(Clone)]
 struct Forge {
     permissions: serde_json::Value,
+    /// The permissions of each token it gives.
+    gives: serde_json::Value,
     reaches: serde_json::Value,
     rulesets: Vec<(u64, serde_json::Value)>,
     app: u64,
@@ -93,6 +95,7 @@ impl Forge {
                 "contents": "write", "workflows": "write", "checks": "write",
                 "pull_requests": "write", "metadata": "read"
             }),
+            gives: json!({ "contents": "write", "metadata": "read" }),
             reaches: json!([{ "full_name": "o/r" }]),
             rulesets: vec![(
                 11,
@@ -140,7 +143,7 @@ impl Forge {
                 201,
                 json!({
                     "token": format!("token-{n}"), "expires_at": ends.to_rfc3339(),
-                    "permissions": { "contents": "write", "metadata": "read" },
+                    "permissions": self.gives,
                     "repository_selection": "selected", "repositories": self.reaches
                 }),
             );
@@ -628,6 +631,35 @@ fn a_token_is_bought_once_an_hour() {
         .unwrap()
         .to_string();
     assert!(bearer.starts_with("Bearer ey"), "{bearer}");
+}
+
+/// The right to change workflows is read from what GitHub gave with the token
+/// held, not from what the installation was granted. An answer that names no
+/// permissions, and a command's token, say nothing of it.
+#[test]
+fn a_token_says_whether_it_may_change_workflows() {
+    let says = |gives: serde_json::Value| {
+        let clock = Clock::new();
+        let mut forge = Forge::new(&clock);
+        forge.gives = gives;
+        let fake = forge.start();
+        let app = app(&fake, &clock);
+        let may = Identity::may_write_workflows(&app, "https://github.com/o/r.git").unwrap();
+        assert_eq!(minted(&fake), 1);
+        may
+    };
+    let write = json!({ "contents": "write", "workflows": "write" });
+    assert_eq!(says(write), Some(true));
+    assert_eq!(says(json!({ "contents": "write" })), Some(false));
+    assert_eq!(says(json!(null)), None);
+    crate::in_kit(|kit, _| {
+        let clock = Clock::new();
+        let fake = Forge::new(&clock).start();
+        let scratch = Scratch::new(&kit, "command-workflows");
+        let command = credential_script(&scratch, counting(End::None));
+        let app = commanded(&fake, command, Box::new(move || clock.now()));
+        assert_eq!(app.may_write_workflows(&repo()).unwrap(), None);
+    })
 }
 
 /// A command's token is held until five minutes before the end the command

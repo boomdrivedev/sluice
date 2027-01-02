@@ -119,6 +119,47 @@ pub fn stopped(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<Stopped>())
 }
 
+/// A release of a session's place refused because another release of it is
+/// under way: two would each end what the other started. Nothing of the
+/// place was changed, so it is no failure to hold the place with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseUnderWay;
+
+impl fmt::Display for ReleaseUnderWay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("another release of it is under way; ask again once that one has ended")
+    }
+}
+
+impl std::error::Error for ReleaseUnderWay {}
+
+/// A release of a place that ended before its release command did, since its
+/// failure was accepted meanwhile. Who accepted it frees the place, so it is
+/// no failure to hold the place with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseAccepted;
+
+impl fmt::Display for ReleaseAccepted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "its failure was accepted while it ran, so its release command was ended, and the \
+             place is freed without it",
+        )
+    }
+}
+
+impl std::error::Error for ReleaseAccepted {}
+
+/// Whether `e`, or anything that caused it, is a [`ReleaseAccepted`].
+pub fn release_accepted(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<ReleaseAccepted>())
+}
+
+/// Whether `e`, or anything that caused it, is a [`ReleaseUnderWay`].
+pub fn release_under_way(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<ReleaseUnderWay>())
+}
+
 /// A read of a branch's remote that could not be made: a fetch that
 /// failed for any reason but the remote having no such ref.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -800,6 +841,23 @@ pub trait Checkout {
         self.release(name).map(|()| true)
     }
 
+    /// End what still runs of the candidate's place `name`, waiting for it
+    /// `within` at most: whether nothing of it runs, so that the release that
+    /// follows waits for no process to end. Asked again it goes on where it
+    /// was. A process that stays though it was killed is the release's
+    /// failure, and an error. What cannot be ended in parts is ended by the
+    /// release itself.
+    fn ended_within(&self, name: &str, within: std::time::Duration) -> Result<bool> {
+        let _ = (name, within);
+        Ok(true)
+    }
+
+    /// Each place that [`Checkout::ended_within`] began to end and that
+    /// still has something running.
+    fn ending(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     /// Whether the working copy of the place `name` is gone: its record
     /// names one, and that path is no directory, or, for a place sluice
     /// made, a combination's checkout or a preview, a folder git no longer
@@ -823,6 +881,10 @@ pub trait Checkout {
     /// ports and its record let go, and a preview's names. No release
     /// command runs; a session's worktree is left as it is. Nothing when
     /// there is no such place.
+    ///
+    /// Where a [`Checkout::release_session`] of the place is under way in this
+    /// process, its release command is ended, the release fails with a
+    /// [`ReleaseAccepted`], and the place is freed after it.
     fn free(&self, name: &str) -> Result<()>;
 
     /// Release the place `name`, whose working copy is gone, from what
@@ -876,6 +938,11 @@ pub trait Checkout {
     /// let go once it ends, whether it passed or failed, so nothing is
     /// kept for the worktree. Given no policy, or a folder that is no
     /// worktree of the repository, such a name has nothing to release.
+    ///
+    /// One release of a session's place at a time, a
+    /// [`Checkout::release_gone`] of it among them: another is refused at
+    /// once with a [`ReleaseUnderWay`], and changes nothing. A
+    /// [`Checkout::free`] ends the one under way.
     fn release_session(&self, name: &str, policy: Option<&ReleasePolicy>) -> Result<Released>;
 
     /// Every session's place the repository holds, each with whether its
@@ -2560,6 +2627,18 @@ impl From<Moved> for Landed {
     }
 }
 
+/// The folder whose files are GitHub's workflows.
+pub const WORKFLOWS: &str = ".github/workflows";
+
+/// Whether `words`, a remote's refusal of a push, say that who pushes may not
+/// change workflows. GitHub says so of an app, a token and an OAuth app alike:
+/// "refusing to allow a GitHub App to create or update workflow
+/// `.github/workflows/ci.yml` without `workflows` permission".
+pub fn bars_workflows(words: &str) -> bool {
+    let said = ["refusing to allow", "create or update workflow", WORKFLOWS];
+    said.iter().all(|part| words.contains(part))
+}
+
 /// What a revision that a person named is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Named {
@@ -2650,6 +2729,11 @@ pub trait Branch {
     /// no remote (`a-read-of-sluice-changes-nothing`).
     fn named_here(&self, branch: &str, revision: &str) -> Result<Named>;
 
+    /// The commit that begins with `short`, of those that this host holds,
+    /// with no fetch: [`Named::Commit`], [`Named::NotUnique`] or
+    /// [`Named::Nothing`]. A tag and a branch of that name are no answer.
+    fn shortened(&self, short: &str) -> Result<Named>;
+
     /// What this host holds of the branch apart from it, read on the host
     /// alone, with no fetch.
     fn copy(&self, branch: &str) -> Result<HostCopy>;
@@ -2707,6 +2791,16 @@ pub trait Branch {
     /// they share no commit. A worktree's own changes are read from where
     /// its head left the branch.
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>>;
+
+    /// The files under the folder `folder` that differ between the trees of
+    /// `from` and `to`, each added, changed or removed, in order, read on the
+    /// host alone.
+    fn changed_in(&self, from: &Rev, to: &Rev, folder: &str) -> Result<Vec<String>>;
+
+    /// Whether what this host pushes `branch` with may change the files under
+    /// [`WORKFLOWS`], as the forge that gave it says; `None` where nothing
+    /// says.
+    fn may_write_workflows(&self, branch: &str) -> Result<Option<bool>>;
 
     /// The commit that landed `rev` on a branch at `tip`: the oldest of
     /// `tip`'s first-parent line that holds it, `rev` itself where it is on
@@ -3354,6 +3448,10 @@ pub trait Approvals {
     /// the host's copy of the ledger holds for its approver. Fails, saying
     /// why, where it cannot read them.
     fn approvals(&self, drive: &str, artifact: &str) -> Result<Vec<Approval>>;
+
+    /// Whether anything reads approvals here at all. Where nothing does, no
+    /// approval can ever come, and work that asks for one is refused.
+    fn reads(&self) -> bool;
 }
 
 /// One approval that a reader verified, as its own record holds it: the
@@ -3375,6 +3473,10 @@ impl<T: Approvals + ?Sized> Approvals for &T {
     fn approvals(&self, drive: &str, artifact: &str) -> Result<Vec<Approval>> {
         (**self).approvals(drive, artifact)
     }
+
+    fn reads(&self) -> bool {
+        (**self).reads()
+    }
 }
 
 /// The approvals of a host that reads none. Each read fails, saying so,
@@ -3389,6 +3491,10 @@ pub const NO_APPROVALS: &str = "this host reads no approvals";
 impl Approvals for NoApprovals {
     fn approvals(&self, _drive: &str, _artifact: &str) -> Result<Vec<Approval>> {
         anyhow::bail!(NO_APPROVALS)
+    }
+
+    fn reads(&self) -> bool {
+        false
     }
 }
 
@@ -4325,6 +4431,11 @@ pub trait State {
     /// signs nothing.
     fn own_key(&self) -> Result<Option<String>>;
 
+    /// The public half of the key that this host signs with, its algorithm
+    /// and its base64 as a line of allowed signers holds them, with no
+    /// comment of the key's file; none where it signs nothing.
+    fn own_public(&self) -> Result<Option<String>>;
+
     /// Whether `branch`'s gate at `at` would count a run that `who` signs:
     /// the branch's own policy there names the signer, with a key that it
     /// lists for it, as [`State::results_for`] verifies the branch's runs.
@@ -4380,6 +4491,29 @@ pub trait State {
 mod tests {
     use super::*;
 
+    /// GitHub's refusals of a push for its workflows, by who pushes, and none
+    /// of its others.
+    #[test]
+    fn a_refusal_for_a_workflow_is_told_from_any_other() {
+        for (who, lacks) in [
+            ("a GitHub App", "`workflows` permission"),
+            ("an OAuth App", "`workflow` scope"),
+            ("a Personal Access Token", "`workflow` scope"),
+        ] {
+            assert!(bars_workflows(&format!(
+                "! [remote rejected] main -> main (refusing to allow {who} to create or update \
+                 workflow `.github/workflows/ci.yml` without {lacks})"
+            )));
+        }
+        for other in [
+            "push declined due to repository rule violations",
+            "remote: - .github/workflows/ci.yml holds a secret",
+            "Permission to o/r.git denied to app[bot].",
+        ] {
+            assert!(!bars_workflows(other), "{other}");
+        }
+    }
+
     /// Two checks whose names differ only in their case have a file each, on a
     /// disk that tells no case apart too.
     #[test]
@@ -4404,6 +4538,7 @@ mod tests {
             assert_eq!(said.to_string(), "this host reads no approvals");
         }
         let by_ref: &dyn Approvals = &NoApprovals;
+        assert!(!(&by_ref).reads());
         assert_eq!(
             (&by_ref).approvals("local", "abc").unwrap_err().to_string(),
             NO_APPROVALS

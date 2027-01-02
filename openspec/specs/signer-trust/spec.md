@@ -33,6 +33,65 @@ name SHALL prove nothing
   its key for `box`
 - **THEN** the result counts as missing
 
+### Requirement: A computer that nobody trusts says so
+
+While no computer that a branch trusts leads it, submit, status, step and
+a wait as it begins SHALL say on an untrusted computer which signer it signs as and what is
+missing: its table, its key or its place in `trust`. They SHALL give each
+line to add whole, with the key's public half alone, and say that a person
+pushes it straight to the remote. They SHALL refuse nothing for it
+(`a-run-counts-only-through-a-signer-the-gate-trusts@0a385e899361`).
+
+#### Scenario: A new computer
+
+- **WHEN** `main` trusts only `box`, nobody leads it, and a computer that
+  signs as `new` submits to it
+- **THEN** the submission is taken; submit, `sluice status main` and
+  `sluice step main` name `new`, `[signers.new]` and the new `trust`; and
+  the status says at the submission that it waits for a computer that `main`
+  trusts
+  (`a_signer_that_nobody_trusts_is_named_by_submit_status_and_step` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+#### Scenario: Trust lost after the submit
+
+- **WHEN** `main` trusted `box` as its work was queued, its settings then
+  trust `other` alone, nobody else leads it, and the computer that signs as
+  `box` runs `sluice status main` or `sluice wait main`
+- **THEN** each names `box` and the lines to add, and the wait says it once
+  (`a_trust_lost_after_the_submit_is_named_by_status_and_wait` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+#### Scenario: Asked again
+
+- **WHEN** that computer submits the same head to `main` again
+- **THEN** the submission is given back, and the submit says it again
+  (`a_submit_asked_again_names_the_signer_that_nobody_trusts_again` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+#### Scenario: Several worktrees with pull requests
+
+- **WHEN** `main` takes pull requests, and that computer submits two
+  worktrees to it as one act
+- **THEN** the submit says it once, also where the requests still need a
+  review
+  (`a_group_submit_of_pull_requests_names_a_signer_that_nobody_trusts` in
+  `crates/sluice/tests/in_process/requests.rs`)
+
+#### Scenario: Another computer leads
+
+- **WHEN** a computer that `main` trusts leads it, and one that signs as
+  `new` submits
+- **THEN** submit and status say nothing of `new`
+  (`a_real_lead_elsewhere_keeps_its_words` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+#### Scenario: The lines and the queue
+
+- **WHEN** the lines that would trust the first computer are submitted to
+  `main` itself
+- **THEN** they wait too, since `main`'s own commit says whom it trusts
+
 ### Requirement: Another host's unsigned result counts for nothing
 
 An unsigned result that another host recorded SHALL count for nothing,

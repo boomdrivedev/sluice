@@ -43,9 +43,9 @@ and a `post-remove` hook still runs when `wt submit` removes one.
 **What the agent's tests leave running.** An agent that runs its tests
 with `sluice exec` gets ports of its own, and what those runs bring up,
 a stack of containers above all, stays between runs. Before worktrunk
-removes the worktree, `wt submit` runs `sluice release` in it: the
-policy's `[tests] release` command runs, every run's process group ends
-and the ports are free, so a `post-remove` hook finds nothing of the
+removes the worktree, `wt submit` runs `sluice release` in it: every process
+that its runs left [ends](/guides/worktrees/#what-ends-with-a-release-and-what-stays),
+the policy's `[tests] release` command runs and the ports are free, so a `post-remove` hook finds nothing of the
 agent's runs left. The release command runs even where the agent never
 ran `sluice exec`, so what its own commands started there ends too, and
 a release that fails keeps the worktree. Keep in `post-remove` only what is not a run's: a
@@ -59,8 +59,9 @@ without it, and `sluice status` lists every worktree held until then.
 **Dev servers.** A server started by `wt step tether`, or by a
 `post-start` hook and stopped by a `pre-remove` one, moves to sluice.
 The agent runs a script that brings it up and hands it off with
-`sluice exec <branch> -- <script>`, on its worktree's ports, and
-`[tests] release` stops it. tether ends only its command's process
+`sluice exec <branch> -- <script>`, on its worktree's ports.
+`sluice release` ends it on macOS, and `[tests] release` removes a
+container. tether ends only its command's process
 group, so a container the server started outlives it, and its port is
 whatever the command picked. The worktree gets ports and `SLUICE_PLACE`
 but no names, which only a preview gets: a script it shares with the

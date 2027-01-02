@@ -737,6 +737,8 @@ fn the_host_process_starts() {
         signal(killed, nix::sys::signal::Signal::SIGKILL);
         ends(&d);
         assert!(client.paths().socket.exists(), "the socket it left");
+        // The log from here is the next host process's alone.
+        std::fs::remove_file(client.paths().log()).unwrap();
 
         let dirs: Vec<_> = (0..10).map(|n| d.session(&format!("s{n}"))).collect();
         // Closed on exec but in each submit, which keeps the write end at
@@ -1340,6 +1342,64 @@ fn the_host_process_owns_its_workers() {
         let out = wait.join().unwrap();
         assert!(out.status.success(), "{}", text(&out));
         assert_eq!(held.runs(), 2, "tested again");
+    });
+}
+
+/// The mark of a preview or of a run, `SLUICE_PREVIEW` or `SLUICE_RUN_ID`, in
+/// the environment that the process `pid` started with; `None` where it has
+/// neither. The host shows sluice's own
+/// processes' environments, so one that reads empty fails the test.
+fn mark_of(pid: u32) -> Option<String> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
+    );
+    let environment = system.process(pid).expect("it runs").environ().to_vec();
+    assert!(!environment.is_empty(), "its environment is hidden");
+    let marks = ["SLUICE_PREVIEW=", "SLUICE_RUN_ID="];
+    environment
+        .iter()
+        .filter_map(|e| e.to_str())
+        .find(|e| marks.iter().any(|mark| e.starts_with(mark)))
+        .map(Into::into)
+}
+
+/// A preview's server, or a check, may start sluice's host process, by a command or a
+/// git write that wakes it, or as `sluice daemon` itself.
+/// Neither the host process nor the supervisor of a check that it starts
+/// carries the mark of what started it, by which the release would end them.
+#[test]
+fn a_host_process_that_a_preview_starts_carries_no_mark_of_it() {
+    support::in_kit(|kit| {
+        let held = Held::new(&kit, "host-preview-marks");
+        let d = OnDisk::new(&kit, "host-preview", &held.policy());
+        let dir = d.session("a");
+        let mut woke = d.command(&dir);
+        woke.env("SLUICE_PREVIEW", "a-preview")
+            .env("SLUICE_RUN_ID", "a-run")
+            .args(["submit", "main", "--no-wait", "--json"]);
+        let id = submitted(d.output(woke));
+        held.began();
+        let host = answering(&d).expect("the submit started a host process");
+        let check = held.check().expect("the check runs");
+        let supervisor = sluice::protect::parent(check as i32).expect("its parent");
+        assert_eq!(mark_of(host), None);
+        assert_eq!(mark_of(supervisor as u32), None);
+        held.go();
+        lands(&d, &dir, id);
+        stopped(&d);
+
+        let mark = std::ffi::OsStr::new("a-run");
+        let mut daemon =
+            Resident::start_with(&d, d.repo.dir(), "daemon", &[("SLUICE_RUN_ID", mark)]);
+        support::until_path(&kit, &d.client(d.repo.dir()).paths().socket, true);
+        assert_eq!(answering(&d), Some(daemon.pid()), "{}", daemon.said());
+        assert_eq!(mark_of(daemon.pid()), None);
+        daemon.stop();
     });
 }
 
@@ -2198,6 +2258,8 @@ fn a_daemon_keeps_running_and_lands_what_it_is_given() {
         );
         ends(&d);
         std::fs::remove_file(paths.dir.join("repositories")).unwrap();
+        // The log from here is the daemon's alone.
+        std::fs::remove_file(paths.log()).unwrap();
         assert_eq!(index.list().unwrap(), Vec::<PathBuf>::new());
         let repository = std::fs::canonicalize(d.repo.dir().join(".git")).unwrap();
         let main = d.repo.dir().join(".git/refs/heads/main");
@@ -2773,8 +2835,9 @@ fn a_moved_ref_reaches_a_watch_by_its_file_event_at_speed() {
 /// exits `7`, naming `W`, `change/x` and `S`; a `--check` there is answered
 /// with no conflict; and `sluice protect --list --json` there names the
 /// submitter. Once the host stops and a command starts it again, a submit
-/// in `W` exits `7` again. The test's own submit of `W`, as the process
-/// serving `S`, is queued, and `main` holds the session's submission and
+/// in `W` exits `7` again, and so does one that names its commit. The test's
+/// own submit of `W`, as the process serving `S`, names the commit and is
+/// queued at it, and `main` holds the session's submission and
 /// that one alone. Its release is taken, and once the host stops, sluice's
 /// store of the host, `sluice_host`, holds one `v5.WorktreeClaimed` and one
 /// `v5.WorktreeReleased` naming `released`, with nothing else but the
@@ -2863,19 +2926,24 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
 
         stopped(&d);
         refused(sluice_in(&d, &w, &["submit", "main", "--no-wait"]));
+        let head = d.repo.git(&["-C", at, "rev-parse", "HEAD"]);
+        let head = head.trim().to_string();
+        let at_head = ["submit", "main", "--no-wait", "--match-head-commit", &head];
+        refused(sluice_in(&d, &w, &at_head));
 
         let own = connected()
             .submitted(
-                &Request::Submit {
-                    folder: w.clone(),
-                    caller: Default::default(),
-                    submit: SubmitAsk {
+                &Request::submitting(
+                    w.clone(),
+                    Default::default(),
+                    SubmitAsk {
                         branch: "main".into(),
+                        match_head_commit: vec![head.clone()],
                         no_wait: true,
                         json: true,
                         ..SubmitAsk::default()
                     },
-                },
+                ),
                 &mut std::io::sink(),
             )
             .unwrap();
@@ -2883,6 +2951,7 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
         let doc: serde_json::Value =
             serde_json::from_str(&own.output.stdout).unwrap_or_else(|_| panic!("{:?}", own.output));
         let submitters = doc["id"].as_u64().expect("the submitter's is queued");
+        assert_eq!(doc["head_revision"], head.as_str(), "{doc}");
 
         let out = sluice_in(&d, d.repo.dir(), &["status", "main", "--all", "--json"]);
         assert!(out.status.success(), "{}", text(&out));

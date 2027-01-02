@@ -396,6 +396,117 @@ fn a_host_that_cannot_hold_a_run_claims_none_and_says_why_once() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
+/// What a host that cannot keep its credentials from a run says of it.
+const UNHELD: &str = "this computer cannot keep its credentials from the checks, so it runs none";
+
+/// What the only host of `h`'s branch is said to lack for its submission,
+/// after rounds in which that host turned the run down for `UNHELD`.
+fn turned_down_for_good(h: &Harness) -> Option<String> {
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    h.w().be_host("a");
+    h.w().unheld(Some(UNHELD));
+    let a = on(h, "a", Some("box"));
+    assert_eq!(a.no_host_can_run(BRANCH, one).unwrap(), None, "not tried");
+    for _ in 0..2 {
+        a.step(BRANCH).unwrap();
+    }
+    a.no_host_can_run(BRANCH, one)
+        .unwrap()
+        .map(|n| n.to_string())
+}
+
+/// satisfies: `a-check-never-reaches-a-credential-of-its-host`: where the one
+/// host that may take a run cannot keep its credentials from it, no waiting
+/// brings the submission its result, nor one behind it, and the host says so
+/// until it is mended. Mended, with no room, it is waited for again, whatever
+/// the records still say of it.
+#[test]
+fn a_run_that_its_one_host_can_not_hold_is_said_to_have_no_host() {
+    let h = Harness::new(&policy(false, "fail", 1));
+    h.w().unheld(Some(UNHELD));
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let (one, two) = (h.submit("unit/a"), h.submit("unit/b"));
+    let said = |id| {
+        let no_host = h.sluice().no_host_can_run(BRANCH, id).unwrap();
+        no_host.map(|n| n.to_string())
+    };
+    assert_eq!(said(one), None, "nothing was tried yet");
+    h.step();
+    h.step();
+    let lacks = Some(format!("{HOST}: {UNHELD}"));
+    assert_eq!([said(one), said(two)], [lacks.clone(), lacks]);
+    assert_ne!(h.sub(one).state, State::Failed);
+
+    h.w().unheld(None);
+    h.w().no_room();
+    h.step();
+    assert!(!declined(&h).is_empty(), "the records still say it");
+    assert_eq!([said(one), said(two)], [None, None], "a full host");
+    h.w().has_room();
+    h.settle();
+    assert_eq!(h.sub(two).state, State::Landed);
+}
+
+/// satisfies: `a-run-that-needs-an-engine-goes-only-to-a-host-with-one`: a
+/// host whose engine does not answer is waited for, since the engine can be
+/// started; one whose executor cannot hold a limit is not.
+#[test]
+fn a_host_with_no_engine_is_waited_for_and_one_that_holds_no_limit_is_not() {
+    let after = |h: &Harness| {
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        let one = h.submit("unit/a");
+        h.step();
+        h.step();
+        assert_eq!(declined(h).len(), 1);
+        let no_host = h.sluice().no_host_can_run(BRANCH, one).unwrap();
+        no_host.map(|n| n.to_string())
+    };
+    let h = Harness::new(&docker());
+    h.w().engine_unmet(Some(NO_ENGINE));
+    assert_eq!(after(&h), None);
+    let h = Harness::new(&executor("memory = \"4G\"\n"));
+    h.w().memory_unmet(Some(OPEN_MEMORY));
+    assert_eq!(after(&h), Some(format!("{HOST}: {OPEN_MEMORY}")));
+}
+
+/// satisfies: `a-run-is-taken-only-by-its-system-and-a-listed-key`: on a
+/// branch that hosts share, a run has no host only where the gate counts no
+/// key but this host's. A key of another host, which may be asleep, a file of
+/// keys, a pool and another host that signs with this one's key are waited
+/// for.
+#[test]
+fn a_run_that_another_key_may_sign_is_waited_for() {
+    let lacks = Some(format!("a: {UNHELD}"));
+    assert_eq!(turned_down_for_good(&peers()), lacks);
+
+    let shared = |trust: &str, box_key: &str, more: &str| {
+        let p = policy(false, "fail", 4).replace(
+            "trust = [\"open\", \"sandbox\", \"container\"]\n",
+            &format!("trust = [{trust}]\nremote = \"origin\"\n"),
+        ) + &format!("\n[signers.box]\nssh = \"{box_key}\"\n{more}");
+        let h = Harness::new(&p);
+        h.w().signs_as("box");
+        h
+    };
+    let key = "box ssh-ed25519 AAAA";
+    let other = "\n[signers.other]\nssh = \"other ssh-ed25519 BBBB\"\n";
+    let h = shared("\"box\"", key, other);
+    assert_eq!(turned_down_for_good(&h), lacks, "a key it does not trust");
+    let h = shared("\"box\", \"other\"", key, other);
+    assert_eq!(turned_down_for_good(&h), None, "a key of another host");
+    let h = shared("\"box\"", ".config/keys", "");
+    assert_eq!(turned_down_for_good(&h), None, "a file of keys");
+    let pool = "\n[pools.macs]\nhosts = {}\nsigner = \"box\"\n";
+    let h = shared("\"box\"", key, pool);
+    assert_eq!(turned_down_for_good(&h), None, "a pool of hosts");
+    let h = shared("\"box\"", key, "");
+    on(&h, "b", Some("box")).step(BRANCH).unwrap();
+    assert_eq!(turned_down_for_good(&h), None, "a host with the same key");
+}
+
 /// satisfies: `a-run-is-recorded-with-what-its-executor-enforced`,
 /// `a-run-is-taken-only-by-a-written-claim`: a host whose executor holds the
 /// limits takes the run that another turned down.

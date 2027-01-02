@@ -91,7 +91,7 @@ impl Rounds {
     /// The pull request read by the one query.
     fn read(&mut self) {
         let q = self.app.requests(&fake::repo(), "main").unwrap().remove(0);
-        read_whole(&mut self.reading, &q, &Conditions::default(), |_| false);
+        read_whole(&mut self.reading, &q);
     }
 
     /// `view` shown on the pull request.
@@ -234,13 +234,14 @@ fn lacking(g: &OnGitHub, app: &App, conditions: &Conditions) -> [Vec<String>; 2]
     let repo = fake::repo();
     let q = app.requests(&repo, "main").unwrap().remove(0);
     let mut r = at("aaa");
-    read_whole(&mut r, &q, conditions, |_| false);
+    read_whole(&mut r, &q);
+    let whole = r.lists.expect("read whole");
+    let lack = |reviews: &[Review], checks: &[Check]| {
+        lacks(conditions, &q.pull, Offer::Made, reviews, checks, || false)
+    };
     let reviews = app.reviews(&repo, g.n).unwrap();
     let checks = app.checks(&repo, "aaa").unwrap();
-    [
-        r.missing.expect("read whole"),
-        lacks(conditions, &q.pull, &reviews, &checks, || false),
-    ]
+    [lack(&whole.reviews, &whole.checks), lack(&reviews, &checks)]
 }
 
 fn needs(check: &str) -> Conditions {
@@ -301,6 +302,37 @@ fn an_approval_and_a_status_are_met_however_many_are_before_them() {
     })
 }
 
+/// An approval by somebody who may not push counts for nothing, in the first
+/// part of a pull request's reviews and in a further one, and one by
+/// somebody who may push counts, by the one query and by the reads of the
+/// request alone (`a-ready-pull-request-is-its-persons-standing-offer`).
+#[test]
+fn an_approval_counts_from_one_who_may_push_in_every_part() {
+    crate::in_kit(|kit, _| {
+        let g = OnGitHub::new(&kit);
+        let (app, f) = (g.app(skipping()), g.gh.forge.clone());
+        for reader in ["eve", "mal"] {
+            f.may_only_read(reader).unwrap();
+        }
+        f.review(g.n, "eve", "APPROVED", "aaa").unwrap();
+        for i in 0..40 {
+            f.review(g.n, &format!("r{i}"), "CHANGES_REQUESTED", "aaa")
+                .unwrap();
+        }
+        f.review(g.n, "mal", "APPROVED", "aaa").unwrap();
+        let one_review = Conditions {
+            reviews: 1,
+            ..Conditions::default()
+        };
+        let lacks = vec!["1 review".to_string()];
+        assert_eq!(lacking(&g, &app, &one_review), [lacks.clone(), lacks]);
+        assert_eq!(g.gh.went_on(), [format!("PR_{}", g.n)]);
+        f.review(g.n, "bob", "APPROVED", "aaa").unwrap();
+        let none: [Vec<String>; 2] = Default::default();
+        assert_eq!(lacking(&g, &app, &one_review), none);
+    })
+}
+
 /// On a head of 120 checks, the newest run of a name decides: one that
 /// passed first and failed after is not met, and one that failed first and
 /// passed after is, by the one query and by the reads of the request alone
@@ -329,7 +361,8 @@ fn the_newest_run_of_a_name_decides_on_a_long_head() {
 /// Two pull requests into one branch, one with 183 checks and one with 5:
 /// the first costs one query more, and the second none of its own; a draft
 /// and a fork's, which decide nothing by their checks, cost none however
-/// many they have (`a-pull-request-is-read-again-only-once-it-moved`).
+/// many they have. The app's own name is read once for all of them, and no
+/// more in the next round (`a-pull-request-is-read-again-only-once-it-moved`).
 #[test]
 fn a_long_list_costs_its_own_pull_request_one_query() {
     crate::in_kit(|kit, _| {
@@ -352,8 +385,17 @@ fn a_long_list_costs_its_own_pull_request_one_query() {
         assert_eq!(read.len(), 4);
         assert_eq!(g.gh.queries(), 1);
         assert_eq!(g.gh.went_on(), [format!("PR_{}", g.n)]);
-        let reads = |r: &&fake::Request| r.method == "GET" && !r.path.ends_with("/installation");
-        assert_eq!(g.gh.requests()[from..].iter().filter(reads).count(), 0);
+        let reads = |from: usize| -> Vec<String> {
+            let asked = g.gh.requests().split_off(from);
+            let read = |r: &fake::Request| r.method == "GET" && !r.path.ends_with("/installation");
+            asked.into_iter().filter(read).map(|r| r.path).collect()
+        };
+        assert_eq!(reads(from), ["/app"], "the app's own name");
+        let from = g.gh.requests().len();
+        app.requests(&fake::repo(), "main").unwrap();
+        assert_eq!(g.gh.queries(), 2);
+        assert_eq!(g.gh.went_on().len(), 2, "the long list alone, once a round");
+        assert_eq!(reads(from), Vec::<String>::new());
     })
 }
 
@@ -458,8 +500,12 @@ fn a_part_github_refuses_is_never_taken_for_the_whole() {
             .into_iter()
             .map(|p| (p.name.clone(), p))
             .collect();
-        read_whole(&mut r, &read[0], &needs("qa/approved"), |_| false);
-        assert_eq!((r.posted.len(), r.whole, r.missing), (120, false, None));
+        read_whole(&mut r, &read[0]);
+        assert_eq!(
+            (r.posted.len(), r.posted_now, r.missing),
+            (120, false, None)
+        );
+        assert!(r.lists.is_none());
     })
 }
 
@@ -488,7 +534,7 @@ fn a_head_that_moves_between_two_parts_is_left_for_the_next_round() {
         assert_eq!(read.lists, Lists::Moved);
         let mut r = at("aaa");
         r.missing = Some(vec![]);
-        read_whole(&mut r, &read, &Conditions::default(), |_| false);
+        read_whole(&mut r, &read);
         assert!(r.missing.is_none() && left_for_the_next(&r).is_err());
         let next = app.requests(&fake::repo(), "main").unwrap().remove(0);
         assert_eq!(next.pull.head, "bbb");

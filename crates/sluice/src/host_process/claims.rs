@@ -669,6 +669,7 @@ pub(crate) mod tests {
             subject: Vec::new(),
             drive: None,
             head: head.map(str::to_owned),
+            match_head_commit: Vec::new(),
             status: false,
             worktree: worktree.iter().map(|w| w.to_string()).collect(),
             json: false,

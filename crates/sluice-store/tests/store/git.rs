@@ -225,6 +225,11 @@ impl Git for FakeGit {
         self.signs.clone()
     }
 
+    fn key_public(&self) -> Option<String> {
+        let key = self.signs.as_ref()?;
+        Some(format!("ssh-ed25519 {key}"))
+    }
+
     fn lists(&self, _: &str, _: &Rev, who: &Signs) -> Result<bool> {
         let shared = self.shared();
         Ok(who

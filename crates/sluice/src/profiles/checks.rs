@@ -89,12 +89,12 @@ use super::moon::{self, Moon};
 use crate::credentials::Kept;
 use crate::host_count::HostCount;
 use crate::host_process::room::{self, Room, Shared};
-use crate::instance::{HostCache, Instance, Machine};
+use crate::instance::{HostCache, Instance, Machine, MOVES};
 use crate::run_push::At;
 use crate::runs::{Ended, Request, RunState, Runs};
 use crate::scrub::{
-    changed, entered, toolchain_gave, Variables, RELEASE_ENTERED, RUN_ENTERED, TOOLCHAIN_SCRIPT,
-    TOOLCHAIN_UNKNOWN, UNCLEANED,
+    changed, entered, toolchain_gave, Scrub, Variables, LEFT_UNKNOWN, RELEASE_ENTERED, RUN_ENTERED,
+    TOOLCHAIN_SCRIPT, TOOLCHAIN_UNKNOWN, UNCLEANED,
 };
 use crate::sessions::Sessions;
 
@@ -136,7 +136,7 @@ fn cleaned_of(words: &str, caches: &[HostCache], gave: Variables) -> String {
         return String::new();
     }
     let given = caches.iter().flat_map(|c| c.env.clone());
-    let scrub = crate::scrub::Scrub::giving(given).and_toolchain(gave);
+    let scrub = Scrub::giving(given).and_toolchain(gave);
     let said = scrub.scrub(words);
     match scrub.left() {
         Some(left) => format!("{said}\n{left}"),
@@ -361,6 +361,21 @@ struct Meta {
     /// credentials; none for a run whose refusals nothing reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mark: Option<String>,
+    /// Those of [`MOVES`] that the command that asked for the run had, by
+    /// which the run was kept from its credentials. The run's own environment
+    /// holds none of them for it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    moves: BTreeMap<String, String>,
+}
+
+impl Meta {
+    /// What the run was kept from its credentials by: `env`, its own
+    /// environment, and [`Meta::moves`].
+    fn kept_by(&self, env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        let mut by = env.clone();
+        by.extend(self.moves.clone());
+        by
+    }
 }
 
 /// What a pool's sign job left, for the host that leads the branch to record
@@ -671,9 +686,16 @@ impl Checks {
         crate::credentials::unheld(self.instance.machine, self.runs.programs())
     }
 
-    /// The computer's credentials, which it keeps from what it runs.
+    /// The computer's credentials, which it keeps from what it runs for the
+    /// command on this thread, or for itself.
     fn kept(&self) -> Kept {
-        Kept::here(&self.instance, &self.common)
+        self.kept_from(&run_vars())
+    }
+
+    /// Those that it keeps from a run for a command whose variables are
+    /// `env`: for one that has started, [`Meta::kept_by`]'s.
+    fn kept_from(&self, env: &BTreeMap<String, String>) -> Kept {
+        Kept::here(&self.instance, &self.common, env)
     }
 
     /// What runs the commands that equip a working copy and ask its runner,
@@ -855,6 +877,73 @@ const SYSTEM_SOCKETS: [&str; 3] = [
     "/nix/var/nix/daemon-socket/socket",
 ];
 
+/// The names of the services that a sandboxed run finds, each a filter with
+/// why it stays open; it finds no other. Any other name can be a job's of the
+/// user's launchd, which starts the job on the first message.
+const SERVICES: [&str; 5] = [
+    // macOS's own: a compiler, its linker, a signature, a name lookup, a
+    // simulator and every program's own start ask them.
+    "(global-name-prefix \"com.apple.\")",
+    "(local-name-prefix \"com.apple.\")",
+    // The services inside an app's own bundle or a framework's, which are
+    // no job of the user's.
+    "(xpc-service-name-prefix \"\")",
+    // The two by which Chromium's own processes find each other, each name
+    // made by a browser that the run started and holding a process ID.
+    r#"(global-name-regex #"\.MachPortRendezvousServer\.[0-9]+$")"#,
+    r#"(global-name-regex #"^org\.chromium\.crashpad\.child_port_handshake\.[0-9]+\.")"#,
+];
+
+/// The two services of macOS's that pass on a notification, on which a job of
+/// launchd's can wait. Programs ask them as they start and go on without them,
+/// so they are refused with no report, which would stand beside every fail.
+const NOTIFICATIONS: [&str; 2] = [
+    "(global-name \"com.apple.system.notification_center\")",
+    "(global-name-prefix \"com.apple.distributed_notifications\")",
+];
+
+/// The service of macOS's that registers an app's jobs.
+const REGISTERS_JOBS: &str = "(global-name \"com.apple.xpc.smd\")";
+
+/// The rules that keep a sandboxed run from every job of the user's launchd,
+/// each refusal as `deny` writes it
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`). A job
+/// runs outside the sandbox with rights of its own, and what launchd tells
+/// of one holds its environment. `job-creation`, which the credentials'
+/// rules refuse, keeps a run from loading, stopping or changing one.
+///
+/// macOS's operation for a message to launchd, `mach-bootstrap`, refuses
+/// nothing by itself, and its filter by a message's number is for a program
+/// with an entitlement of Apple's. So each way is shut where it is asked:
+///
+/// - launchd starts a job by `kickstart` only for a program that holds an
+///   entitlement of Apple's. `launchctl` is the one that a run could start,
+///   and macOS ends a copy of it, so its path is all of it.
+/// - Before it tells of a job, or starts one the older way, launchd asks the
+///   sandbox of whoever asked, a program of any name, for
+///   `process-info-pidinfo` with no process named. The three rules after the
+///   refusal give back the read of every process, which names one.
+/// - A message to a job's service starts it, so a run finds [`SERVICES`]
+///   alone, and of macOS's own neither [`NOTIFICATIONS`] nor
+///   [`REGISTERS_JOBS`].
+fn launchd(deny: impl Fn(&str) -> String) -> String {
+    let mut p = deny(&format!(
+        "process-exec* (literal \"{}\")",
+        crate::credentials::LAUNCHCTL
+    ));
+    p.push_str(&deny("process-info-pidinfo"));
+    for whose in ["self", "pgrp", "others"] {
+        p.push_str(&format!("(allow process-info-pidinfo (target {whose}))\n"));
+    }
+    p.push_str(&deny("mach-lookup"));
+    p.push_str(&format!("(allow mach-lookup {})\n", SERVICES.join(" ")));
+    for service in NOTIFICATIONS {
+        p.push_str(&format!("(deny mach-lookup {service} (with no-report))\n"));
+    }
+    p.push_str(&deny(&format!("mach-lookup {REGISTERS_JOBS}")));
+    p
+}
+
 impl Role {
     fn token(&self) -> String {
         match self {
@@ -949,10 +1038,11 @@ impl Reach {
 /// own alone; and, whatever the network, the run's door, on which
 /// sluice's git hook asks,
 /// each of its sockets and the container engine's TCP addresses, by host and
-/// port.
+/// port; and no job of the user's launchd ([`launchd`]).
 ///
-/// Each refusal rule carries the run's mark, `(with message "<mark>")`, so
-/// the kernel's report of what it refused names the run; after the allowed
+/// Each refusal rule but those of the notifications carries the run's mark,
+/// `(with message "<mark>")`, so the kernel's report of what it refused names
+/// the run; after the allowed
 /// writes, a write to `/dev/dtracehelper`, which every program's loader is
 /// refused and goes on from and no check needs, is refused with no report.
 ///
@@ -1075,6 +1165,7 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
             );
         }
     }
+    p.push_str(&launchd(deny));
     // The last rule that matches decides, so these stand after every other.
     p.push_str(&reach.credentials.seatbelt(reach.mark.as_deref(), roles));
     if !roles {
@@ -1556,11 +1647,15 @@ thread_local! {
         const { std::sync::Mutex::new(None) };
 }
 
-/// The variables of this process's environment that a run keeps: what a
-/// session's command sends `sluice host` as its caller's.
+/// The variables of this process's environment that a run keeps, and
+/// [`MOVES`], which choose what it is kept from: what a session's command
+/// sends `sluice host` as its caller's.
 pub fn run_env_here() -> BTreeMap<String, String> {
     std::env::vars()
-        .filter(|(k, _)| run_keeps(k) || DOCKER.contains(&k.as_str()))
+        .filter(|(k, _)| {
+            let k = k.as_str();
+            run_keeps(k) || DOCKER.contains(&k) || MOVES.contains(&k)
+        })
         .collect()
 }
 
@@ -1575,7 +1670,7 @@ pub fn with_run_env<T>(env: BTreeMap<String, String>, f: impl FnOnce() -> T) -> 
 
 /// The run variables a run started on this thread takes: the caller's where
 /// a session's command runs on it, else this process's own.
-fn run_vars() -> BTreeMap<String, String> {
+pub(crate) fn run_vars() -> BTreeMap<String, String> {
     RUN_ENV
         .with(|c| c.locked().clone())
         .unwrap_or_else(|| std::env::vars().collect())
@@ -2621,7 +2716,49 @@ pub fn hostname() -> String {
         .unwrap_or_else(|_| "localhost".into())
 }
 
+/// `words` that hold what a run left, such as a file's name, cleaned by
+/// `scrub`, as [`Checks::scrub_of`] gives it; none of them where it gives
+/// none.
+fn left_words(scrub: Option<&Scrub>, words: &str) -> String {
+    scrub.map_or_else(|| LEFT_UNKNOWN.into(), |scrub| scrub.scrub(words))
+}
+
+/// `proof`, whose words can name what the manifests of a run name, cleaned as
+/// [`left_words`] cleans them. A file stays named, since that there is one
+/// decides who is blamed.
+fn cleaned_proof(mut proof: Proof, scrub: Option<&Scrub>) -> Proof {
+    for n in proof.unkept.iter_mut().chain(&mut proof.unkept_replays) {
+        n.reason = left_words(scrub, &n.reason);
+    }
+    for r in &mut proof.refused {
+        r.why = left_words(scrub, &r.why);
+        r.file = r.file.take().map(|file| match scrub {
+            Some(scrub) => scrub.scrub_name(&file),
+            None => "a file whose name is not shown".into(),
+        });
+    }
+    proof
+}
+
 impl Checks {
+    /// What the host gives a run that was started with `env`: what the run was
+    /// given then, and what a run is given now, since the settings can have
+    /// changed.
+    fn given(&self, env: &BTreeMap<String, String>) -> impl Iterator<Item = (String, String)> {
+        let now = self.instance.caches.iter().flat_map(|c| c.env.clone());
+        now.chain(env.clone()).collect::<Variables>().into_iter()
+    }
+
+    /// What cleans all that `run`, started with `env`, left beside its output,
+    /// before it is in a report, an event, an answer or a log: of the secrets
+    /// that its output is cleaned of ([`Checks::logs_by`]), and of each shape
+    /// of one (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+    /// `None` where what its toolchain gave it is not known.
+    fn scrub_of(&self, run: &RunHandle, env: &BTreeMap<String, String>) -> Option<Scrub> {
+        let gave = toolchain_gave(&self.runs.dir(&run.0), RUN_ENTERED, env)?;
+        Some(Scrub::giving(self.given(env)).and_toolchain(gave))
+    }
+
     /// What `run` printed, and each of `tasks` of its own, each as `text_of`
     /// reads it, cleaned as an output that is kept here ([`Scrub::kept`]): of
     /// the secrets of sluice's environment, of the host's caches, of what it
@@ -2629,8 +2766,6 @@ impl Checks {
     /// the run's folder knows, and it goes with the run's place. A toolchain's secret too short to take out is
     /// named in the last line. Where what the toolchain gave is not known, the
     /// last line is [`UNCLEANED`], by which each reader holds it back.
-    ///
-    /// [`Scrub::kept`]: crate::scrub::Scrub::kept
     fn logs_by(
         &self,
         run: &RunHandle,
@@ -2646,13 +2781,10 @@ impl Checks {
             .with_context(|| format!("reading run {}", run.0))?;
         let dir = self.runs.dir(&run.0);
         let out = std::fs::read(dir.join("out.log")).unwrap_or_default();
-        // What the run was given as it started, and what a run is given now:
-        // the settings can have changed since.
-        let given = self.instance.caches.iter().flat_map(|c| c.env.clone());
-        let given = given.chain(request.env.clone());
+        let given = self.given(&request.env);
         let gave = toolchain_gave(&dir, RUN_ENTERED, &request.env);
         let unknown = gave.is_none().then(|| UNCLEANED.to_string());
-        let scrub = crate::scrub::Scrub::kept(given, gave.unwrap_or_default());
+        let scrub = Scrub::kept(given, gave.unwrap_or_default());
         let line = unknown.or_else(|| scrub.left());
         let text_of = |all: &[u8]| {
             // Whole before it is cut, since a cut can leave a part of one.
@@ -2707,6 +2839,9 @@ impl Tests for Checks {
             ("sluice.revision", request.revision.as_str()),
         ]);
         let kept = self.kept();
+        if let Some(why) = kept.refused() {
+            return Err(StartFailed::at(StartFailed::EXECUTOR, anyhow!("{why}")));
+        }
         let run_env = |caches: &[HostCache]| {
             let mut env = run_environment(request, jobs, caches, kind, telemetry.clone());
             kept.environment(&mut env);
@@ -3028,6 +3163,10 @@ impl Tests for Checks {
             store,
             nix_system: system,
             mark,
+            moves: run_vars()
+                .into_iter()
+                .filter(|(k, _)| MOVES.contains(&k.as_str()))
+                .collect(),
         };
         let meta = serde_json::to_value(&meta)?;
         // The room goes with the start, which lets it go once the run's
@@ -3101,7 +3240,7 @@ impl Tests for Checks {
         let request = self.runs.request(&run.0)?;
         let meta: Meta = serde_json::from_value(request.meta.clone())
             .with_context(|| format!("reading run {}", run.0))?;
-        let Some(mark) = meta.mark else {
+        let Some(mark) = &meta.mark else {
             return Ok(Refusals::None);
         };
         let dir = self.runs.dir(&run.0);
@@ -3116,10 +3255,16 @@ impl Tests for Checks {
             Ok(k) => String::from_utf8_lossy(&k).into_owned(),
             Err(e) => return Ok(Refusals::Unread(format!("reading {}: {e}", path.display()))),
         };
-        let refusals = super::refusals::read(&kept, &mark);
+        let refusals = super::refusals::read(&kept, mark);
         Ok(match refusals.is_empty() {
             true => Refusals::None,
-            false => Refusals::Refused(super::refusals::words(&refusals, &self.kept())),
+            // A path or a program can be named for what the run was given.
+            false => {
+                let kept = self.kept_from(&meta.kept_by(&request.env));
+                let words = super::refusals::words(&refusals, &kept);
+                let scrub = self.scrub_of(run, &request.env);
+                Refusals::Refused(left_words(scrub.as_ref(), &words))
+            }
         })
     }
 
@@ -3187,12 +3332,21 @@ impl Tests for Checks {
                     let deps = if ended.timed_out { &none } else { &meta.deps };
                     let mut read =
                         Moon.read(&meta.place, &meta.targets, deps, &meta.not_run, &meta.host)?;
+                    let scrub = self.scrub_of(run, &request.env);
+                    let scrub = scrub.as_ref();
                     // Each ran task's test report, written in this run.
                     for results in [&mut read.tasks, &mut read.dependencies] {
-                        Moon.tests(&meta.place, &meta.reports, meta.started_ms, results);
+                        let since = meta.started_ms;
+                        Moon.tests(&meta.place, &meta.reports, since, scrub, results);
                         Moon.figures(&ended.measured, results);
                     }
                     detail = read.detail;
+                    // The files that moon's report gives as changed.
+                    if let Some(detail) = &mut detail {
+                        let files = std::mem::take(&mut detail.changed).into_iter();
+                        let files = files.filter_map(|f| scrub.map(|s| s.scrub_name(&f)));
+                        detail.changed = files.collect();
+                    }
                     dependencies = read.dependencies;
                     failed_by = read.failed_by;
                     signalled = read.signalled;
@@ -3423,7 +3577,8 @@ impl Tests for Checks {
     /// missing manifest is answered in `refused` with its key and the
     /// check's words for why, so the submission blamed for it says why.
     fn proven(&self, run: &RunHandle, report: &RunReport) -> Result<Proof> {
-        let meta: Meta = serde_json::from_value(self.runs.request(&run.0)?.meta)
+        let request = self.runs.request(&run.0)?;
+        let meta: Meta = serde_json::from_value(request.meta)
             .with_context(|| format!("reading run {}", run.0))?;
         let tasks = report.tasks.iter().chain(&report.dependencies);
         if meta.runner != "moon" {
@@ -3432,6 +3587,7 @@ impl Tests for Checks {
                 ..Proof::default()
             });
         }
+        let scrub = self.scrub_of(run, &request.env);
         let store = moon_store(&meta, run)?;
         let blob = moon_blobs(&meta, &store);
         let files = moon::Kept::new(&meta.place, &store);
@@ -3503,10 +3659,11 @@ impl Tests for Checks {
             tracing::warn!(
                 sluice.task = %t.task,
                 sluice.hash = %t.hash,
-                "a key the combination's tree does not bear out is not signed: {e:#}"
+                "a key the combination's tree does not bear out is not signed: {}",
+                left_words(scrub.as_ref(), &format!("{e:#}"))
             );
         }
-        Ok(proof)
+        Ok(cleaned_proof(proof, scrub.as_ref()))
     }
 
     /// For a moon run, each manifest its keys' walk reads, the key's own
@@ -3654,6 +3811,9 @@ impl Tests for Checks {
                 ..Proof::default()
             });
         }
+        // The run's folder is on the machine that ran it, which cleaned the
+        // report; this one knows its own secrets.
+        let scrub = Some(Scrub::giving(self.given(&BTreeMap::new())));
         let blob = |k: &str| super::moon::blob_in(dir, k);
         // The run job hands over archives alone, those it packed among them.
         let left = |key: &str| Ok(moon::archive_in(files, key).is_some());
@@ -3701,10 +3861,11 @@ impl Tests for Checks {
             tracing::warn!(
                 sluice.task = %t.task,
                 sluice.hash = %t.hash,
-                "a key the combination's tree does not bear out is not signed: {e:#}"
+                "a key the combination's tree does not bear out is not signed: {}",
+                left_words(scrub.as_ref(), &format!("{e:#}"))
             );
         }
-        Ok(proof)
+        Ok(cleaned_proof(proof, scrub.as_ref()))
     }
 
     fn session_runs(&self) -> Result<Vec<HostRun>> {
@@ -3734,7 +3895,7 @@ impl Tests for Checks {
     /// caches, since an event holds the words that are cut from it.
     fn whole_logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
         let given = self.instance.caches.iter().flat_map(|c| c.env.clone());
-        let scrub = crate::scrub::Scrub::giving(given);
+        let scrub = Scrub::giving(given);
         let mut logs = self.logs_by(run, tasks, |all| String::from_utf8_lossy(all).into_owned())?;
         let texts = logs.tasks.iter_mut().map(|l| &mut l.text);
         for text in texts.chain(&mut logs.run) {
@@ -3898,7 +4059,7 @@ impl Tests for Checks {
         let mut equipped = equipping.equipped();
         let first = equipped.steps.first_mut();
         if let (Some(entered), Some(step)) = (last.and_then(|at| entered(&at)), first) {
-            let scrub = crate::scrub::Scrub::shapes().and_toolchain(changed(&env, entered));
+            let scrub = Scrub::shapes().and_toolchain(changed(&env, entered));
             step.words = scrub.scrub(&step.words);
         }
         Ok(equipped)
@@ -4226,6 +4387,8 @@ struct FilesCopy {
     hold: Vec<String>,
     place: PathBuf,
     env: BTreeMap<String, String>,
+    /// What cleans its words, as [`Checks::scrub_of`] gives it.
+    scrub: Option<Scrub>,
 }
 
 impl FilesCopy {
@@ -4250,6 +4413,10 @@ impl FilesCopy {
                 std::fs::remove_file(&at).with_context(|| format!("removing {}", at.display()))?;
                 all.push(untaken(task, &e));
             }
+        }
+        // They can name the files that a check made.
+        for n in &mut all {
+            n.reason = left_words(self.scrub.as_ref(), &n.reason);
         }
         Ok(all)
     }
@@ -4280,7 +4447,7 @@ impl FilesCopy {
             bail!(
                 "{what} ended {}: {}",
                 ended.status,
-                printed(&[&ended.stderr])
+                left_words(self.scrub.as_ref(), &printed(&[&ended.stderr]))
             );
         }
         // What a check printed stays on the machine that ran it.
@@ -4333,7 +4500,8 @@ impl Checks {
             bail!("run {} has not ended, so its files may still change", run.0);
         };
         std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
-        let kept = self.kept();
+        let env = self.runs.request(&run.0)?.env;
+        let kept = self.kept_from(&meta.kept_by(&env));
         let (argv, profile) = copy_request(&meta.executor.kind, &made.archives, dir, &kept);
         let hold = match &profile {
             Some(_) => Vec::new(),
@@ -4344,13 +4512,14 @@ impl Checks {
             )?,
         };
         Ok(Some(FilesCopy {
+            scrub: self.scrub_of(run, &env),
             made,
             into: dir.to_path_buf(),
             argv,
             profile: profile.map(|text| (self.runs.dir(&run.0).join(COPY_PROFILE), text)),
             hold,
             place: meta.place,
-            env: self.runs.request(&run.0)?.env,
+            env,
         }))
     }
 
@@ -5298,7 +5467,7 @@ mod tests {
                     repo_url: "https://github.com/o/r".into(),
                     log_lines: Some(5),
                     read_log: &|_| log.clone(),
-                    scrub: &crate::scrub::Scrub::shapes(),
+                    scrub: &Scrub::shapes(),
                 },
             );
             let clean = "GET https://ci:[redacted]@files.example/a: 403";
@@ -5332,6 +5501,119 @@ mod tests {
             let clean = format!("[redacted: CACHE_PASSWORD] [redacted: NPM_TOKEN] {shaped}\n");
             assert_eq!(checks.logs(&run, &[]).unwrap().run, Some(clean));
         })
+    }
+
+    /// Nothing that a run leaves for its result names a secret that its
+    /// toolchain gave it: neither its tests' names, nor the files that moon's
+    /// report gives as changed, nor what the sandbox refused it. Where what
+    /// the toolchain gave is not known, none of the three is given.
+    #[test]
+    fn what_a_run_left_names_no_secret_it_was_given() {
+        crate::in_kit(|kit, _| {
+            use sluice_seams::{TaskTests, Tests as _};
+            let host = Host::new(kit.state(), "left-clean");
+            let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
+            let made = "made-up-by-this-test";
+            let place = host.dir("place");
+            std::fs::create_dir_all(place.join(".moon/cache")).unwrap();
+            let report = serde_json::json!({
+                "actions": [{
+                    "label": "RunTask(a:test)",
+                    "status": "failed",
+                    "operations": [
+                        {"meta": {"type": "hash-generation", "hash": "h1"}},
+                        {"meta": {"type": "task-execution", "exitCode": 1}, "status": "failed"},
+                    ],
+                }],
+                "context": {"changedFiles": [format!("a/{made}.txt")]},
+            });
+            let at = place.join(".moon/cache/runReport.json");
+            std::fs::write(at, report.to_string()).unwrap();
+            let junit = format!(
+                r#"<testsuite><testcase classname="a" name="opens[{made}]"><failure/></testcase></testsuite>"#
+            );
+            std::fs::write(place.join("a.xml"), junit).unwrap();
+            let refusal = serde_json::json!({
+                "eventMessage": format!("Sandbox: cp(1) deny(1) file-write-create /x/{made}\nm1"),
+            });
+            let end = serde_json::to_string(&ended(Some(1), false, None)).unwrap();
+            let files = [
+                ("result.json", end.as_str()),
+                ("watch.out", &refusal.to_string()),
+                (TOOLCHAIN_SCRIPT, "export X=1\n"),
+                (RUN_ENTERED, &wrote(&[("SHELL_PASSWORD", made)])),
+            ];
+            let run = left_run(&checks, "p1", "moon", &place, &files);
+            let dir = checks.runs().dir("p1");
+            let at = dir.join("request.json");
+            let mut request: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+            request["meta"]["reports"] = serde_json::json!({"a:test": ["a.xml"]});
+            request["meta"]["mark"] = "m1".into();
+            std::fs::write(&at, request.to_string()).unwrap();
+            let left = || {
+                let Progress::Finished(report) = checks.progress(&run).unwrap() else {
+                    panic!("the run ended")
+                };
+                let Refusals::Refused(refused) = checks.refused(&run).unwrap() else {
+                    panic!("the sandbox refused it")
+                };
+                let changed = report.detail.map(|d| d.changed).unwrap_or_default();
+                (report.tasks[0].tests.clone().unwrap(), changed, refused)
+            };
+
+            let (tests, changed, refused) = left();
+            let named = TaskTests::Read {
+                failed: vec!["a::opens[[redacted]]".into()],
+                flaky: Vec::new(),
+                passed: Vec::new(),
+            };
+            assert_eq!(tests, named);
+            assert_eq!(changed, ["a/[redacted].txt"]);
+            assert!(refused.contains("/x/[redacted] (by cp)"), "{refused}");
+
+            std::fs::write(dir.join(RUN_ENTERED), "").unwrap();
+            let (tests, changed, refused) = left();
+            let why = LEFT_UNKNOWN.to_string();
+            assert_eq!(tests, TaskTests::Unread { why });
+            assert_eq!(changed, Vec::<String>::new());
+            assert_eq!(refused, LEFT_UNKNOWN);
+        })
+    }
+
+    /// The words of a run's proof name no secret, and a refused key's file
+    /// stays named, whatever is known of the run.
+    #[test]
+    fn a_proofs_words_name_no_secret_the_run_was_given() {
+        let made = "made-up-by-this-test";
+        let not_run = |reason: String| NotRun {
+            task: "a:test".into(),
+            reason,
+            key: None,
+            file: None,
+        };
+        let proof = || Proof {
+            unkept: vec![not_run(format!("no {made}"))],
+            unkept_replays: vec![not_run(format!("nor {made}"))],
+            refused: vec![sluice_seams::Refused {
+                task: "a:test".into(),
+                key: "k".into(),
+                why: format!("the tree lacks {made}.txt"),
+                file: Some(format!("{made}.txt")),
+            }],
+            ..Proof::default()
+        };
+        let given = [("APP_PASSWORD".to_string(), made.to_string())];
+        let scrub = Scrub::with(std::iter::empty(), given.into_iter());
+        let clean = cleaned_proof(proof(), Some(&scrub));
+        assert_eq!(clean.unkept[0].reason, "no [redacted]");
+        assert_eq!(clean.unkept_replays[0].reason, "nor [redacted]");
+        assert_eq!(clean.refused[0].why, "the tree lacks [redacted].txt");
+        assert_eq!(clean.refused[0].file.as_deref(), Some("[redacted].txt"));
+        let unknown = cleaned_proof(proof(), None);
+        assert_eq!(unknown.refused[0].why, LEFT_UNKNOWN);
+        assert!(unknown.refused[0].file.is_some());
+        assert!(!format!("{unknown:?}").contains(made));
     }
 
     /// What a run was given as it started is taken out of its output after
@@ -6195,6 +6477,7 @@ mod tests {
             let kept = Kept::here(
                 &crate::instance::Instance::from_file(None, 4).unwrap(),
                 Path::new("/repo/.git"),
+                &BTreeMap::new(),
             );
             let hook = kept.hook().expect("the hook's socket").to_path_buf();
             let door = hook.with_file_name("0123456789-0123456789.sock");
@@ -6271,9 +6554,72 @@ mod tests {
         })
     }
 
+    /// Under each network, and in the profile of the copy of a run's files, a
+    /// sandboxed run is kept from every job of the user's launchd by the same
+    /// lines, which stand before the credentials' own: no service that these
+    /// open is one that those refuse. An open run's hold has none of them.
+    #[test]
+    fn a_runs_profile_keeps_it_from_each_job_of_launchd() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "launchd");
+            let place = host.place("a");
+            let kept = Kept::here(
+                &crate::instance::Instance::from_file(None, 4).unwrap(),
+                Path::new("/repo/.git"),
+                &BTreeMap::new(),
+            );
+            let lines = launchd(|what| format!("(deny {what})\n"));
+            for refused in [
+                "(deny process-exec* (literal \"/bin/launchctl\"))",
+                "(deny process-info-pidinfo)",
+                "(deny mach-lookup)",
+                "(deny mach-lookup (global-name \"com.apple.system.notification_center\") \
+                 (with no-report))",
+                "(deny mach-lookup (global-name-prefix \"com.apple.distributed_notifications\") \
+                 (with no-report))",
+                "(deny mach-lookup (global-name \"com.apple.xpc.smd\"))",
+            ] {
+                assert!(lines.lines().any(|l| l == refused), "{refused}: {lines}");
+            }
+            let (_, copy) = copy_request("sandbox", &[], &place.tmp, &kept);
+            let runs = [
+                None,
+                Some(Network::Allowed),
+                Some(Network::Localhost),
+                Some(Network::Denied),
+            ]
+            .map(|network| {
+                Reach {
+                    credentials: kept.clone(),
+                    ..sandbox_reach(
+                        &place,
+                        &sandbox(network, false),
+                        &[],
+                        &[],
+                        None,
+                        &[],
+                        Vec::new(),
+                        None,
+                    )
+                }
+                .profile()
+                .text
+            });
+            for text in runs.into_iter().chain(copy) {
+                let (_, after) = text.split_once(&lines).unwrap_or_else(|| panic!("{text}"));
+                assert!(
+                    after.contains("(deny mach-lookup (global-name \"com.apple.SecurityServer\"))"),
+                    "{text}"
+                );
+                assert!(!after.contains("(allow mach-lookup"), "{text}");
+            }
+            assert!(!kept.seatbelt(None, false).contains("launchctl"));
+        })
+    }
+
     /// Under each network, every refusal rule of a run's profile carries
-    /// the run's mark but the one for `/dev/dtracehelper`, which reports
-    /// nothing; two marks give one grant.
+    /// the run's mark but those for `/dev/dtracehelper` and for the services of
+    /// notifications, which report nothing; two marks give one grant.
     #[test]
     fn each_refusal_of_the_profile_carries_the_runs_mark() {
         crate::in_kit(|kit, _| {
@@ -6301,13 +6647,15 @@ mod tests {
                 };
                 let text = reach.profile().text;
                 let denies: Vec<&str> = text.lines().filter(|l| l.starts_with("(deny")).collect();
-                assert_eq!(denies.len(), 3, "{network:?}: {text}");
+                assert_eq!(denies.len(), 9, "{network:?}: {text}");
                 for d in denies {
                     if d.contains("/dev/dtracehelper") {
                         assert_eq!(
                             d,
                             "(deny file-write-data (literal \"/dev/dtracehelper\") (with no-report))"
                         );
+                    } else if NOTIFICATIONS.iter().any(|service| d.contains(service)) {
+                        assert!(d.ends_with(" (with no-report))"), "{network:?}: {d}");
                     } else {
                         assert!(
                             d.ends_with(&format!("(with message \"{mark}\"))")),
@@ -6935,6 +7283,7 @@ mod tests {
         let kept = Kept::here(
             &crate::instance::Instance::from_file(None, 4).unwrap(),
             Path::new("/repo/.git"),
+            &BTreeMap::new(),
         );
         let files = [PathBuf::from("/no-such-folder/place/k1.tar.gz")];
         let into = Path::new("/no-such-folder/ending/files");
@@ -6963,6 +7312,7 @@ mod tests {
             let kept = Kept::here(
                 &crate::instance::Instance::from_file(None, 4).unwrap(),
                 Path::new("/repo/.git"),
+                &BTreeMap::new(),
             );
             let hook = kept.hook().expect("the hook's socket").to_path_buf();
             let scope = kit.tasks().scope();

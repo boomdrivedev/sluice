@@ -109,6 +109,73 @@ exist SHALL exit 1 with the not-found error document under `--json`.
   `a_landing_the_forge_refused_is_told_with_its_words` in
   `crates/sluice/tests/in_process/cli.rs`)
 
+### Requirement: No host can run its checks
+
+A wait SHALL end, exit 6, where a run that the submission needs is open,
+this host turned it down and, looked at again as the wait asks, still
+cannot keep its credentials from a run or hold a limit of the policy, and
+no pool and no other host may take the run
+(`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`). A
+submission with no combination under test needs the runs of those ahead of it. This
+holds for each command that waits.
+
+#### Scenario: The one host cannot keep its credentials from a check
+
+- **WHEN** `sluice submit main` waits where the only host cannot keep its
+  credentials from a check
+- **THEN** it exits 6 with those words and what the host lacks, the
+  submission is still in the queue, `sluice wait <n> --json` exits 6 with
+  the submission's record and the host under `waiting`, and once the host
+  is mended `sluice wait <n>` exits 0 as it lands
+  (`a_wait_that_no_host_can_end_says_so_and_exits_6` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+#### Scenario: A pull request that no host can run
+
+- **WHEN** the same host is the only one whose key `main` trusts, and a
+  waiting submit opened a pull request into `main`
+- **THEN** it exits 6 with those words, and the request stays open and in
+  the queue; where `main` trusts another host's key too, the wait goes on
+  (`a_wait_on_a_request_that_no_host_can_run_says_so_and_exits_6` and
+  `a_wait_on_a_request_goes_on_while_another_host_may_run_it` in
+  `crates/sluice/tests/in_process/requests.rs`)
+
+### Requirement: A wait that no host can end leaves its submission queued
+
+Such a wait SHALL say `held: no host can run its tests as its policy asks,
+and no wait ends that:` with the host and what it lacks, under `--json` on
+stderr. The submission SHALL stay in the queue, its worktree and head
+untouched, and land once a host can run its tests
+(`an-entry-leaves-only-by-landing-withdrawal-or-a-bound-the-policy-states@df0ded7177f8`).
+
+#### Scenario: The host is mended
+
+- **WHEN** a wait on submission `<n>` ended so, and the host can keep its
+  credentials from a check again
+- **THEN** `sluice wait <n>` exits 0 as the submission lands
+  (`a_wait_that_no_host_can_end_says_so_and_exits_6` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+### Requirement: A host that may come back is waited for
+
+A wait SHALL go on while this host is full or drained or its container
+engine does not answer. On a branch that hosts share it SHALL go on while
+the gate would count the run by the key of any other host, connected or
+not: another signer's, one of a file of keys or one of a pool of hosts.
+What another host said of the run SHALL end no wait, since this host
+cannot look at that one again.
+
+#### Scenario: A host that may come back
+
+- **WHEN** the host's container engine does not answer, or the host was
+  mended and has no room, or the branch trusts a key of another host, a
+  file of keys or a pool
+- **THEN** the wait goes on
+  (`a_host_with_no_engine_is_waited_for_and_one_that_holds_no_limit_is_not`,
+  `a_run_that_its_one_host_can_not_hold_is_said_to_have_no_host` and
+  `a_run_that_another_key_may_sign_is_waited_for` in
+  `crates/sluice-conformance/tests/conformance/engine.rs`)
+
 ### Requirement: A number on no branch read, while one was not, exits 3
 
 A number found on no branch sluice could read, while some branch could

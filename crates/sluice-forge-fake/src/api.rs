@@ -33,9 +33,9 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use sluice_forge::{Forge, Posting, Pull, Repo, Standing, Status};
+use sluice_forge::{Did, Forge, Posting, Pull, Repo, Standing, Status};
 
-use super::{latest_opinionated, FileForge, Held, LOGIN};
+use super::{latest_opinionated, Act, FileForge, Held, ACTS, BOT_SUFFIX, LOGIN, PERSON};
 
 /// A call as the fake took it: its method, its path with its query, its
 /// headers and its body.
@@ -114,6 +114,8 @@ impl Api {
 }
 
 pub const APP: u64 = 4242;
+/// The id of another app, whose check runs a test gives words.
+pub const OTHER_APP: u64 = 2;
 /// The app's slug, which GitHub names its bot user after.
 pub const SLUG: &str = "sluice";
 /// The user id GitHub gives the app's bot, `sluice[bot]`.
@@ -319,7 +321,10 @@ impl GitHub {
             .iter()
             .filter(|r| r.method == "POST" && r.path == "/graphql")
             .filter_map(|r| serde_json::from_str::<Value>(&r.body).ok())
-            .filter(|b| b["query"].as_str().is_some_and(|q| q.contains(ONE_PULL)))
+            .filter(|b| {
+                let asks = |q: &str| q.contains(ONE_PULL) && !q.contains("userContentEdits");
+                b["query"].as_str().is_some_and(asks)
+            })
             .map(|b| b["variables"]["id"].as_str().unwrap_or_default().into())
             .collect()
     }
@@ -438,6 +443,9 @@ fn graphql(forge: &FileForge, refuse: bool, refuse_query: bool, r: &Request) -> 
         }
         return pull_requests(forge, query, &body["variables"]);
     }
+    if query.contains("userContentEdits") {
+        return edits(forge, &body["variables"]);
+    }
     if query.contains(ONE_PULL) {
         return match one_pull(forge, query, &body["variables"]) {
             Some(node) => json(200, json!({ "data": { "node": node } })),
@@ -471,10 +479,33 @@ fn graphql(forge: &FileForge, refuse: bool, refuse_query: bool, r: &Request) -> 
             &format!("Could not resolve to a node with the global id of '{id}'"),
         );
     };
-    forge.set_draft(n, draft).unwrap();
+    // The mutation is the app's own.
+    forge.set_draft_by(LOGIN, n, draft).unwrap();
     json(
         200,
         json!({ "data": { mutation: { "pullRequest": { "isDraft": draft } } } }),
+    )
+}
+
+/// GitHub's history of the text of the pull request `variables` name by its
+/// node id: an edit by sluice's app, and a person's where one edited it.
+fn edits(forge: &FileForge, variables: &Value) -> Answer {
+    let held = forge.held().unwrap();
+    let p = held.pulls.iter().find(|p| variables["id"] == p.node_id);
+    let Some(p) = p else {
+        return not_found();
+    };
+    let person = held.described.contains(&p.number).then_some(PERSON);
+    let nodes: Vec<Value> = [Some(LOGIN), person]
+        .into_iter()
+        .flatten()
+        .map(|by| json!({ "editor": actor_json(by) }))
+        .collect();
+    json(
+        200,
+        json!({ "data": { "node": { "author": actor_json(&p.author), "userContentEdits": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": nodes,
+        } } } }),
     )
 }
 
@@ -510,7 +541,7 @@ fn one_pull(forge: &FileForge, query: &str, variables: &Value) -> Option<Value> 
     let mut node = json!({ "headRefOid": p.head });
     if variables["moreReviews"] == true {
         let after = &variables["reviews"];
-        node[REVIEWS] = listed(query, REVIEWS, &reviews_json(&held, p), after);
+        node[REVIEWS] = listed(query, REVIEWS, &reviews_json(&held, query, p), after);
     }
     if variables["moreChecks"] == true {
         let on = listed(
@@ -581,14 +612,20 @@ fn status_word(s: Standing) -> &'static str {
 }
 
 /// Each reviewer's latest review of `p` that decides anything, as GraphQL
-/// gives them.
-fn reviews_json(held: &Held, p: &Pull) -> Vec<Value> {
-    let all = held.reviews.get(&p.number).map_or(&[][..], Vec::as_slice);
-    latest_opinionated(all)
+/// gives them to `query`: everybody's, unless it asks for `writersOnly`.
+fn reviews_json(held: &Held, query: &str, p: &Pull) -> Vec<Value> {
+    let writers_only = query
+        .split_once(&format!("{REVIEWS}("))
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .is_some_and(|(asked, _)| asked.contains("writersOnly: true"));
+    let mut all = held.reviews.get(&p.number).cloned().unwrap_or_default();
+    all.retain(|r| r.may_push || !writers_only);
+    latest_opinionated(&all)
         .iter()
         .map(|r| {
             json!({
                 "author": { "login": r.user }, "state": r.state, "commit": { "oid": r.commit },
+                "submittedAt": r.submitted_at.map(|t| t.to_rfc3339()),
             })
         })
         .collect()
@@ -600,19 +637,22 @@ fn reviews_json(held: &Held, p: &Pull) -> Vec<Value> {
 fn contexts_json(held: &Held, p: &Pull) -> Vec<Value> {
     let upper = |s: &str| json!(s.to_ascii_uppercase());
     let on = &p.head;
+    let others = held.others.get(on).into_iter().flatten();
     let mut contexts: Vec<Value> = held
         .posted
         .get(on)
         .into_iter()
         .flatten()
-        .map(|r| {
-            let run = run_json(r.id, &r.name, &r.posting);
+        .map(|r| (r, APP))
+        .chain(others.map(|r| (r, OTHER_APP)))
+        .map(|(r, app)| {
+            let run = run_json(r.id, &r.name, &r.posting, app);
             json!({
                 "__typename": "CheckRun", "databaseId": r.id, "name": r.name,
                 "status": upper(run["status"].as_str().unwrap()),
                 "conclusion": run["conclusion"].as_str().map(upper),
                 "title": run["output"]["title"], "summary": run["output"]["summary"],
-                "text": run["output"]["text"], "checkSuite": { "app": { "databaseId": APP } },
+                "text": run["output"]["text"], "checkSuite": { "app": { "databaseId": app } },
             })
         })
         .collect();
@@ -637,16 +677,17 @@ fn contexts_json(held: &Held, p: &Pull) -> Vec<Value> {
 /// A pull request as a node of GraphQL's answer to `query`, which cuts its
 /// lists.
 fn whole_json(held: &Held, query: &str, p: &Pull) -> Value {
-    let author = if p.author == LOGIN {
-        json!({ "__typename": "Bot", "login": SLUG })
-    } else {
-        json!({ "__typename": "User", "login": p.author })
-    };
-    let reviews = listed(query, REVIEWS, &reviews_json(held, p), &Value::Null);
+    let author = actor_json(&p.author);
+    let reviews = listed(query, REVIEWS, &reviews_json(held, query, p), &Value::Null);
     let contexts = listed(query, "contexts", &contexts_json(held, p), &Value::Null);
-    let marks = held.readied.get(&p.number).map_or(&[][..], Vec::as_slice);
-    // The last ten ready marks.
-    let marks = &marks[marks.len().saturating_sub(10)..];
+    let acts = held.acts.get(&p.number).map_or(&[][..], Vec::as_slice);
+    // The last acts, as many as the query asks for.
+    let left_out = acts.len().saturating_sub(ACTS);
+    let acts: Vec<Value> = acts[left_out..].iter().map(act_json).collect();
+    let based = held
+        .based
+        .get(&p.number)
+        .map(|at| json!({ "__typename": "BaseRefChangedEvent", "createdAt": at.to_rfc3339() }));
     json!({
         "number": p.number, "id": p.node_id, "title": p.title, "body": p.body,
         "isDraft": p.draft, "updatedAt": p.updated_at.map(|t| t.to_rfc3339()),
@@ -654,9 +695,40 @@ fn whole_json(held: &Held, query: &str, p: &Pull) -> Value {
         "headRepository": (!p.head_repo.is_empty()).then(|| json!({ "nameWithOwner": p.head_repo })),
         "baseRefName": p.base,
         "latestOpinionatedReviews": reviews,
-        "timelineItems": { "nodes": marks.iter().map(|t| json!({ "createdAt": t.to_rfc3339() })).collect::<Vec<_>>() },
+        "acts": { "pageInfo": { "hasPreviousPage": left_out > 0 }, "nodes": acts },
+        "based": { "nodes": based.into_iter().collect::<Vec<_>>() },
         "commits": rollup(contexts),
     })
+}
+
+/// A login as GitHub shows who made an act: sluice's app by its bot user,
+/// and nobody for one it does not name.
+fn shown_login(login: &str) -> Option<String> {
+    match login {
+        "" => None,
+        LOGIN => Some(format!("{SLUG}{BOT_SUFFIX}")),
+        other => Some(other.into()),
+    }
+}
+
+/// Who `login` is, as GraphQL spells an actor.
+fn actor_json(login: &str) -> Option<Value> {
+    // GraphQL names a bot by its login alone, REST with its suffix.
+    shown_login(login).map(|a| match a.strip_suffix(BOT_SUFFIX) {
+        Some(bot) => json!({ "__typename": "Bot", "login": bot }),
+        None => json!({ "__typename": "User", "login": a }),
+    })
+}
+
+/// An act of a pull request's timeline, as GraphQL gives it.
+fn act_json(a: &Act) -> Value {
+    let kind = match a.did {
+        Did::Ready => "ReadyForReviewEvent",
+        Did::Draft => "ConvertToDraftEvent",
+        Did::Closed => "ClosedEvent",
+        Did::Reopened => "ReopenedEvent",
+    };
+    json!({ "__typename": kind, "createdAt": a.at.to_rfc3339(), "actor": actor_json(&a.by) })
 }
 
 /// `a`, GitHub's answer to `r`, with an ETag when it is a `GET`'s 200:
@@ -680,22 +752,25 @@ fn versioned(r: &Request, a: Answer) -> Answer {
 }
 
 /// Who GitHub shows as a pull request's author: the app's bot user for one
-/// the file holds as sluice's.
-fn author(p: &Pull) -> String {
-    if p.author == LOGIN {
-        format!("{SLUG}[bot]")
-    } else {
-        p.author.clone()
-    }
+/// the file holds as sluice's, and nobody where it no longer names one.
+fn author(p: &Pull) -> Option<String> {
+    shown_login(&p.author)
 }
 
 fn pull_json(p: &Pull) -> Value {
+    let user = author(p).map(|a| {
+        let kind = match a.ends_with(BOT_SUFFIX) {
+            true => "Bot",
+            false => "User",
+        };
+        json!({ "login": a, "type": kind })
+    });
     json!({
         "number": p.number,
         "node_id": p.node_id,
         "title": p.title,
         "body": p.body,
-        "user": { "login": author(p) },
+        "user": user,
         "draft": p.draft,
         "state": if p.open { "open" } else { "closed" },
         "head": { "sha": p.head, "ref": p.head_ref, "repo": { "full_name": p.head_repo } },
@@ -733,7 +808,7 @@ fn posting(body: &Value) -> Posting {
     }
 }
 
-fn run_json(id: u64, name: &str, p: &Posting) -> Value {
+fn run_json(id: u64, name: &str, p: &Posting, app: u64) -> Value {
     let (status, conclusion) = match p.status {
         Status::Queued => ("queued", Value::Null),
         Status::InProgress => ("in_progress", Value::Null),
@@ -748,7 +823,7 @@ fn run_json(id: u64, name: &str, p: &Posting) -> Value {
     };
     json!({
         "id": id, "name": name, "status": status, "conclusion": conclusion,
-        "output": { "title": p.title, "summary": summary, "text": p.text }, "app": { "id": APP },
+        "output": { "title": p.title, "summary": summary, "text": p.text }, "app": { "id": app },
     })
 }
 
@@ -936,23 +1011,33 @@ fn uncut(forge: &FileForge, sync: Option<&Syncing>, failing: &Failing, r: &Reque
             json(200, pull_json(&forge.pull(&repo, n).unwrap().unwrap()))
         }
         ("GET", ["pulls", n, "reviews"]) => {
+            // Everybody's, with no word of who may push.
             let rs = forge.reviews(&repo, n.parse().unwrap()).unwrap();
             json(
                 200,
                 Value::Array(
                     rs.iter()
-                        .map(|r| json!({ "user": { "login": r.user }, "state": r.state, "commit_id": r.commit }))
+                        .map(|r| json!({ "user": { "login": r.user }, "state": r.state, "commit_id": r.commit,
+                                         "submitted_at": r.submitted_at.map(|t| t.to_rfc3339()) }))
                         .collect(),
                 ),
             )
         }
+        ("GET", ["collaborators", user, "permission"]) => {
+            let reads = forge.held().unwrap().readers.contains(*user);
+            let role = if reads { "read" } else { "write" };
+            json(200, json!({ "permission": role, "role_name": role }))
+        }
         ("GET", ["commits", sha, "check-runs"]) => {
             let mut runs: Vec<Value> = Vec::new();
             for p in forge.posted_all(&repo, sha).unwrap() {
-                runs.push(run_json(p.id, &p.name, &p.posting));
+                runs.push(run_json(p.id, &p.name, &p.posting, APP));
             }
-            if param("check_name").is_none() {
+            if param("app_id").is_none() {
                 let held = forge.held().unwrap();
+                for p in held.others.get(*sha).into_iter().flatten() {
+                    runs.push(run_json(p.id, &p.name, &p.posting, OTHER_APP));
+                }
                 for (i, c) in held.checks.get(*sha).into_iter().flatten().enumerate() {
                     let (status, conclusion) = run_words(c.standing);
                     runs.push(json!({ "id": i + 1, "name": c.name, "status": status,
@@ -1021,15 +1106,34 @@ fn uncut(forge: &FileForge, sync: Option<&Syncing>, failing: &Failing, r: &Reque
             json(200, json!({}))
         }
         ("GET", ["issues", n, "timeline"]) => {
-            let ts = forge.readied(&repo, n.parse().unwrap()).unwrap();
-            json(
-                200,
-                Value::Array(
-                    ts.iter()
-                        .map(|t| json!({ "event": "ready_for_review", "created_at": t.to_rfc3339() }))
-                        .collect(),
-                ),
-            )
+            let n: u64 = n.parse().unwrap();
+            // Counted as a read of the timeline, as the app's is.
+            if forge.timeline(&repo, n).is_err() {
+                return server_error();
+            }
+            let held = forge.held().unwrap();
+            let event = |name: &str, at: &chrono::DateTime<chrono::Utc>, by: Option<String>| {
+                json!({ "event": name, "created_at": at.to_rfc3339(),
+                        "actor": by.map(|login| json!({ "login": login })) })
+            };
+            let mut all: Vec<Value> = held
+                .acts
+                .get(&n)
+                .into_iter()
+                .flatten()
+                .map(|a| {
+                    let name = match a.did {
+                        Did::Ready => "ready_for_review",
+                        Did::Draft => "convert_to_draft",
+                        Did::Closed => "closed",
+                        Did::Reopened => "reopened",
+                    };
+                    event(name, &a.at, shown_login(&a.by))
+                })
+                .collect();
+            let based = held.based.get(&n);
+            all.extend(based.map(|at| event("base_ref_changed", at, Some(PERSON.into()))));
+            json(200, Value::Array(all))
         }
         ("GET", ["issues", n, "comments"]) => {
             let cs = forge.comment_list(&repo, n.parse().unwrap()).unwrap();

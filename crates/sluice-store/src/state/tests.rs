@@ -80,6 +80,9 @@ impl Git for FakeGit {
     fn key_fingerprint(&self) -> Option<String> {
         Some("SHA256:own".into())
     }
+    fn key_public(&self) -> Option<String> {
+        Some("ssh-ed25519 OWN".into())
+    }
 }
 
 /// The computer [`HOST`], whose drive `d1` has the repository `acme/shop` and

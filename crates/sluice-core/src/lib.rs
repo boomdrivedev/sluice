@@ -45,8 +45,10 @@ pub mod text;
 pub mod told;
 mod turns;
 pub mod unread;
+pub mod untrusted;
 pub mod verdict;
 pub mod verdict_view;
+pub mod workflows;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -72,15 +74,19 @@ pub use after_merge::{AfterMerge, FailedAfterMerge};
 pub use asked::{Answer, AskRefusal, Asked, Cause, CheckAnswer, NoTasks, RunAnswer, Stands};
 pub use notice::notice;
 pub use ops::{
-    Accepted, AmendRefusal, AwaitingApproval, CopyDiffers, CopyHow, Forecast, Forecasted,
-    GroupRequest, KeptOut, LeftOut, Lookup, QuarantineWait, Refused, Requester, Several, Status,
-    SubmitHead, SubmitRefusal, SubmitRequest, SubmittedHead, Unread, WithdrawRefusal, Withdrew,
+    Accepted, AmendRefusal, AwaitingApproval, BranchHeld, CopyDiffers, CopyHow, Forecast,
+    Forecasted, GroupRequest, KeptOut, LeftOut, Lookup, QuarantineWait, Refused, Requester,
+    Several, Status, SubmitHead, SubmitRefusal, SubmitRequest, SubmittedHead, Unread,
+    WithdrawRefusal, Withdrew,
 };
 pub use owed::{
     Collect, ConfirmAs, Confirmation, Confirmations, DeliveryView, OutcomesRead, Owed, OwedOutcome,
     OwedView, ReadOutcome, ReaderView, UnreadStore,
 };
-pub use step::{JobRead, JobStart, LeadMoved, Round, SignedResult, Started, Step, Unsigned};
+pub use step::{
+    AnyLands, JobRead, JobStart, Lands, LeadMoved, MayLand, NoHost, Round, SignedResult, Started,
+    Step, Unsigned,
+};
 
 /// The `tracing` target of a failure's output, one event per failed task
 /// with the output as its message: telemetry sends it as its level says,

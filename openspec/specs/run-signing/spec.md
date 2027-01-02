@@ -943,12 +943,14 @@ names another repository than git goes to. `ssh.github.com`, `altssh.gitlab.com`
   (`an_alias_of_another_host_or_port_is_another_repository` in
   `crates/sluice/src/profiles/repository_address.rs`)
 
-### Requirement: An alias of an IP address or of localhost is refused
+### Requirement: An SSH address at an IP address or at localhost is refused
 
-Where ssh says an IP address, `localhost` or a name under `.localhost` for a
-host that the address writes otherwise, the branch SHALL be refused, with both
-and with the words to give the forge its name as `HostName`. An address whose
-own written host is an IP address SHALL be read as it is.
+Where ssh says an IP address, in any form, `localhost` or a name under
+`.localhost` for the host of an SSH address, the branch SHALL be refused, with
+that host and with the words to give the forge its name: as `HostName` where the
+address writes another host, and in the address itself where it writes that one.
+A remote over HTTPS that git reaches over HTTPS SHALL be at the host that it
+says.
 
 #### Scenario: A tunnel in the SSH settings
 
@@ -956,6 +958,23 @@ own written host is an IP address SHALL be read as it is.
   `127.0.0.1`
 - **THEN** the host signs and counts nothing, and says to give the forge its name
   (`an_alias_of_an_ip_address_or_of_localhost_is_refused` in
+  `crates/sluice/src/profiles/repository_address.rs`)
+
+#### Scenario: A remote written as an IP address
+
+- **WHEN** a remote is `git@10.0.0.5:acme/shop`, `ssh://git@[::1]/acme/shop` or
+  `git@localhost:acme/shop`, and the SSH settings give it no other host
+- **THEN** the host signs and counts nothing, and says to write the forge's name,
+  also where git goes there over HTTPS
+  (`an_ssh_address_at_an_ip_address_or_at_localhost_is_refused` in
+  `crates/sluice/src/profiles/repository_address.rs`)
+
+#### Scenario: An IP address that ssh gives a name
+
+- **WHEN** a remote is `git@10.0.0.5:acme/shop`, and ssh says that `10.0.0.5` is
+  `github.com`
+- **THEN** its results name `https://github.com/acme/shop` and count
+  (`an_ip_address_that_ssh_names_and_one_over_https_are_read` in
   `crates/sluice/src/profiles/repository_address.rs`)
 
 ### Requirement: A host that ssh cannot say is refused

@@ -198,7 +198,10 @@ those runs hold of the host's allocation, and a host that has not
 been connected for longer than `alive`: `host box  box-signer  linux-x64  1 held ·
 8 of 12 cores and 12G of 48G held`. `sluice step <branch>` says
 `elsewhere` on a host that does not lead the branch, and still takes its
-runs. `sluice status <branch>` shows the same queue on every host of the
+runs. Where nobody leads the branch and it doesn't trust the host's signer,
+the step, `sluice submit` and `sluice status` name the signer and print the
+lines to add. The branch's own commit says whom it trusts, so for the first
+host a person pushes those lines straight to the remote. `sluice status <branch>` shows the same queue on every host of the
 drive. Where the cloud is out of reach, it says what waits for it.
 `sluice branch lead <branch>` says which host leads.
 
@@ -225,9 +228,10 @@ branch's remote. A check whose result isn't counted runs again.
   to the same host over HTTPS. Only where nothing gives the host does the
   computer sign nothing and count nothing. Then write the host itself, and give the repository its key with
   `git config core.sshCommand "ssh -i <key> -o IdentitiesOnly=yes"`.
-- **SSH's settings give an IP address or `localhost`.** Where `HostName` is one of
-  these, the computer signs nothing and counts nothing, since the address names no
-  forge. Give the forge its name there: `HostName git.example.com`.
+- **An SSH address is at an IP address or `localhost`.** Another computer can have
+  another server there, so the computer signs nothing and counts nothing. Write
+  the forge's name in the remote, as in `git@git.example.com:acme/shop`, or in
+  SSH's settings where `HostName` is the IP address: `HostName git.example.com`.
 - **SSH has a port of its own.** Another port than 22 is another server, and is
   part of the address: `https://git.example.com:7999/acme/shop`. So a forge with
   SSH on a port of its own is another repository there than at its HTTPS address:

@@ -1021,3 +1021,24 @@ there answers nothing on the default branch.
 
 - **WHEN** both policies name a push
 - **THEN** no warning is said
+
+### Requirement: A gate that asks for approvals nothing reads is warned of
+
+Where nothing reads approvals on a host, `sluice submit` SHALL take a
+submission whose own `.config/sluice.toml` sets a branch to `policy =
+"manual"` with a warning for each such table. The warning SHALL say that
+nothing reads approvals yet, so nothing can land there, and name the
+table's branches and the line that `policy` is written on. The settings
+check SHALL NOT fail a tree for it.
+
+#### Scenario: A gate that asks for approvals nothing reads
+
+- **WHEN** a submission to `bolt/x`, whose policy is `"auto"`, adds
+  `[branches."release/*"]` with `policy = "manual"` on line 7
+- **THEN** the submission is taken and lands, and the warning names
+  `release/*` and line 7
+
+#### Scenario: Approvals are read
+
+- **WHEN** the host reads approvals
+- **THEN** no warning is said

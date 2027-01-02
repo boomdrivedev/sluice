@@ -781,13 +781,15 @@ impl PushedRefs {
         &self.local
     }
 
-    /// Set the remote's branch `branch` to `rev`, whatever it held: a
-    /// session's own branch, which no policy protects, pushed for its
-    /// pull request.
-    pub fn push_branch(&self, rev: &Rev, branch: &str) -> Result<()> {
+    /// Set the remote's branch `branch` to `rev`: a session's own branch,
+    /// which no policy protects, pushed for its pull request. With `lease`
+    /// it is set only while the remote holds the branch there, or, where that
+    /// is empty, holds no such branch, so no commit that arrived since is
+    /// lost; with none, whatever it held.
+    pub fn push_branch(&self, rev: &Rev, branch: &str, lease: Option<&Rev>) -> Result<()> {
         let name = format!("refs/heads/{branch}");
         let refspec = format!("+{rev}:{name}");
-        self.push(None, &refspec, &name, Some(rev.as_str()))?
+        self.push(lease.map(Rev::as_str), &refspec, &name, Some(rev.as_str()))?
             .made(branch, &self.remote, &name, rev)
     }
 }
@@ -1449,6 +1451,10 @@ impl Branch for PushedRefs {
         )
     }
 
+    fn shortened(&self, short: &str) -> Result<sluice_seams::Named> {
+        Branch::shortened(&self.local, short)
+    }
+
     /// The host's `refs/heads/<branch>`, sluice's copy of the remote's
     /// branch, read with no fetch.
     fn copy(&self, branch: &str) -> Result<HostCopy> {
@@ -1507,6 +1513,19 @@ impl Branch for PushedRefs {
 
     fn landed_by(&self, tip: &Rev, rev: &Rev) -> Result<Option<Rev>> {
         self.local.landed_by(tip, rev)
+    }
+
+    fn changed_in(&self, from: &Rev, to: &Rev, folder: &str) -> Result<Vec<String>> {
+        self.local.changed_in(from, to, folder)
+    }
+
+    /// As sluice's identity on the remote says; the host's own credentials
+    /// say nothing.
+    fn may_write_workflows(&self, _: &str) -> Result<Option<bool>> {
+        match self.speaker()? {
+            Some(s) => s.identity.may_write_workflows(&s.url),
+            None => Ok(None),
+        }
     }
 
     fn remote(&self, _: &str) -> Result<Option<String>> {
@@ -2808,7 +2827,7 @@ mod tests {
                 world.remotes.decline(world.origin.path(), name, words);
             }
             let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
-            let err = format!("{:#}", p.push_branch(&head, "unit/u").unwrap_err());
+            let err = format!("{:#}", p.push_branch(&head, "unit/u", None).unwrap_err());
             assert!(err.contains("pre-receive hook declined"), "{err}");
             let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
             let by = leads(&p, "main");
@@ -3239,7 +3258,7 @@ mod tests {
             let at = p.repository().unwrap().unwrap().to_string();
             assert_eq!(at, "https://github.com/acme/shop");
             let main = world.on_origin("refs/heads/main").unwrap();
-            p.push_branch(&main, "x").unwrap();
+            p.push_branch(&main, "x", None).unwrap();
             assert_eq!(world.on_origin("refs/heads/x"), Some(main));
             assert_eq!(world.remotes.last_reached(), shop);
             let own = format!("{:#}", world.pushed(&repo).repository().unwrap_err());

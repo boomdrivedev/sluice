@@ -44,6 +44,9 @@ this host needs:
     pgid               the run's process group, so the whole of it can be ended;
                        when each of its processes started and the machine's boot,
                        so a later group given the same number never is
+    left/<group>       on macOS, and for a preview, each process group its command
+                       left or made, named as pgid names the run's, so the release
+                       ends it
     out.log            what the run printed
     out.times          when out.log grew: its length and the time, at most once a second
     result.json        how the run ended, once it has
@@ -157,9 +160,9 @@ every repository on the host and never pushed:
                        drained only where the file names this boot, and
                        removes it otherwise, as after a stop, a kill or a
                        restart of the machine
-  host/log             what the host process says: its passes, the branches
-                       it passed by, its warnings; the process before's kept
-                       as host/log.1
+  host/log             what the host process says ([below](#the-hosts-log)).
+                       It is turned over at 16 MiB, and the four before it
+                       are kept as host/log.1, the newest, to host/log.4
   host/files/<digest>.d/
                        what a failed run printed: run.out, the whole of it, and
                        beside it <task>.log, what each failed test printed of
@@ -576,7 +579,8 @@ It is made from the branch's remote, and is `null` where the remote gives no
 address, such as a path. sluice counts a signed result only in the repository
 it names, so every host of a repository needs a remote with the same host and
 path. An alias from your SSH configuration is the host that `ssh -G` says, with
-its port where that isn't 22. [When a result isn't counted](/guides/executors-and-systems/#when-a-result-isnt-counted)
+its port where that isn't 22. An SSH address at an IP address or `localhost`
+names no forge, so its host signs nothing. [When a result isn't counted](/guides/executors-and-systems/#when-a-result-isnt-counted)
 says what to do. A result that names no repository, as each one signed before the
 field came does, counts for nothing. After that update every test runs once
 more.
@@ -1098,6 +1102,39 @@ from `pull/<n>` with `head` the branch.
 
 A withdrawn submission has `"withdrawn": { "by": "operator", "at":
 "2026-10-11T09:30:02Z" }`: who withdrew it, and when.
+
+## The host's log
+
+`host/log` is the host process's own log. It holds one line for each of
+these, with its time:
+
+- a start and an end of the process, a start with its version
+- a change that a command asked for, and a command that it runs
+- a refusal and a failure, with the reason
+- a read that took ten seconds or more, with how long it took
+
+A read that is answered well is no line. A failure, a refusal or a slow
+read that comes again the same way is one line, then a count each hour
+while it goes on:
+
+```text
+2026-12-29T09:14:02Z sluice host: /w/app/.git: read {"ask":"overview","folder":"/w/app"} failed, exit 3: sluice: …
+2026-12-29T10:14:31Z sluice host: /w/app/.git: read {"ask":"overview","folder":"/w/app"} failed, exit 3: sluice: … (again 412 times since 2026-12-29T09:14:02Z)
+```
+
+No line names a variable of the caller's environment or an argument of the
+command that `sluice exec` runs, and what reads as a secret is taken out.
+
+At 16 MiB the log becomes `host/log.1`, each one before it moves on by one,
+and `host/log.4` is the oldest that's kept. A log that's bigger than that
+when the process starts is turned over then, whole. Neither number is a
+setting.
+
+Before `sluice daemon` holds the host, what it says goes where its service
+manager sends it. On a Mac that's `~/Library/Logs/sluice-daemon.log`, which
+the daemon turns over in the same way as it starts: it copies the file to
+`sluice-daemon.log.1` and empties it in place, since launchd holds it. On
+NixOS it's the user's journal, which systemd keeps to its own size.
 
 ## The log
 

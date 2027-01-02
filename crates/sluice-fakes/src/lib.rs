@@ -45,6 +45,7 @@ use sluice_seams::{
     Session, SessionPlace, Setting, Settings, SettingsRefusal, Signed, SignedRun, Snapshot, Source,
     StartFailed, State, Stopped, StoreCommit, StoreEvent, Submitter, Taken, TaskLog, TaskProgress,
     TaskResult, TaskState, Tests, Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written,
+    NO_APPROVALS,
 };
 
 thread_local! {
@@ -371,6 +372,10 @@ struct Inner {
     /// Each branch whose every move the forge refuses, with its words,
     /// until cleared.
     forge_refuses: BTreeMap<String, String>,
+    /// The forge refuses each push that changes a workflow, in its words.
+    bars_workflows: bool,
+    /// What the forge says of the right to change workflows.
+    says_workflows: Option<bool>,
     /// Each move the forge refused, by branch, in order.
     refusals_of_moves: Vec<String>,
     // the check
@@ -708,6 +713,10 @@ struct Inner {
     /// How long each release of a candidate's place takes, on the world's
     /// clock.
     release_takes: Span,
+    /// The candidates' places where something goes on running, and those of
+    /// them that a round asked to end.
+    ends_slowly: BTreeSet<String>,
+    asked_to_end: BTreeSet<String>,
     /// What each release of a candidate's place does first.
     before_release: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The release of these places fails, each with what it says.
@@ -837,6 +846,8 @@ struct Inner {
     approvals: BTreeMap<(String, String), Vec<Approval>>,
     /// The words each read of the approvals fails with, while set.
     approvals_unread: Option<String>,
+    /// Nothing reads approvals here ([`FakeApprovals::unbound`]).
+    approvals_unbound: bool,
     // the list of quarantined tests
     /// The repository's list, a row for each test on it.
     quarantine: Vec<sluice_seams::QuarantineRow>,
@@ -1101,9 +1112,10 @@ impl World {
     }
 
     /// A session's work: a commit on `on` changing `changes` (`None`
-    /// deletes).
+    /// deletes). The first line of its message is empty, so it titles no
+    /// submission, which its branch then names.
     pub fn work(&self, on: &Rev, changes: &[(&str, Option<&str>)]) -> Rev {
-        self.work_saying(on, changes, &format!("work {changes:?}"))
+        self.work_saying(on, changes, &format!("\n\nwork {changes:?}"))
     }
 
     /// [`World::work`], its commit's message `message`.
@@ -1552,6 +1564,34 @@ impl World {
             Some(w) => inner.forge_refuses.insert(branch.into(), w.into()),
             None => inner.forge_refuses.remove(branch),
         };
+    }
+
+    /// The forge refuses each push that changes a workflow from now, with
+    /// GitHub's words. `says` is what it says beforehand of the right to.
+    pub fn bars_workflows(&self, says: Option<bool>) {
+        let mut inner = self.0.locked();
+        (inner.bars_workflows, inner.says_workflows) = (true, says);
+    }
+
+    /// GitHub's refusal of a push that takes a branch at `from` to `to`, where
+    /// it changes a workflow and the forge bars that.
+    fn workflow_barred(inner: &Inner, from: &Rev, to: &Rev) -> Option<String> {
+        let changed = World::changed_in(inner, from, to, sluice_seams::WORKFLOWS);
+        let file = changed.first().filter(|_| inner.bars_workflows)?;
+        Some(format!(
+            "! [remote rejected] refusing to allow a GitHub App to create or update workflow \
+             `{file}` without `workflows` permission"
+        ))
+    }
+
+    /// The files under `folder` that differ between two trees.
+    fn changed_in(inner: &Inner, from: &Rev, to: &Rev, folder: &str) -> Vec<String> {
+        let (old, new) = (&inner.commits[from].tree, &inner.commits[to].tree);
+        let paths: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+        let under = |path: &&String| path.starts_with(&format!("{folder}/"));
+        let differs = |path: &&String| old.get(*path) != new.get(*path);
+        let changed = paths.into_iter().filter(under).filter(differs);
+        changed.cloned().collect()
     }
 
     /// Each move the forge refused, by branch, in order.
@@ -2579,10 +2619,16 @@ impl World {
         if inner.refs.contains_key(revision) {
             return Named::Branch;
         }
+        World::begins_with(inner, revision)
+    }
+
+    /// The one commit that begins with `short`.
+    fn begins_with(inner: &Inner, short: &str) -> sluice_seams::Named {
+        use sluice_seams::Named;
         let mut held = inner
             .commits
             .keys()
-            .filter(|c| revision.len() >= 4 && c.as_str().starts_with(revision));
+            .filter(|c| short.len() >= 4 && c.as_str().starts_with(short));
         match (held.next(), held.next()) {
             (Some(one), None) => Named::Commit(one.clone()),
             (Some(_), Some(_)) => Named::NotUnique,
@@ -3794,6 +3840,16 @@ impl World {
         self.0.locked().release_takes = takes;
     }
 
+    /// What a check left in the candidate's place `name` ignores its end from
+    /// now, where `slowly`, and has ended otherwise.
+    pub fn ends_slowly(&self, name: &str, slowly: bool) {
+        let mut inner = self.0.locked();
+        match slowly {
+            true => inner.ends_slowly.insert(name.into()),
+            false => inner.ends_slowly.remove(name),
+        };
+    }
+
     /// Each release of a candidate's place from now calls `first` before
     /// it, with the world free, so a test can hold a release under way.
     pub fn before_each_release(&self, first: Arc<dyn Fn() + Send + Sync>) {
@@ -4523,6 +4579,12 @@ impl FakeApprovals {
     pub fn unread(&self, why: Option<&str>) {
         self.0 .0.locked().approvals_unread = why.map(str::to_string);
     }
+
+    /// Nothing reads approvals from now, as where a build binds no reader.
+    pub fn unbound(&self) {
+        self.unread(Some(NO_APPROVALS));
+        self.0 .0.locked().approvals_unbound = true;
+    }
 }
 
 impl Approvals for FakeApprovals {
@@ -4536,6 +4598,10 @@ impl Approvals for FakeApprovals {
             .get(&(drive.into(), artifact.into()))
             .cloned()
             .unwrap_or_default())
+    }
+
+    fn reads(&self) -> bool {
+        !self.0 .0.locked().approvals_unbound
     }
 }
 
@@ -4810,6 +4876,10 @@ impl Branch for FakeBranch {
         Ok(World::named_by(&inner, &inner.host_tags, revision))
     }
 
+    fn shortened(&self, short: &str) -> Result<sluice_seams::Named> {
+        Ok(World::begins_with(&self.0 .0.locked(), short))
+    }
+
     fn copy(&self, branch: &str) -> Result<HostCopy> {
         let inner = self.0 .0.locked();
         Ok(
@@ -5003,6 +5073,14 @@ impl Branch for FakeBranch {
         Ok(World::merge_base(&inner, a, b))
     }
 
+    fn changed_in(&self, from: &Rev, to: &Rev, folder: &str) -> Result<Vec<String>> {
+        Ok(World::changed_in(&self.0 .0.locked(), from, to, folder))
+    }
+
+    fn may_write_workflows(&self, _: &str) -> Result<Option<bool>> {
+        Ok(self.0 .0.locked().says_workflows)
+    }
+
     /// Down `tip`'s first parents to the oldest that holds `rev`.
     fn landed_by(&self, tip: &Rev, rev: &Rev) -> Result<Option<Rev>> {
         let inner = self.0 .0.locked();
@@ -5099,7 +5177,8 @@ impl Branch for FakeBranch {
             bail!("pushing {to} to {branch}: {to} is not on {host}");
         }
         // The forge refuses the move, the branch where it was expected.
-        if let Some(words) = inner.forge_refuses.get(branch).cloned() {
+        let refused = inner.forge_refuses.get(branch).cloned();
+        if let Some(words) = refused.or_else(|| World::workflow_barred(&inner, expected, to)) {
             inner.refusals_of_moves.push(branch.to_string());
             return Ok(Landed::Refused(words));
         }
@@ -6657,6 +6736,20 @@ impl Checkout for FakeCheckout {
             .collect())
     }
 
+    fn ended_within(&self, name: &str, _: std::time::Duration) -> Result<bool> {
+        let mut inner = self.0 .0.locked();
+        let slowly = inner.ends_slowly.contains(name);
+        match slowly {
+            true => inner.asked_to_end.insert(name.into()),
+            false => inner.asked_to_end.remove(name),
+        };
+        Ok(!slowly)
+    }
+
+    fn ending(&self) -> Result<Vec<String>> {
+        Ok(self.0 .0.locked().asked_to_end.iter().cloned().collect())
+    }
+
     fn release_ran(&self, name: &str) -> Result<bool> {
         self.release(name)?;
         Ok(!self.0 .0.locked().stored_none.contains(name))
@@ -7629,7 +7722,7 @@ impl State for FakeState {
     }
 
     /// Pushed where the remote lacks it, and only by a host that holds it.
-    fn publish_head(&self, _branch: &str, head: &Rev) -> Result<bool> {
+    fn publish_head(&self, branch: &str, head: &Rev) -> Result<bool> {
         let mut inner = self.0 .0.locked();
         if inner.remote_heads.contains(head) {
             return Ok(false);
@@ -7639,6 +7732,10 @@ impl State for FakeState {
             bail!(
                 "pushing the head {head} to origin failed: src refspec {head} does not match any"
             );
+        }
+        let tip = inner.refs.get(branch).cloned();
+        if let Some(words) = tip.and_then(|tip| World::workflow_barred(&inner, &tip, head)) {
+            bail!("pushing refs/sluice/heads/{head} to origin failed: {words}");
         }
         let fails = inner.head_push_fails.take();
         let name = format!("refs/sluice/heads/{head}");
@@ -7720,6 +7817,10 @@ impl State for FakeState {
         let key = (branch.to_string(), id.to_string());
         if inner.candidates.get(&key) == Some(rev) {
             return Ok(false);
+        }
+        let tip = inner.refs.get(branch).cloned();
+        if let Some(words) = tip.and_then(|tip| World::workflow_barred(&inner, &tip, rev)) {
+            bail!("pushing refs/sluice/combinations/{branch}/{id}: {words}");
         }
         inner.candidates.insert(key, rev.clone());
         inner.combination_pushes += 1;
@@ -7845,6 +7946,10 @@ impl State for FakeState {
     /// Each host's key has the host's name.
     fn own_key(&self) -> Result<Option<String>> {
         Ok(Some(self.0 .0.locked().host.clone()))
+    }
+
+    fn own_public(&self) -> Result<Option<String>> {
+        Ok(Some(format!("ssh-ed25519 KEY-{}", self.0 .0.locked().host)))
     }
 
     fn lists(&self, _: &str, _: &Rev, who: &Signs) -> Result<bool> {

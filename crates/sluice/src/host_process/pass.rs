@@ -12,14 +12,15 @@
 //! its own beside both, whatever either takes
 //! (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sluice_core::preview::Dropped;
+use sluice_core::records::Submission;
 use sluice_core::session::Abandoned;
-use sluice_core::{Clock, Sluice, Step};
+use sluice_core::{Clock, Lands, Seams, Sluice, Step};
 use sluice_seams::Rev;
 
 use crate::overview;
@@ -121,6 +122,25 @@ impl Report {
     }
 }
 
+/// What of `branch` may land, as its pull requests say.
+struct Landing<'a> {
+    pulls: &'a dyn PullRequests,
+    seams: Seams<'a>,
+    clock: &'a dyn Clock,
+    branch: &'a str,
+}
+
+impl Lands for Landing<'_> {
+    fn withheld(&self, subs: &[&Submission]) -> BTreeMap<u64, String> {
+        self.pulls
+            .withheld(self.seams, self.clock, self.branch, subs)
+    }
+
+    fn sitting_out(&self, subs: &[&Submission]) -> BTreeSet<u64> {
+        self.pulls.sitting_out(self.branch, subs)
+    }
+}
+
 /// One pass of the repository `s` and `host` bind. It reads each remote
 /// that keeps branches' records as the last ask of it fetched them, and
 /// asks none: a round of it asks the branch's remote only where it acts.
@@ -199,13 +219,19 @@ pub fn pass(
                 .get(branch)
                 .is_none_or(|at| clock.now() - *at >= every);
         let held_due = |_: &str| held_due;
+        let may_land = Landing {
+            pulls,
+            seams,
+            clock,
+            branch,
+        };
         let ran = s.in_play(branch).and_then(|in_play| match in_play {
             false if held_due(branch) => {
                 kept.held.insert(branch.clone(), clock.now());
-                s.round(branch).map(Some)
+                s.round_landing(branch, false, &may_land).map(Some)
             }
             false => Ok(None),
-            true => s.round(branch).map(Some),
+            true => s.round_landing(branch, false, &may_land).map(Some),
         });
         let round = match ran {
             Ok(round) => {
@@ -495,7 +521,13 @@ pub fn step(
             .iter()
             .map(|c| c.line(branch)),
     );
-    let round = s.asked_round(branch)?;
+    let may_land = Landing {
+        pulls,
+        seams: s.seams(),
+        clock,
+        branch,
+    };
+    let round = s.round_landing(branch, true, &may_land)?;
     if round.step == Step::Stepped {
         for c in &crate::settle(pulls, s, clock, branch).causes {
             let line = c.line(branch);
@@ -507,7 +539,13 @@ pub fn step(
     exec::tell_abandoned(&mut said, false, &round.released)?;
     preview::tell_dropped(&mut said, false, &round.previews)?;
     exec::tell_releases(&mut said, false, &round.releases)?;
+    // Who leads is nobody, where this host is kept out by its signer alone.
+    let untrusted = match round.step {
+        Step::Led => s.untrusted(branch)?,
+        _ => None,
+    };
     let outcome = match round.step {
+        Step::Led if untrusted.is_some() => "untrusted",
         Step::Stepped => "stepped",
         Step::Busy => "busy",
         Step::Led => "elsewhere",
@@ -521,12 +559,16 @@ pub fn step(
         "previews_released": preview::dropped_json(&round.previews),
         "releases": exec::releases_json(&round.releases),
     });
-    let line = match &round.held {
-        Some(hold) => {
+    if let Some(untrusted) = &untrusted {
+        document["untrusted"] = untrusted.words().into();
+    }
+    let line = match (&round.held, &untrusted) {
+        (_, Some(untrusted)) => format!("{branch}: untrusted: {}", untrusted.words()),
+        (Some(hold), None) => {
             document["held"] = crate::held_json(hold);
             crate::held_line(branch, hold)
         }
-        None => {
+        (None, None) => {
             let word = match round.step {
                 Step::Stepped => "stepped",
                 Step::Busy => "busy: another round holds the lock",

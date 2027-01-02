@@ -272,6 +272,20 @@ SHALL say where it is kept and hold none of it.
   output is kept (`an_output_is_kept_back_where_its_toolchain_is_not_known`
   in `crates/sluice/src/failed_output.rs`)
 
+### Requirement: What a run left beside its output holds no secret
+
+The files that a run's report gives as changed, what the sandbox refused
+the run, why a key or a check's files were not taken, and the file that a
+refused key names SHALL be cleaned of the secrets that the run's output is
+cleaned of, before they are in a result, an answer or a log
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`). Where what the
+toolchain gave the run is not known, they SHALL say so instead.
+
+#### Scenario: A path named for a secret
+
+- **WHEN** the sandbox refuses a run a write to a path that holds a secret its toolchain gave it
+- **THEN** the run's result names the path with `[redacted]` there (`what_a_run_left_names_no_secret_it_was_given` and `a_proofs_words_name_no_secret_the_run_was_given` in `crates/sluice/src/profiles/checks.rs`)
+
 ### Requirement: Settings that do not read keep the output back
 
 Where the host's settings do not read, the words SHALL say where the

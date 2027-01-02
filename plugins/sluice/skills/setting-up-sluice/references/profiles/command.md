@@ -32,10 +32,13 @@ timeout = "20m"
 - Slow suites test every combination in full. Turn on `batch = true` for the
   branch to test only the longest combination and bisect on failure, and
   keep `parallel` low.
-- Anything the command starts outside its process group (a container, a
-  detached daemon) must be removed by `[tests] release`. On macOS that command
-  can't stop a daemon by its process ID: stop it in the test that started
-  it, or ask it over its socket or port.
+- A container that the command starts must be removed by `[tests] release`.
+  sluice ends a detached daemon itself, on macOS before that command runs, so
+  a line that stops one finds nothing: end it with `|| true`, or the release
+  fails and holds the checkout.
+- Whatever the command is first to wake ends at the release, for everybody: a
+  compiler's cache, a build tool's daemon, a container engine's machine.
+  Start what others share outside the tests.
 
 ## Verify
 

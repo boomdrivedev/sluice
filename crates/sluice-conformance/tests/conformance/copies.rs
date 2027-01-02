@@ -375,6 +375,7 @@ fn a_group_naming_a_bolts_worktree_submits_the_remotes_revision_for_it() {
             trace: None,
             drive: None,
             launch: None,
+            expects: Vec::new(),
         })
         .unwrap()
         .expect("accepted");

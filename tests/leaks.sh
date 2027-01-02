@@ -6,6 +6,8 @@
 #
 # runs the command in a process group of its own, with a scratch folder
 # of its own as TMPDIR and a state folder of its own as XDG_STATE_HOME.
+# SLUICE_TESTS_ACCOUNT_HOME names a folder that is not there as the home of
+# the account, so no sluice of a test names the one of who runs it.
 # The scratch folder's name is short: it adds 10 characters to each path
 # under TMPDIR, and a socket's path holds 103 at most.
 # A SIGINT, SIGTERM or SIGHUP that stops the script goes to the command's
@@ -41,9 +43,9 @@ runs() {
 # The command in a process group of its own, its standard input kept.
 exec 3<&0
 if command -v setsid >/dev/null 2>&1; then
-  TMPDIR=$scratch XDG_STATE_HOME=$scratch/state setsid "$@" <&3 &
+  TMPDIR=$scratch XDG_STATE_HOME=$scratch/state SLUICE_TESTS_ACCOUNT_HOME=$scratch/account setsid "$@" <&3 &
 else
-  TMPDIR=$scratch XDG_STATE_HOME=$scratch/state \
+  TMPDIR=$scratch XDG_STATE_HOME=$scratch/state SLUICE_TESTS_ACCOUNT_HOME=$scratch/account \
     perl -e 'setpgrp(0, 0) or die "setpgrp: $!\n"; exec @ARGV or die "$ARGV[0]: $!\n"' "$@" <&3 &
 fi
 group=$!

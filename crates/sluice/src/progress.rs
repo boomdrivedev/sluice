@@ -90,6 +90,15 @@ pub fn own(view: &BranchView, id: u64) -> Option<&CandidateView> {
     view.combination_of(id)
 }
 
+/// Whether submission `id` waits for a run that a host turned down: one of
+/// its own combination, or, where none is under test, of one ahead of it.
+pub fn waits_for_a_host(view: &BranchView, id: u64) -> bool {
+    match own(view, id) {
+        Some(c) => !c.waiting.is_empty(),
+        None => under_test(view).any(|c| !c.waiting.is_empty()),
+    }
+}
+
 /// What a waiting command prints a line again for: the combination, how
 /// many of its tasks have ended, which are running, what it waits for and
 /// why its last run had no outcome; never its times.

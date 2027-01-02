@@ -50,6 +50,7 @@ use sluice_seams::{
 use super::checks::{
     cold_tests, failed, judged, not_run_reason, printed, signalled_reason, Context, Plan,
 };
+use crate::scrub::{Scrub, LEFT_UNKNOWN};
 
 /// The run report, relative to the place.
 const REPORT: &str = ".moon/cache/runReport.json";
@@ -540,11 +541,15 @@ impl Moon {
     /// report, and one whose every report is older than the run, or absent,
     /// is left with none (design.md of the change
     /// `the-gate-quarantines-a-flaky-test-that-keeps-running`, decision 1).
+    /// What is read is cleaned by `scrub`, which knows the secrets that the
+    /// run was given; where they are not known, it is none, and a report is
+    /// not read.
     pub fn tests(
         &self,
         place: &Path,
         reports: &BTreeMap<String, Vec<String>>,
         started_ms: i64,
+        scrub: Option<&Scrub>,
         results: &mut [TaskResult],
     ) {
         for result in results {
@@ -596,7 +601,12 @@ impl Moon {
                     let why = format!("the run did not write {path}");
                     sluice_seams::TaskTests::Unread { why }
                 }),
-                None => Some(junit::read(read.iter().map(|(p, c)| (*p, c.as_str())))),
+                None => Some(match scrub {
+                    Some(scrub) => junit::read(read.iter().map(|(p, c)| (*p, c.as_str())), scrub),
+                    None => sluice_seams::TaskTests::Unread {
+                        why: LEFT_UNKNOWN.into(),
+                    },
+                }),
             };
         }
     }
@@ -3460,6 +3470,7 @@ mod tests {
                 &place,
                 &app_reports(),
                 (STARTED_S * 1000) as i64,
+                Some(&Scrub::shapes()),
                 &mut results,
             );
             assert_eq!(
@@ -3494,7 +3505,13 @@ mod tests {
             );
             let started = (STARTED_S * 1000) as i64;
             let mut results = [result_of("app:test", Source::Ran { host: "h".into() })];
-            Moon.tests(&place, &app_reports(), started, &mut results);
+            Moon.tests(
+                &place,
+                &app_reports(),
+                started,
+                Some(&Scrub::shapes()),
+                &mut results,
+            );
             assert_eq!(results[0].tests, None);
             let both = BTreeMap::from([(
                 "app:test".to_string(),
@@ -3503,7 +3520,7 @@ mod tests {
                     "app/target/junit/more.xml".to_string(),
                 ],
             )]);
-            Moon.tests(&place, &both, started, &mut results);
+            Moon.tests(&place, &both, started, Some(&Scrub::shapes()), &mut results);
             let why = "the run did not write app/target/junit/app.xml".to_string();
             assert_eq!(
                 results[0].tests,
@@ -3530,7 +3547,13 @@ mod tests {
             ];
             let mut reports = app_reports();
             reports.insert("api:test".into(), vec!["api/target/junit/api.xml".into()]);
-            Moon.tests(&place, &reports, started, &mut results);
+            Moon.tests(
+                &place,
+                &reports,
+                started,
+                Some(&Scrub::shapes()),
+                &mut results,
+            );
             assert_eq!(results[0].tests, None);
             assert_eq!(results[1].tests, None);
             std::fs::remove_dir_all(&place).unwrap();
@@ -3551,7 +3574,13 @@ mod tests {
                 let reports = BTreeMap::from([("app:test".to_string(), both)]);
                 let mut results = [result_of("app:test", Source::Ran { host: "h".into() })];
                 let started = (STARTED_S * 1000) as i64;
-                Moon.tests(&place, &reports, started, &mut results);
+                Moon.tests(
+                    &place,
+                    &reports,
+                    started,
+                    Some(&Scrub::shapes()),
+                    &mut results,
+                );
                 let why = "the run did not write b/b.xml".to_string();
                 assert_eq!(
                     results[0].tests,
@@ -3579,6 +3608,7 @@ mod tests {
                 &place,
                 &app_reports(),
                 (STARTED_S * 1000) as i64,
+                Some(&Scrub::shapes()),
                 &mut results,
             );
             assert_eq!(results[0].tests, None);

@@ -1441,15 +1441,17 @@ fn the_forecast_names_what_the_submit_sends() {
 #[test]
 fn a_waiting_submit_by_name_lands() {
     let f = setup();
-    bolt_w(&f, "w", "w");
+    let at = bolt_w(&f, "w", "w");
     let (code, said) = sluice(&f, &["submit", BRANCH, "--head", "bolt/w"]);
     assert_eq!(code, LANDED, "{said}");
+    let at = at.short();
+    let to = format!(" to {BRANCH} from bolt/w · nothing queued ahead · commit {at}");
     let n: u64 = said
         .lines()
         .next()
         .unwrap_or_default()
         .strip_prefix("submission ")
-        .and_then(|l| l.strip_suffix(&format!(" to {BRANCH} from bolt/w · nothing queued ahead")))
+        .and_then(|l| l.strip_suffix(to.as_str()))
         .unwrap_or_else(|| panic!("{said}"))
         .parse()
         .unwrap();

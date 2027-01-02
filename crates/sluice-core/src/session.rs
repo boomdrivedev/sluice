@@ -1172,6 +1172,8 @@ impl Sluice<'_> {
             let worktree = p.worktree.to_string_lossy().into_owned();
             let (gone, error) = match self.seams.checkout.release_gone(&p.name) {
                 Ok(g) => (g, None),
+                // Its session's own release goes on; a later pass looks again.
+                Err(e) if sluice_seams::release_under_way(&e) => continue,
                 Err(e) => {
                     tracing::warn!(
                         sluice.worktree = %worktree,

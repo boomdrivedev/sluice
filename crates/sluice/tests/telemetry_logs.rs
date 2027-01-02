@@ -190,6 +190,7 @@ impl PullRequests for Unreadable {
         branch: &str,
         _: Option<&str>,
         _: i64,
+        _: Option<&str>,
     ) -> anyhow::Result<Result<Opened, SubmitRefusal>> {
         anyhow::bail!("{branch} takes no pull requests")
     }

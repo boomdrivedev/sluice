@@ -37,6 +37,8 @@ main
   api:test, web:e2e)
   waits for an approval: each submission to main waits, untested, for an
   approval of its head by member-7f3a, then is tested and lands
+  nothing reads approvals yet, so nothing can land on main. Set its policy
+  to "auto"?
   a pull request into main waits until it is out of draft, has one
   approving review and the check qa/approved passes; then sluice tests it
   with what is ahead of it and lands it
@@ -139,6 +141,15 @@ Join the approvers as "member-7f3a, member-91c2 and member-c044". With no
 `approvers`, say "by two members of the drive". An approver who approves
 one head twice counts once. With no `approvals`, or `approvals = 1`, keep
 the line for one approval.
+
+Nothing reads approvals yet, so sluice refuses each submission to a manual
+branch. End the block of each one with this line, and offer the change
+before the policy is committed; make it only on the user's word:
+
+```text
+  nothing reads approvals yet, so nothing can land on main. Set its policy
+  to "auto"?
+```
 
 Say nothing of approvals for `policy = "auto"` or no `policy`, even where
 the table names `approvers`: the branch's work lands once its checks pass.

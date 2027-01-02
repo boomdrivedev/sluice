@@ -221,8 +221,8 @@ Before: a run continued after its host process ended. Now: a run ends with its o
 ### Requirement: The host process carries nothing of the command that started it
 
 The host process SHALL start with the host's own environment and SHALL
-keep none of the starting command's repository, worktree, index or
-multiplexer session, nor its working folder. A run SHALL be equipped
+keep none of the starting command's repository, worktree, index,
+multiplexer session or preview, nor its working folder. A run SHALL be equipped
 from its repository's policy (147), never from the environment of the
 command that started the host process (135).
 
@@ -633,3 +633,54 @@ five minutes, it SHALL say that no room is kept for it.
   room is kept for it`, and its `why` is `long_pass`
   (`the_status_says_that_a_long_pass_keeps_no_room` in
   `crates/sluice/src/overview.rs`)
+
+### Requirement: A read that is answered well is no line of the host's log
+
+The host process SHALL write one line to `host/log` for each start and end of it, each change that it makes and each command that it runs. It SHALL write a refusal and a failure with its reason, and a read of ten seconds or more with its time. It SHALL write no line for a read that is answered well in less.
+
+Before: each read was a line. Now: only one that failed or was slow is.
+
+#### Scenario: A listener reads the overview
+
+- **WHEN** a daemon answers five overviews of a repository
+- **THEN** its log has its start with its version, its end, and no line of an overview (`a_daemons_log_holds_no_line_for_a_read_that_is_answered` in `crates/sluice/tests/end_to_end/commands.rs`)
+
+### Requirement: What fails the same way again is one line and then a count
+
+Where a failure, a refusal or a slow read comes again the same way, the host process SHALL write it once. It SHALL then write how often it came again, once an hour while it comes and once as the process ends or starts afresh. One that did not come for an hour SHALL be new when it comes next.
+
+#### Scenario: A listener that fails again and again
+
+- **WHEN** a listener asks for the overview of a folder in no repository five times
+- **THEN** the log has one line with the reason, and as the daemon ends one that says it came again 4 times
+
+### Requirement: The host's log is turned over at a size
+
+The host process SHALL turn `host/log` over at 16 MiB: it becomes `host/log.1`, each kept one moves on by one, and the oldest of four goes. It SHALL do so as it starts too, where the log is that big already. It SHALL delete nothing of the log that it turns over. A process that starts SHALL write on in a smaller log. Neither number is a setting.
+
+Before: the log had no end within one process. Now: it is turned over.
+
+#### Scenario: A log that is too big already
+
+- **WHEN** a daemon starts and `host/log` is over 16 MiB
+- **THEN** `host/log.1` holds all of it, and `host/log` begins with this start (`a_log_that_is_too_big_is_turned_over_at_the_next_start` in `crates/sluice/tests/end_to_end/commands.rs`)
+
+### Requirement: A log that the service manager opened is turned over in place
+
+Where the file that `sluice daemon` was given for its output is 16 MiB or more as it starts, the daemon SHALL copy it to a file beside it, named with `.1`, and empty it only once the copy is whole. It SHALL keep the file itself, which the service manager holds. A pipe, a journal or a terminal SHALL stay as it is.
+
+#### Scenario: launchd's file
+
+- **WHEN** the daemon starts, and launchd's `sluice-daemon.log` is over 16 MiB
+- **THEN** `sluice-daemon.log.1` holds what it held, and what the daemon says next is in the same file, emptied
+
+### Requirement: The host's log holds no secret and no variable of a caller
+
+A line of the host's log SHALL hold no variable of the environment of the command that asked, and no argument of a command that `sluice exec` runs. What reads as a secret, and the user of an address, SHALL be taken out of each line (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+
+Before: a line held the request whole, a token of `sluice forge check` in it. Now: it holds neither.
+
+#### Scenario: A forge check with a token
+
+- **WHEN** `sluice forge check` asks the daemon with `GH_TOKEN` set
+- **THEN** no line of the log holds its value

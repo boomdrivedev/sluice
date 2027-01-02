@@ -535,6 +535,14 @@ impl sluice_store::Git for BranchGit {
         Some(runs::fingerprint(key.public_key()))
     }
 
+    /// The comment, which can name a person or a computer, is left out.
+    fn key_public(&self) -> Option<String> {
+        let (_, key) = self.key().ok()??;
+        let mut public = key.public_key().clone();
+        public.set_comment("");
+        Some(public.to_openssh().ok()?.trim_end().to_string())
+    }
+
     /// Whether `branch`'s policy at `at`, read whole, lists the key of `who`
     /// for its signer; read with no fetch, at the revision the round read. A
     /// binding for branch protection reads no key, so it lists none.

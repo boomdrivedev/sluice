@@ -122,11 +122,11 @@ What sluice does owe the tests, and nothing more:
   left running can never break the next combination and get the wrong
   submission blamed.
 
-Anything that escapes the process group (a docker container, a detached
-daemon) is the repository's to clean up, through moon's `cleanup`
+A daemon that escapes the process group ends too, on Linux with the run and
+on macOS [when the checkout is released](/guides/worktrees/#what-ends-with-a-release-and-what-stays).
+A container is the repository's to clean up, through moon's `cleanup`
 dependencies, testcontainers' reaper, or the [release
-command](/reference/configuration/#what-no-test-may-reach), which on macOS
-can't stop a daemon by its process ID.
+command](/reference/configuration/#tests-how-tests-run).
 
 An agent running the same tests while it works should run them with
 `sluice exec <branch>` in its worktree rather than on its own. Several
@@ -213,7 +213,7 @@ driver, and the one here. A tool's own merge stage, or worktrunk's
 
 ```console
 $ sluice submit feature/concurrent-units
-submission 12 to feature/concurrent-units · nothing queued ahead
+submission 12 to feature/concurrent-units · nothing queued ahead · commit 7b52009
 testing feature/concurrent-units + #12 · 3s of 15m
 testing feature/concurrent-units + #12 · 32/33 tasks · running tests:t-cards 1m31s · 2m13s of 15m
 testing feature/concurrent-units + #12 · 2 tasks to run, 31 replayed
@@ -235,7 +235,7 @@ combination includes #12:
 
 ```console
 $ sluice submit feature/concurrent-units
-submission 13 to feature/concurrent-units · 1 queued ahead (#12)
+submission 13 to feature/concurrent-units · 1 queued ahead (#12) · commit bd307a3
 testing feature/concurrent-units + #12 + #13 · 4 tasks to run, 29 replayed
 failed: tests:t-batch-cards
   on feature/concurrent-units + #12 + #13 (e20a6f9)
@@ -249,7 +249,7 @@ A conflict is found before any test runs:
 
 ```console
 $ sluice submit feature/concurrent-units
-submission 14 to feature/concurrent-units · 1 queued ahead (#12)
+submission 14 to feature/concurrent-units · 1 queued ahead (#12) · commit fa35e19
 conflict: plugin/lib/plan.py
   conflicts with #12 (agent-1, touches)
 the agent working in forecast merges or rebases onto feature/concurrent-units there and submits again
@@ -260,7 +260,7 @@ are under test, and they land after it without being tested again:
 
 ```console
 $ sluice submit feature/concurrent-units
-submission 15 to feature/concurrent-units · 2 queued ahead (#12, #13)
+submission 15 to feature/concurrent-units · 2 queued ahead (#12, #13) · commit f1abd67
 landed as 4e1a07c beside the queue: no required check reads its changes
 ```
 

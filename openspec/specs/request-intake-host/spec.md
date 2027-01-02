@@ -196,8 +196,8 @@ keep, read or push an intake mark, `refs/sluice/intake/<branch>` (58,
 
 #### Scenario: The host that keeps it takes them in
 
-- **WHEN** host `a` keeps main, and a person opens `#12` into main with
-  every condition holding
+- **WHEN** host `a` keeps main, a person opens `#12` into main, and
+  somebody who may push approves it, every condition holding
 - **THEN** `a`'s next pass submits `#12`, and nothing is pushed to
   `refs/sluice/intake/main`
 

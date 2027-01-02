@@ -78,12 +78,16 @@
 //! command failed keeps its record, holding nothing, with what the command
 //! printed, until it is released again.
 //!
-//! However a preview is let go, released or freed, the containers the
-//! host's engine holds for it end between its release command, where one
-//! runs, and its checkout's removal, while it still holds its ports and
-//! names (`a-release-ends-everything-started-in-its-place`): those
-//! that mount its checkout or scratch, publish one of its ports, or carry
-//! its `SLUICE_PLACE` as their `sluice.place` label. The end is the check
+//! However a preview is let go, released or freed, what its command left
+//! running ends first, by the mark that the preview's id gives each process
+//! of it and by the groups written down in its run ([`crate::runs::left`]);
+//! one that cannot be ended keeps a preview that is released, and is named
+//! where one is freed. Then the containers the host's engine holds for it
+//! end between its release command, where one runs, and its checkout's
+//! removal, while it still holds its ports and names
+//! (`a-release-ends-everything-started-in-its-place`): those that mount
+//! its checkout or scratch, publish one of its ports, or carry its
+//! `SLUICE_PLACE` as their `sluice.place` label. The end is the check
 //! seam's, a [`ContainerEnd`] the binding hands this profile. A container
 //! it cannot remove keeps the preview whole: a release keeps the failure
 //! as a failing release command's, and a free fails before it lets
@@ -122,14 +126,14 @@ use std::fs::File;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
     Adopted, Asked, BaseCheck, CheckedOut, Checkout, GoneRelease, LastResult, Limits, Place,
-    PreviewEnd, PreviewPlace, ReleaseFailure, ReleasePolicy, Released, Rev, RunHandle,
-    SessionPlace, Setting, Settings,
+    PreviewEnd, PreviewPlace, ReleaseFailure, ReleasePolicy, ReleaseUnderWay, Released, Rev,
+    RunHandle, SessionPlace, Setting, Settings,
 };
 
 use crate::runs::{dir_name, flat_name, ReleaseWith, Request, Runs, SESSION};
@@ -175,10 +179,22 @@ pub trait PlaceRuns: Send + Sync {
     fn remove_ran(&self, name: &str) -> Result<bool> {
         self.remove(name).map(|()| true)
     }
+    /// [`Runs::ended_within`].
+    fn ended_within(&self, _name: &str, _within: Duration) -> Result<bool> {
+        Ok(true)
+    }
+    /// [`Runs::ending`].
+    fn ending(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// [`Runs::release_keeping`].
     fn release_keeping(&self, name: &str) -> Result<()>;
     /// [`Runs::remove_all_with`].
     fn remove_all_with(&self, place: &str, with: ReleaseWith) -> Result<()>;
+    /// [`Runs::accept_release`].
+    fn accept_release(&self, _place: &str) -> bool {
+        false
+    }
 }
 
 impl PlaceRuns for Runs {
@@ -203,11 +219,20 @@ impl PlaceRuns for Runs {
     fn remove_ran(&self, name: &str) -> Result<bool> {
         Runs::remove_ran(self, name)
     }
+    fn ended_within(&self, name: &str, within: Duration) -> Result<bool> {
+        Runs::ended_within(self, name, within)
+    }
+    fn ending(&self) -> Vec<String> {
+        Runs::ending(self)
+    }
     fn release_keeping(&self, name: &str) -> Result<()> {
         Runs::release_keeping(self, name)
     }
     fn remove_all_with(&self, place: &str, with: ReleaseWith) -> Result<()> {
         Runs::remove_all_with(self, place, with)
+    }
+    fn accept_release(&self, place: &str) -> bool {
+        Runs::accept_release(self, place)
     }
 }
 
@@ -789,6 +814,55 @@ pub struct Places {
     key: std::sync::OnceLock<String>,
 }
 
+/// How long who accepts a release's failure waits for that release to end:
+/// what its release command started has its grace first.
+const ACCEPTING_FOR: Duration = Duration::from_secs(30);
+
+/// The one release of a session's place that is under way: the lock on a
+/// file beside its record, which goes with the release.
+struct OneRelease {
+    path: PathBuf,
+    _lock: File,
+}
+
+impl Drop for OneRelease {
+    fn drop(&mut self) {
+        // While the lock is held, so nobody holds a file that is gone but
+        // sees it below.
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl OneRelease {
+    /// That of the place whose lock is the file at `path`; a
+    /// [`ReleaseUnderWay`] where another holds it. It waits for none: a
+    /// release can take as long as its command does.
+    fn take(path: PathBuf) -> Result<OneRelease> {
+        use std::os::unix::fs::MetadataExt as _;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        loop {
+            let lock =
+                File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+            match lock.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => return Err(ReleaseUnderWay.into()),
+                Err(std::fs::TryLockError::Error(e)) => {
+                    return Err(e).with_context(|| format!("locking {}", path.display()))
+                }
+            }
+            // One that ended meanwhile took its file with it: this lock
+            // would be of a file that nobody else finds.
+            let same = std::fs::metadata(&path)
+                .is_ok_and(|now| lock.metadata().is_ok_and(|held| held.ino() == now.ino()));
+            if same {
+                return Ok(OneRelease { path, _lock: lock });
+            }
+        }
+    }
+}
+
 impl Places {
     /// The places of the repository whose common directory is `common`,
     /// made and removed as `worktrees` keeps them, their runs `runs`.
@@ -916,6 +990,11 @@ impl Places {
         if let Some(r) = &made.revision {
             env.insert("SLUICE_REVISION".into(), r.to_string());
         }
+        // Inherited by all that its command starts, and by nothing of
+        // another preview's, one of the same revision among them.
+        if let Some(id) = &made.id {
+            env.insert(crate::runs::left::MARK.into(), id.clone());
+        }
         Ok(Place {
             name: name.into(),
             path: made
@@ -1034,6 +1113,100 @@ impl Places {
         }
     }
 
+    /// Hold the one release of the session's place `name`
+    /// ([`OneRelease::take`]).
+    fn one_release(&self, name: &str) -> Result<OneRelease> {
+        OneRelease::take(self.record(name).with_extension("lock"))
+    }
+
+    /// [`Places::one_release`], where `name` is a session's place that has a
+    /// record.
+    fn one_release_held(&self, name: &str) -> Result<Option<OneRelease>> {
+        match crate::runs::is_session(name) && self.read_record(name)?.is_some() {
+            true => self.one_release(name).map(Some),
+            false => Ok(None),
+        }
+    }
+
+    /// [`Places::one_release_held`] for who accepts the failure of the release
+    /// of `name`: one that is under way in this process has its release command
+    /// ended, and its end is waited for [`ACCEPTING_FOR`] at most, so a command
+    /// that hangs keeps no worktree. Any other is a [`ReleaseUnderWay`].
+    fn one_release_accepting(&self, name: &str) -> Result<Option<OneRelease>> {
+        let mut until = None;
+        loop {
+            let held = self.one_release_held(name);
+            if !held.as_ref().is_err_and(sluice_seams::release_under_way) {
+                return held;
+            }
+            if until.is_none() && !self.runs.accept_release(name) {
+                return held;
+            }
+            let now = Instant::now();
+            if now >= *until.get_or_insert(now + ACCEPTING_FOR) {
+                return held;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Whether a release of the session's place `name`, under `policy` where
+    /// it has one, has anything to free or to run: a release that has not
+    /// writes nothing, no lock among it
+    /// (`a-worktrees-release-that-frees-nothing-writes-nothing-and-starts-no-host-process@654dbdd80fb0`).
+    fn releases(&self, name: &str, policy: Option<&ReleasePolicy>) -> Result<bool> {
+        let runs = self.runs.release_dir(name);
+        if self.read_record(name)?.is_some() || runs.parent().is_some_and(Path::is_dir) {
+            return Ok(true);
+        }
+        Ok(match policy {
+            Some(p) => self.unheld(name, p)?.is_some(),
+            None => false,
+        })
+    }
+
+    /// The folder of `name`, a session's place with no record, where `policy`
+    /// names a release command and the folder is a worktree of the
+    /// repository.
+    fn unheld(&self, name: &str, policy: &ReleasePolicy) -> Result<Option<PathBuf>> {
+        if !self.names_release(&policy.tests)? {
+            return Ok(None);
+        }
+        let Some(folder) = name.strip_prefix(SESSION) else {
+            return Ok(None);
+        };
+        let Ok((path, _)) = Places::session_name(folder) else {
+            return Ok(None);
+        };
+        Ok(self.worktrees.listed(&path)?.then_some(path))
+    }
+
+    /// [`Checkout::free`] of `name`, whose one release this is.
+    fn free_whole(&self, name: &str) -> Result<()> {
+        let made = self.read_record(name)?;
+        // Everything started in it ends, and nothing runs in its name: no
+        // release command. A preview's containers end once its run has,
+        // while it holds its ports; one left keeps the preview whole, its
+        // run's directory with it. A process that sluice cannot end is said,
+        // and keeps nothing.
+        if let Some(made) = made.as_ref().filter(|m| m.kind == Kind::Preview) {
+            if let Err(e) = self
+                .runs
+                .end_keeping(name)
+                .and_then(|()| self.end_containers(name, made))
+            {
+                self.keep_failure(name, &e, |_| true);
+                self.note_end(name, None)?;
+                return Err(e);
+            }
+        }
+        let done = self.freed(name, made.as_ref());
+        if let (Err(e), true) = (&done, name.starts_with(PREVIEW)) {
+            self.keep_failure(name, e, |tries| tries > sluice_core::step::RELEASE_RETRIES);
+        }
+        done
+    }
+
     /// Release the session's place `name`, held as its record `made` says:
     /// every run in it ended, the release command run once, as `policy`
     /// states it or, given none, as its last run carried it, then its
@@ -1065,7 +1238,12 @@ impl Places {
         })();
         // Held at once: no round releases a session's place
         // (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
-        if let Err(e) = &released {
+        // One whose failure was accepted is freed by who accepted it.
+        if let Some(e) = released
+            .as_ref()
+            .err()
+            .filter(|e| !sluice_seams::release_accepted(e))
+        {
             self.keep_failure(name, e, |_| true);
         }
         released
@@ -1084,18 +1262,9 @@ impl Places {
     /// reads only: no record, lock, scratch or folder is made for it
     /// (`a-worktrees-release-that-frees-nothing-writes-nothing-and-starts-no-host-process`).
     fn release_unheld(&self, name: &str, policy: &ReleasePolicy) -> Result<Released> {
-        if !self.names_release(&policy.tests)? {
-            return Ok(Released::Nothing);
-        }
-        let Some(folder) = name.strip_prefix(SESSION) else {
+        let Some(path) = self.unheld(name, policy)? else {
             return Ok(Released::Nothing);
         };
-        let Ok((path, _)) = Places::session_name(folder) else {
-            return Ok(Released::Nothing);
-        };
-        if !self.worktrees.listed(&path)? {
-            return Ok(Released::Nothing);
-        }
         let made = {
             let lock = self.lock_records()?;
             if let Some(made) = self.read_record(name)? {
@@ -1777,6 +1946,19 @@ impl Checkout for Places {
         self.release_ran(name).map(|_| ())
     }
 
+    /// A session's place and a preview are ended by their own releases, which
+    /// no round makes under its branch's lock.
+    fn ended_within(&self, name: &str, within: Duration) -> Result<bool> {
+        if crate::runs::is_session(name) || name.starts_with(PREVIEW) {
+            return Ok(true);
+        }
+        self.runs.ended_within(name, within)
+    }
+
+    fn ending(&self) -> Result<Vec<String>> {
+        Ok(self.runs.ending())
+    }
+
     fn release_ran(&self, name: &str) -> Result<bool> {
         if crate::runs::is_session(name) {
             self.release_session(name, None)?;
@@ -1822,30 +2004,12 @@ impl Checkout for Places {
     }
 
     fn free(&self, name: &str) -> Result<()> {
-        let made = self.read_record(name)?;
-        // Everything started in it ends, and nothing runs in its name: no
-        // release command. A preview's containers end once its run has,
-        // while it holds its ports; one left keeps the preview whole, its
-        // run's directory with it.
-        if let Some(made) = made.as_ref().filter(|m| m.kind == Kind::Preview) {
-            if let Err(e) = self
-                .runs
-                .end_keeping(name)
-                .and_then(|()| self.end_containers(name, made))
-            {
-                self.keep_failure(name, &e, |_| true);
-                self.note_end(name, None)?;
-                return Err(e);
-            }
-        }
-        let done = self.freed(name, made.as_ref());
-        if let (Err(e), true) = (&done, name.starts_with(PREVIEW)) {
-            self.keep_failure(name, e, |tries| tries > sluice_core::step::RELEASE_RETRIES);
-        }
-        done
+        let _one = self.one_release_accepting(name)?;
+        self.free_whole(name)
     }
 
     fn release_gone(&self, name: &str) -> Result<GoneRelease> {
+        let _one = self.one_release_held(name)?;
         // Noted before it starts, so it never starts twice; it runs in
         // the scratch the record names.
         let start = {
@@ -1871,7 +2035,7 @@ impl Checkout for Places {
                 }
             }
         }
-        self.free(name)?;
+        self.free_whole(name)?;
         Ok(gone)
     }
 
@@ -1898,6 +2062,13 @@ impl Checkout for Places {
     }
 
     fn release_session(&self, name: &str, policy: Option<&ReleasePolicy>) -> Result<Released> {
+        // The release command carries the mark of the runs it follows, so
+        // another release would end it part way. What stands is read once
+        // the release is this one's.
+        let _one = match crate::runs::is_session(name) && self.releases(name, policy)? {
+            true => Some(self.one_release(name)?),
+            false => None,
+        };
         let Some(made) = self.read_record(name)? else {
             // A stop part way may have left its runs: end them all the same.
             if crate::runs::is_session(name) {
@@ -2179,11 +2350,12 @@ impl Checkout for Places {
         if made.kind != Kind::Preview {
             bail!("place {name} is not a preview");
         }
-        // Everything started in it ends, its release command included, then
-        // the containers it left, before its run's directory, its checkout
-        // and its ports go; a release command that fails, or a container
-        // left, keeps the preview, held once its tries are spent, and a
-        // later try runs no release command that finished.
+        // Everything started in it ends, what its command left running
+        // before its release command, then the containers it left, before its
+        // run's directory, its checkout and its ports go. A process left, a
+        // release command that fails, or a container left, keeps the
+        // preview, held once its tries are spent, and a later try runs no
+        // release command that finished.
         // Such a preview does not end, so its record says no more why it does;
         // once those are done it does end, whatever of it can't go yet.
         if let Err(e) = self

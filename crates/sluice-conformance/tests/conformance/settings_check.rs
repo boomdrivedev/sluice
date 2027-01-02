@@ -10,7 +10,9 @@ use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{Beside, Event, State, SETTINGS_CHECK};
 use sluice_core::settings::TRUST_RULE;
-use sluice_core::{Peer, Requester, Sluice, SubmitRefusal, Unsigned};
+use sluice_core::{
+    Accepted, Peer, Requester, Sluice, SubmitHead, SubmitRefusal, SubmitRequest, Unsigned,
+};
 use sluice_seams::SettingsRefusal;
 
 /// A workflow of sluice's, which the tests have the check seam refuse by what
@@ -587,6 +589,23 @@ fn signed() -> String {
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
         "trust = [\"box\"]\nremote = \"origin\"\n",
     ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n"
+}
+
+/// The place `unit`'s head submitted from the computer that signs as `box`,
+/// which [`signed`] trusts: no warning is of who may lead the branch.
+fn submit_signed(h: &Harness, unit: &str) -> Accepted {
+    signer(h)
+        .submit(&SubmitRequest {
+            head: SubmitHead::Worktree(h.place(unit)),
+            branch: BRANCH.into(),
+            after: Vec::new(),
+            priority: 0,
+            subject: None,
+            trace: None,
+            drive: None,
+        })
+        .expect("submit runs")
+        .expect("accepted")
 }
 
 /// Step as the signer until a step changes nothing.
@@ -1327,7 +1346,7 @@ fn work_cut_before_a_landing_is_refused_for_nothing_it_left_alone() {
         let cut = h.w().work(&h.tip(), &[("b/lib", Some("b2"))]);
         let tip = h.elsewhere(&[(case.path, Some(&case.new))]);
 
-        let accepted = h.try_submit("unit/a", &[], 0).expect("accepted");
+        let accepted = submit_signed(&h, "unit/a");
         assert!(accepted.warnings.is_empty(), "{:?}", accepted.warnings);
         assert!(refused_at_submit("unit/edits"), "it lacks the landing");
         // The branch taken in, the old text kept over the branch's.
@@ -1408,7 +1427,7 @@ fn only_a_fault_the_branch_holds_now_makes_work_wait() {
         // The branch holds it.
         let h = Harness::new(fault);
         in_worktree(&h, "unit/a", &[("a/lib", Some("a2"))]);
-        let accepted = h.try_submit("unit/a", &[], 0).expect("accepted");
+        let accepted = submit_signed(&h, "unit/a");
         let [warning] = &accepted.warnings[..] else {
             panic!("one warning: {:?}", accepted.warnings);
         };

@@ -706,12 +706,14 @@ describe("this session's submissions", () => {
   });
 
   test("what sluice submit printed names the submission or the pull request", () => {
-    expect(submitted("submission 12 to main · nothing queued ahead\n")).toEqual({
+    expect(submitted("submission 12 to main · nothing queued ahead · commit 4f1c9ae\n")).toEqual({
       ids: [12],
       pulls: [],
     });
     expect(submitted('{"id":7,"branch":"main","ahead":[]}')).toEqual({ ids: [7], pulls: [] });
-    expect(submitted("pushed plugin-board · opened #8: feat\nqueued: next on main\n")).toEqual({
+    expect(
+      submitted("pushed plugin-board · opened #8: feat · commit 4f1c9ae\nqueued: next on main\n"),
+    ).toEqual({
       ids: [],
       pulls: ["pull/8"],
     });

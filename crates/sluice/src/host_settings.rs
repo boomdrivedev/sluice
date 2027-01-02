@@ -36,7 +36,8 @@ use std::time::SystemTime;
 use anyhow::Result;
 
 use crate::instance::{
-    config_path, config_path_in, home, host_cores, host_memory, settings_text, HostMemory, Instance,
+    config_path, config_path_in, host_cores, host_memory, settings_text, Homes, HostMemory,
+    Instance,
 };
 
 /// The settings a process holds, and the sign of the file it read them from.
@@ -136,13 +137,13 @@ impl HostSettings {
     pub fn at(path: Option<&Path>, given: usize, all: usize) -> Result<HostSettings> {
         let sign = Sign::of(path);
         let memory = host_memory();
-        let held = Instance::from_text(
+        let held = Instance::read_in(
             &settings_text(path)?,
             path,
             given,
             all,
             memory,
-            home().as_deref(),
+            &Homes::here(),
         )?;
         Ok(HostSettings {
             path: path.map(Path::to_path_buf),
@@ -175,7 +176,7 @@ impl HostSettings {
         all: usize,
     ) -> Result<HostSettings> {
         let memory = host_memory();
-        let held = Instance::from_text(text, path, given, all, memory, home().as_deref())?;
+        let held = Instance::read_in(text, path, given, all, memory, &Homes::here())?;
         Ok(HostSettings {
             path: path.map(Path::to_path_buf),
             given,
@@ -210,13 +211,13 @@ impl HostSettings {
             Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Err(GONE.to_string()),
             _ => settings_text(path)
                 .and_then(|text| {
-                    let read = Instance::from_text(
+                    let read = Instance::read_in(
                         &text,
                         path,
                         self.given,
                         self.all,
                         self.memory,
-                        home().as_deref(),
+                        &Homes::here(),
                     )?;
                     Ok((read, text))
                 })

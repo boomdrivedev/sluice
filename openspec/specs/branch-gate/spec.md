@@ -221,18 +221,51 @@ branch's round SHALL be held by it.
   says the approvals could not be read and why, and `bolt/a`'s round
   lands as before
 
-### Requirement: A host that reads no approvals says so
+### Requirement: A submission that nothing could approve is refused
 
-A host whose binding reads no approvals SHALL count none, and every
-submission to a manual branch on it SHALL wait. `sluice status` SHALL
-say that this host reads no approvals.
+Where nothing reads approvals on a host, a submission to a branch whose
+policy is `"manual"` SHALL be refused, by a worktree, by a branch's name
+and by a pull request alike, before anything is pushed or opened. The
+refusal SHALL say `nothing reads approvals yet, so nothing can land
+here`, and name the branch, the line of `.config/sluice.toml` that
+`policy` is written on, and who may move the branch past its queue to a
+policy that mends it.
 
-#### Scenario: The host reads no approvals
+#### Scenario: A submission that nothing could approve
 
-- **WHEN** `main`'s policy is `"manual"`, `#4` is queued, and the host
-  reads no approvals
-- **THEN** `#4` waits untested, and `sluice status main` says that this
-  host reads no approvals
+- **WHEN** `main`'s policy is `"manual"`, written on line 3, nothing
+  reads approvals, and a worktree submits to `main`
+- **THEN** the submit exits 2 and says `nothing reads approvals yet, so
+  nothing can land here: main's policy is "manual"
+  (.config/sluice.toml line 3)` and the way out, and nothing is queued
+
+#### Scenario: A manual branch that takes pull requests
+
+- **WHEN** `main` takes pull requests too
+- **THEN** the submit is refused in the same words, the worktree's
+  branch is not pushed, and no pull request is opened
+
+### Requirement: The status of a branch that nothing can land on says so
+
+Where nothing reads approvals on a host, `sluice status` of a branch
+whose policy is `"manual"` SHALL warn, in the words of the refused
+submission, whether or not anything is submitted to it. A submission
+that was queued before SHALL wait, and the status SHALL say that this
+host reads no approvals.
+
+#### Scenario: The status of a branch that nothing can land on
+
+- **WHEN** `main`'s policy is `"manual"`, nothing is queued on it, and
+  nothing reads approvals
+- **THEN** `sluice status main` warns that nothing can land there, with
+  the policy's line, and its JSON holds the same words under `warnings`
+
+#### Scenario: A submission queued before
+
+- **WHEN** `#4` is queued on `main`, a move past the queue sets its
+  policy to `"manual"`, and nothing reads approvals
+- **THEN** `#4` waits untested, and `sluice status main` warns that
+  nothing can land there and says that this host reads no approvals
 
 ### Requirement: The status says which head waits for an approval and by whom
 

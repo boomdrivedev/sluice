@@ -7,8 +7,12 @@ use std::time::Duration;
 
 use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, State};
+use sluice_core::workflows::BARRED;
 use sluice_core::{Peer, Requester, Sluice, Step, SubmitHead, SubmitRequest, Withdrew};
 use sluice_seams::RunKind;
+
+/// A workflow of the forge.
+const CI: &str = ".github/workflows/ci.yml";
 
 /// The bolt policy with its records on `origin`, trusting the signer
 /// `box` this host signs as.
@@ -3425,6 +3429,59 @@ fn a_combination_is_pushed_before_its_run_opens_to_another_live_host() {
     let asked = h.w().requests();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].revision, combination, "its checkout is at it");
+}
+
+/// The remote refuses the push of a combination that another host would test,
+/// since a submission of it changes a workflow: that one is sent back, and the
+/// lead's round goes on to the next.
+#[test]
+fn a_combination_refused_for_a_workflow_sends_its_work_back() {
+    let h = peers();
+    h.w().hosts_apart(true);
+    h.w().hold_runs(true);
+    assert!(on(&h, "a").keeps(BRANCH).unwrap());
+    h.w().no_room();
+    h.w().bars_workflows(None);
+    h.work("unit/a", "agent-a", &[(CI, Some("on: push"))]);
+    let one = submit_on(&h, "a", "unit/a");
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let two = submit_on(&h, "a", "unit/b");
+    assert_eq!(on(&h, "b").step(BRANCH).unwrap(), Step::Led);
+    for _ in 0..3 {
+        on(&h, "a").step(BRANCH).unwrap();
+    }
+    let sub = h.sub(one);
+    assert_eq!(sub.state, State::Failed, "{sub:?}");
+    assert_eq!(sub.failed[0].settings[0].why, BARRED);
+    assert_eq!(
+        first_combination(&h),
+        h.sub(two).tested.unwrap().combination
+    );
+    assert_eq!(h.w().combination_pushes(), 1, "the other's alone");
+}
+
+/// The remote refuses the push of a submitted head for a workflow, on a branch
+/// that another host leads: the submit is refused for it, and nothing is
+/// written.
+#[test]
+fn a_head_refused_for_a_workflow_refuses_its_submit() {
+    let h = peers();
+    assert!(on(&h, "a").keeps(BRANCH).unwrap());
+    h.w().bars_workflows(None);
+    h.work("unit/b", "agent-b", &[(CI, Some("on: push"))]);
+    h.w().from_host("unit/b", "b");
+    let request = SubmitRequest {
+        head: SubmitHead::Worktree(h.place("unit/b")),
+        branch: BRANCH.into(),
+        after: Vec::new(),
+        priority: 0,
+        subject: None,
+        trace: None,
+        drive: None,
+    };
+    let refused = on(&h, "b").submit(&request).unwrap().unwrap_err();
+    let expected = sluice_core::SubmitRefusal::Workflows(vec![CI.into()]);
+    assert_eq!(refused, expected);
 }
 
 /// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:

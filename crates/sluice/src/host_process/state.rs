@@ -405,6 +405,10 @@ impl Follow {
         if self.unread.get(key) == Some(&words) {
             return Ok(());
         }
+        super::log_again(&format!(
+            "sluice host: {}: {key} could not be read: {words}",
+            self.folder.display()
+        ));
         self.unread.insert(key.to_string(), words);
         give(lines, self.line(part, said)).await
     }

@@ -69,13 +69,12 @@ The host's state SHALL keep when sluice last asked for a repository's open pull 
 - **THEN** the new process does not ask for them until sixty seconds after the last asking
 
 ### Requirement: A pull request is read again only once it moved
-A pull request's reviews, other systems' checks, ready marks and
-comments SHALL be read again only once its head, its last change on
-GitHub (`updated_at`), its draft mark or its submission's state moved
-since they were last read, or, for a pull request out of draft still
-waiting on its conditions, at each asking of the open pull requests. A
-draft SHALL be read by the list alone. What was read SHALL be kept in
-the host's state (128, 136).
+A pull request's reviews, other systems' checks, ready marks and comments
+SHALL be read again only once its head, its `updated_at`, its draft mark or its
+submission's state moved since they were last read, or, for one out of draft
+waiting on its conditions or for a word, at each asking. A draft SHALL
+be read by the list alone. What was read SHALL be kept in the host's state
+(128, 136).
 
 #### Scenario: A waiting pull request that stands
 - **WHEN** a pull request out of draft meets every condition, its submission is queued, and main's list is asked for three times with nothing moved
@@ -92,6 +91,10 @@ the host's state (128, 136).
 #### Scenario: A new head
 - **WHEN** a pull request's head moves
 - **THEN** its reviews and checks are read again at the next asking
+
+#### Scenario: Waiting for a word
+- **WHEN** main has three ready pull requests that no submit offered and nobody approved, a bot's among them, and nothing else is open
+- **THEN** each asking makes one GraphQL query for the three, and no REST read of any one's reviews, checks or timeline
 
 ### Requirement: sluice posts on a pull request only what changed
 sluice's check runs and its report SHALL be posted only when what they
@@ -140,7 +143,7 @@ moved between two parts SHALL be left for the next round.
 
 #### Scenario: More checks than the query gives
 - **WHEN** main has two open pull requests, one with 183 checks on its head and one with 5
-- **THEN** the first costs one query more, and the second none of its own
+- **THEN** the first costs one query more, and the second none of its own; and the app's own name is read once in the process, for no pull request and no round again
 
 #### Scenario: A condition behind many checks
 - **WHEN** another system passed `qa/approved` on a head behind 120 other checks
@@ -189,3 +192,17 @@ A branch SHALL read its list as changed only where GitHub sent the list afresh a
 #### Scenario: Another branch's request moves
 - **WHEN** a pull request into a bolt gets a new head, and main's requests stand
 - **THEN** main makes no query of its requests whole for it
+
+### Requirement: A queued pull request's word is read where it can have gone
+A process SHALL read once the word of each queued pull request that it did
+not queue, where what the host keeps does not say it. Right before a landing
+that rests on approvals is written, sluice SHALL read them again, and SHALL
+read nothing for one that a submit offered where `reviews = 0`.
+
+#### Scenario: A landing that rests on an approval
+- **WHEN** a queued pull request with `reviews = 1` passed its tests, and nothing of it moved since it was read
+- **THEN** its approvals are read once more before the landing is written
+
+#### Scenario: A landing that rests on a submit
+- **WHEN** a pull request that a submit offered passed its tests, with `reviews = 0`
+- **THEN** it lands with no review read

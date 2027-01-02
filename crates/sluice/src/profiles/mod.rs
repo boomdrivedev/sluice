@@ -353,7 +353,7 @@ impl Bound {
         let caches = instance.caches.clone();
         let machine = instance.machine;
         let aws = instance.aws.clone();
-        let kept = crate::credentials::Kept::here(&instance, &common);
+        let (keeping, of) = (instance.clone(), common.clone());
         Ok(Bound {
             // A session's place's release command is the check seam's to
             // build, and the end of a preview's containers the check seam's
@@ -370,6 +370,9 @@ impl Bound {
                 .with_release(
                     Box::new(checks::names_release),
                     Box::new(move |place, tests, limits, dir| {
+                        // By the variables that the release gets.
+                        let run = checks::run_vars();
+                        let kept = crate::credentials::Kept::here(&keeping, &of, &run);
                         checks::release_request(
                             place, tests, limits, machine, jobs, &caches, &kept, dir, &releasing,
                         )
@@ -461,9 +464,9 @@ impl Bound {
             driver: &self.driver,
             state: &*self.state,
             deliveries: &*self.deliveries,
-            // No reader of Rollway's approvals is bound yet: every process
-            // reads none, so a manual branch's submissions wait and
-            // `sluice status` says why (design.md D5).
+            // No reader of approvals is bound yet: every process reads none,
+            // so a submission to a manual branch is refused, and the settings
+            // check and `sluice status` say why.
             approvals: &sluice_seams::NoApprovals,
             quarantine: &*self.quarantine,
         }
@@ -818,6 +821,10 @@ impl crate::exec::Host for Bound {
         Ok(Some(Box::new(codebuild::sdk::Host::new(aws, &home, retry))))
     }
 
+    fn no_account_home(&self) -> Option<String> {
+        crate::instance::no_account_home()
+    }
+
     fn reserved(&self) -> usize {
         self.tests.instance().reserved
     }
@@ -847,6 +854,13 @@ impl crate::exec::Host for Bound {
         match worktree_top(&crate::caller::path(dir)) {
             Some(top) => self.worktree(&top).map(Some),
             None => Ok(None),
+        }
+    }
+
+    fn standing_in(&self, worktree: &str) -> Vec<crate::runs::left::Running> {
+        match cfg!(target_os = "macos") {
+            true => crate::runs::left::standing_in(Path::new(worktree), crate::caller::process()),
+            false => Vec::new(),
         }
     }
 

@@ -234,6 +234,11 @@ pub struct Signer {
 }
 
 impl Signer {
+    /// Whether hosts sign as it, with a key that each keeps, and no pool's job.
+    pub fn is_hosts(&self) -> bool {
+        self.identity.0 == "ssh"
+    }
+
     /// Whether a run it signed may claim `system`.
     pub fn may_claim(&self, system: &str) -> bool {
         self.systems
@@ -421,6 +426,9 @@ pub struct Rules {
     /// `policy`: auto, or manual, where a submission waits for an approval
     /// of its head.
     pub policy: Promotion,
+    /// The line of `.config/sluice.toml` that `policy` is written on; `None`
+    /// where the table writes none.
+    pub policy_line: Option<usize>,
     /// `approvers`: the member ids whose approval the gate counts; empty
     /// for any member of the drive (`approver@1740f16fe7e9`). Read under
     /// an auto policy too, where they approve a bolt whose own policy is
@@ -707,6 +715,7 @@ impl Default for Rules {
             require_lines: Vec::new(),
             after_merge: Vec::new(),
             policy: Promotion::Auto,
+            policy_line: None,
             approvers: Vec::new(),
             approvals: 1,
             parallel: 4,
@@ -821,7 +830,8 @@ struct RulesForm {
     /// The gate's old word for `require`, read as it with a warning.
     required: Option<Vec<toml::Spanned<String>>>,
     after_merge: Option<Vec<String>>,
-    policy: Option<String>,
+    /// With where it is written, so what is said of it can name its line.
+    policy: Option<toml::Spanned<String>>,
     approvers: Option<Vec<String>>,
     approvals: Option<i64>,
     parallel: Option<i64>,
@@ -853,6 +863,17 @@ struct PullRequestsForm {
 }
 
 impl Policy {
+    /// Whether more than one host may sign as `signer`, hosts' own: it names
+    /// a file of keys, or it signs for a pool of hosts, which a machine joins
+    /// with no change here.
+    pub fn may_be_several(&self, signer: &str) -> bool {
+        let one_key = self.signers.get(signer).is_some_and(|s| {
+            matches!(&s.identity.1, Setting::Text(key)
+                if key.trim().lines().count() == 1 && key.split_whitespace().count() >= 2)
+        });
+        !one_key || self.pools.iter().any(|p| p.signer == signer)
+    }
+
     /// Each pool that is not there of a `[runs_on]` list that names `check`,
     /// with why.
     pub fn absent_pools(&self, check: &str) -> Vec<&Fault> {
@@ -1256,7 +1277,8 @@ impl Policy {
                 }
                 (None, None) => Vec::new(),
             };
-            let policy = match r.policy.as_deref() {
+            let policy_line = r.policy.as_ref().map(|p| line_at(text, p.span().start));
+            let policy = match r.policy.as_ref().map(|p| p.get_ref().as_str()) {
                 None | Some("auto") => Promotion::Auto,
                 Some("manual") => Promotion::Manual,
                 Some(other) => {
@@ -1313,6 +1335,7 @@ impl Policy {
                     require_lines,
                     after_merge,
                     policy,
+                    policy_line,
                     approvers,
                     approvals,
                     parallel,
@@ -1393,7 +1416,7 @@ impl Policy {
                     .iter()
                     .filter(|p| p.signer == *name)
                     .map(|p| CheckPlace::Pool(p.name.clone()));
-                let hosts = (s.identity.0 == "ssh").then_some(CheckPlace::Hosts);
+                let hosts = s.is_hosts().then_some(CheckPlace::Hosts);
                 (name.clone(), pools.chain(hosts).collect())
             })
             .collect();

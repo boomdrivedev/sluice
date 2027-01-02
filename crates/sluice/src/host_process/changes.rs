@@ -43,6 +43,7 @@ pub fn is_change(request: &Request) -> bool {
     matches!(
         request,
         Request::Submit { .. }
+            | Request::SubmitCommit { .. }
             | Request::Amend { .. }
             | Request::Withdraw { .. }
             | Request::Confirm { .. }
@@ -65,7 +66,7 @@ pub fn is_change(request: &Request) -> bool {
 /// pass (`a-read-of-sluice-changes-nothing`).
 pub fn is_read(request: &Request) -> bool {
     match request {
-        Request::Submit { submit, .. } => submit.status,
+        Request::Submit { submit, .. } | Request::SubmitCommit { submit, .. } => submit.status,
         Request::ForgeCheck { .. } | Request::PoolCheck { .. } => true,
         _ => false,
     }
@@ -75,6 +76,11 @@ pub fn is_read(request: &Request) -> bool {
 fn parts(request: &Request) -> (PathBuf, BTreeMap<String, String>, bool) {
     match request {
         Request::Submit {
+            folder,
+            caller,
+            submit,
+        }
+        | Request::SubmitCommit {
             folder,
             caller,
             submit,
@@ -198,8 +204,12 @@ impl Stands {
 /// What a change is called in the lines that say it is still being made.
 fn called(request: &Request) -> &'static str {
     match request {
-        Request::Submit { submit, .. } if submit.status => "read of the submission",
-        Request::Submit { .. } => "submit",
+        Request::Submit { submit, .. } | Request::SubmitCommit { submit, .. } => {
+            match submit.status {
+                true => "read of the submission",
+                false => "submit",
+            }
+        }
         Request::Amend { .. } => "amend",
         Request::Withdraw { .. } => "withdrawal",
         Request::Confirm { .. } => "confirmation",
@@ -291,38 +301,62 @@ pub(crate) async fn alive(
 /// that names a claimed worktree or branch and does not come from its
 /// submitter runs nothing and is answered with the refusal, with no wait
 /// (`a-worktree-names-its-one-submitter`). A panic of the change answers
-/// its words.
+/// its words. Each change made is one line of the host's log, and each that
+/// failed or was refused is one with its reason, then a count; a read that
+/// was answered is none.
 pub(crate) async fn answer(
     hosting: &Arc<Hosting>,
     request: Request,
     kernel: &impl super::claims::Kernel,
     stands: Stands,
 ) -> Answer {
+    let (mut at, _, _) = parts(&request);
+    let said = request.said();
+    let reads = is_read(&request) || matches!(request, Request::Previews { .. });
+    let answer = answer_in(hosting, request, kernel, stands, &mut at).await;
+    let output = match &answer {
+        Answer::Output(output) | Answer::Submitted(Submitted { output, .. }) => output,
+        _ => return answer,
+    };
+    if reads {
+        super::own_log::read_ended(&at, &said, output, Duration::ZERO);
+        return answer;
+    }
+    let line = format!("sluice host: {}: change {said}", at.display());
+    match output.code {
+        crate::LANDED | crate::WITHDRAWN | crate::WAITING => super::log(&line),
+        code => super::log_again(&format!(
+            "{line}, exit {code}: {}",
+            super::own_log::words_of(output)
+        )),
+    }
+    answer
+}
+
+/// [`answer`], with `at`, the request's folder, set to the repository that
+/// holds it.
+async fn answer_in(
+    hosting: &Arc<Hosting>,
+    request: Request,
+    kernel: &impl super::claims::Kernel,
+    stands: Stands,
+    at: &mut PathBuf,
+) -> Answer {
     let (folder, _, json) = parts(&request);
-    let submit = matches!(request, Request::Submit { .. });
+    let submit = request.submit().is_some();
     let reads = is_read(&request);
     let repository = match resolved(hosting, &folder).await {
         Ok(r) => r,
         Err(words) => return answered(submit, failed(&words, json)),
     };
-    if let Request::Submit { submit: asked, .. } = &request {
+    at.clone_from(&repository);
+    if let Some(asked) = request.submit() {
         if !asked.status {
             if let Some(refused) = claimed(hosting, kernel, &folder, asked).await {
-                super::log(&format!(
-                    "sluice host: {}: refused {}",
-                    repository.display(),
-                    serde_json::to_string(&request).unwrap_or_default()
-                ));
                 return answered(true, refused);
             }
         }
     }
-    // One line for each change, which names what it made.
-    super::log(&format!(
-        "sluice host: {}: change {}",
-        repository.display(),
-        serde_json::to_string(&request).unwrap_or_default()
-    ));
     // What an ask for checks names is read before the change is made, with
     // no lock held: the runner can take minutes to say which tasks a
     // revision has, and no round waits for it.
@@ -500,7 +534,7 @@ fn make(
     runtime: tokio::runtime::Handle,
 ) -> Answer {
     let (folder, caller, json) = parts(&request);
-    let submit = matches!(request, Request::Submit { .. });
+    let submit = request.submit().is_some();
     // The trace context the command was started under, which its span
     // nests in and its submission keeps
     // (`a-command-nests-its-span-under-its-callers-trace-context`,
@@ -513,13 +547,9 @@ fn make(
             // (`every-call-to-a-remote-runs-under-one-retry-policy`): a
             // waiting submit waits out a spent allowance, and one that does
             // not wait stops on it at once.
-            let policy = match &request {
-                Request::Submit { submit, .. } if submit.no_wait => {
-                    crate::retry::Policy::command().unpaused()
-                }
-                Request::Submit { submit, .. } if !submit.status => {
-                    crate::retry::Policy::waiting(None)
-                }
+            let policy = match request.submit() {
+                Some(submit) if submit.no_wait => crate::retry::Policy::command().unpaused(),
+                Some(submit) if !submit.status => crate::retry::Policy::waiting(None),
                 _ => crate::retry::Policy::command(),
             };
             let bound = bind(hosting, repository, &folder, policy, runtime)?;
@@ -652,22 +682,25 @@ fn cli_of(request: Request) -> Cli {
         _ => ".".into(),
     };
     let command = match request {
-        Request::Submit { submit, .. } => Some(Command::Submit {
-            branch: submit.branch,
-            after: submit.after,
-            priority: submit.priority,
-            no_wait: submit.no_wait,
-            subject: submit.subject,
-            drive: submit.drive,
-            check: false,
-            head: submit.head,
-            status: submit.status,
-            worktree: submit.worktree,
-            json: submit.json,
-            confirm: submit.confirm,
-            confirm_landing: submit.confirm_landing,
-            launch: submit.launch,
-        }),
+        Request::Submit { submit, .. } | Request::SubmitCommit { submit, .. } => {
+            Some(Command::Submit {
+                branch: submit.branch,
+                after: submit.after,
+                priority: submit.priority,
+                no_wait: submit.no_wait,
+                subject: submit.subject,
+                drive: submit.drive,
+                check: false,
+                head: submit.head,
+                match_head_commit: submit.match_head_commit,
+                status: submit.status,
+                worktree: submit.worktree,
+                json: submit.json,
+                confirm: submit.confirm,
+                confirm_landing: submit.confirm_landing,
+                launch: submit.launch,
+            })
+        }
         Request::Amend {
             id,
             after,

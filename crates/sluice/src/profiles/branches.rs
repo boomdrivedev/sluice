@@ -491,6 +491,10 @@ impl Branch for Branches {
         }
     }
 
+    fn shortened(&self, short: &str) -> Result<Named> {
+        self.local.shortened(short)
+    }
+
     fn copy(&self, branch: &str) -> Result<HostCopy> {
         match self.route(branch)? {
             Some(p) => p.copy(branch),
@@ -550,6 +554,17 @@ impl Branch for Branches {
 
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>> {
         self.local.merge_base(a, b)
+    }
+
+    fn changed_in(&self, from: &Rev, to: &Rev, folder: &str) -> Result<Vec<String>> {
+        self.local.changed_in(from, to, folder)
+    }
+
+    fn may_write_workflows(&self, branch: &str) -> Result<Option<bool>> {
+        match self.route(branch)? {
+            Some(p) => p.may_write_workflows(branch),
+            None => self.local.may_write_workflows(branch),
+        }
     }
 
     fn landed_by(&self, tip: &Rev, rev: &Rev) -> Result<Option<Rev>> {

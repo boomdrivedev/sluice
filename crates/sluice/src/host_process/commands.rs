@@ -371,12 +371,14 @@ fn call_of(request: Request) -> Option<Call> {
 
 /// Answer the session's command `request` on its connection: the lines it
 /// writes as they come, then its `output`; nothing more where the client
-/// closed the connection or the host process stops. A panic of the command
+/// closed the connection or the host process stops. `sender` is the process
+/// that sent it, where the kernel names one. A panic of the command
 /// answers its words. A `sluice exec` is counted running from before its
 /// connection is no longer counted `asking`, so a hand-over waits for it.
 pub(crate) async fn answer(
     hosting: &Arc<Hosting>,
     request: Request,
+    sender: Option<i32>,
     asking: super::Asking,
     lines: super::Lines,
     writer: tokio::net::unix::OwnedWriteHalf,
@@ -386,6 +388,7 @@ pub(crate) async fn answer(
     called(
         hosting,
         request,
+        sender,
         None,
         running,
         Stage::default(),
@@ -433,7 +436,9 @@ async fn taken_up(
 ) -> Result<()> {
     let stream = std::os::unix::net::UnixStream::from(connection);
     stream.set_nonblocking(true)?;
-    let (reader, mut writer) = tokio::net::UnixStream::from_std(stream)?.into_split();
+    let stream = tokio::net::UnixStream::from_std(stream)?;
+    let sender = super::claims::Kernel::sender(&super::claims::Connection::of(&stream));
+    let (reader, mut writer) = stream.into_split();
     let lines = FramedRead::new(reader, LinesCodec::new_with_max_length(super::LINE_MAX));
     let doc = match doc {
         Ok(doc) => doc,
@@ -450,6 +455,7 @@ async fn taken_up(
     called(
         hosting,
         doc.request,
+        sender,
         Some(doc.carried),
         Some(running),
         stage,
@@ -463,16 +469,18 @@ async fn taken_up(
 /// got, its run followed on from there. A `sluice exec` that stops where
 /// it had got, as the host process hands over, is passed on with its
 /// client's connection, whole and not shut down: no `output` is sent.
+#[allow(clippy::too_many_arguments)]
 async fn called(
     hosting: &Arc<Hosting>,
     request: Request,
+    sent_by: Option<i32>,
     carried: Option<crate::exec::Carried>,
     running: Option<RunningExec>,
     stage: Stage,
     mut lines: super::Lines,
     mut writer: tokio::net::unix::OwnedWriteHalf,
 ) -> Result<()> {
-    let said = serde_json::to_string(&request).unwrap_or_default();
+    let said = request.said();
     let asked = request.clone();
     let Some(mut call) = call_of(request) else {
         return Ok(());
@@ -524,14 +532,16 @@ async fn called(
         let parting = parting.clone();
         let runtime = tokio::runtime::Handle::current();
         let tasks = hosting.connected.clone();
+        let ran_in = repository.clone();
         hosting.connected.spawn(move |_| async move {
-            tasks
+            let ran = tasks
                 .core_caught(move |_| {
                     run(
                         &held,
                         &repository,
                         &dir,
                         call,
+                        sent_by,
                         sender,
                         stopped,
                         handing,
@@ -543,7 +553,23 @@ async fn called(
                 .await
                 .unwrap_or_else(|panicked| {
                     Ran::Output(failed(&format!("the command ended: {panicked}"), json))
-                })
+                });
+            // What it says as it runs went to its client: its own words
+            // alone are its reason, never what a run printed.
+            if let Ran::Output(output) = &ran {
+                if matches!(
+                    output.code,
+                    crate::INTERNAL | crate::REFUSED | crate::CLAIMED | crate::USAGE
+                ) {
+                    super::log_again(&format!(
+                        "sluice host: {}: {said} ended, exit {}: {}",
+                        ran_in.display(),
+                        output.code,
+                        output.stderr.join(" ")
+                    ));
+                }
+            }
+            ran
         })
     };
     let relayed = relay(
@@ -746,6 +772,7 @@ fn run(
     repository: &Path,
     dir: &Path,
     call: Call,
+    sent_by: Option<i32>,
     sender: mpsc::UnboundedSender<Answer>,
     stopped: CancellationToken,
     handing: Option<watch::Receiver<bool>>,
@@ -813,16 +840,18 @@ fn run(
                         handing,
                         parting,
                     };
-                    crate::run(
-                        cli,
-                        bound.seams(),
-                        &bound,
-                        &bound.branch,
-                        &*bound.pulls,
-                        &sluice_core::SystemClock,
-                        &pause,
-                        &mut out,
-                    )
+                    crate::caller::sent_by(sent_by, || {
+                        crate::run(
+                            cli,
+                            bound.seams(),
+                            &bound,
+                            &bound.branch,
+                            &*bound.pulls,
+                            &sluice_core::SystemClock,
+                            &pause,
+                            &mut out,
+                        )
+                    })
                 })
             })
         })
@@ -905,7 +934,7 @@ pub(crate) fn release_left(hosting: &Arc<Hosting>, repository: PathBuf) {
                     )]
                 });
             for line in said {
-                super::log(&format!("sluice host: {}: {line}", repository.display()));
+                super::log_again(&format!("sluice host: {}: {line}", repository.display()));
             }
             if !held.asks.again_apart(&repository) {
                 break;

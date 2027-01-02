@@ -375,7 +375,7 @@ that the submission is taken once the take is decided
 #### Scenario: The way on
 
 - **WHEN** `sluice submit main --head bolt/x --json` runs while take 5 of `main` is under test on `bolt/x`
-- **THEN** it exits `2` and prints `{"error":{"kind":"refused","message":"bolt/x takes main in as #5, testing: a submission of bolt/x to main is taken once #5 is decided","next":["sluice wait 5 --branch bolt/x","sluice status bolt/x"]}}`
+- **THEN** it exits `2` and prints `{"error":{"kind":"refused","message":"bolt/x takes main in as #5, testing: a submission of bolt/x to main is taken once #5 is decided","next":["sluice wait 5 --branch bolt/x","sluice status bolt/x"],"takes":[{"number":5,"state":"testing"}]}}`
 
 #### Scenario: Taken once the take is decided
 
@@ -391,6 +391,36 @@ that the submission is taken once the take is decided
 
 - **WHEN** the policy at `bolt/x`'s revision gives `[branches."bolt/*"]` `follow_base = false`, `bolt/x` holds a queued submission by name of `main`, and `sluice submit main --head bolt/x` runs
 - **THEN** the submission is taken into `main`'s queue
+
+### Requirement: The refusal for a take under test lists the take in a field
+
+Under `--json`, a submission refused for a take under test SHALL give in
+`error.takes` each such take's `number`, and its `state` in the word that
+`sluice status` gives it. In an act of several, each SHALL also name its
+`worktree`. No other refusal SHALL have `error.takes`. The refusal's
+`kind` and exit code SHALL stay those of any refusal, and a caller on the
+host's socket SHALL get the same document.
+
+#### Scenario: From a worktree and by name
+
+- **WHEN** take 5 of `main` is `testing` on `bolt/x`, and `bolt/x` is
+  submitted to `main` with `--json`, by name or from a worktree on it
+- **THEN** `error.takes` is `[{"number":5,"state":"testing"}]`
+  (`a_submit_while_its_take_is_open_names_the_take` in
+  `crates/sluice/tests/in_process/cli.rs`)
+
+#### Scenario: One act of several
+
+- **WHEN** take 5 of `main` is `testing` on `bolt/x`, and one submit to
+  `main` with `--json` names worktrees on `bolt/x` and on `unit/c`
+- **THEN** `error.takes` holds take 5 alone, its `worktree` the one on
+  `bolt/x`
+
+#### Scenario: A refusal of another sort
+
+- **WHEN** a submit to `main` with `--json` names a branch that does not
+  exist
+- **THEN** its error is of kind `refused` and has no `takes`
 
 ### Requirement: A take that only waits for room refuses no submission
 

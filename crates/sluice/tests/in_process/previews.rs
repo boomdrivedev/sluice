@@ -246,39 +246,41 @@ fn a_preview_stopped_while_waiting_is_taken_up_again() {
 /// exits 1; nothing is recorded; it stays listed until released.
 #[test]
 fn a_failed_preview_is_reported_and_released() {
-    let f = setup();
-    f.world.preview_fails(true);
-    let rev = f.world.tip(BRANCH);
-    let (code, out) = sluice(&f, &["preview", BRANCH, rev.as_str(), "--wait"]);
-    assert_eq!(code, FAILED, "{out}");
-    let name = format!("preview/{}", &rev.as_str()[..12]);
-    assert!(
-        out.starts_with(&format!(
-            "released {name}: its command failed; `sluice previews` shows what it printed\n"
-        )),
-        "{out}"
-    );
-    assert!(
-        out.contains(": failed\n") && out.contains("\n  | preview failed"),
-        "{out}"
-    );
-    assert_eq!(f.world.results_log(), "");
-    assert_eq!(f.world.preview_releases(), vec![(name.clone(), true)]);
-    let (_, listed) = sluice(&f, &["previews", "--json"]);
-    let docs: serde_json::Value = serde_json::from_str(&listed).unwrap();
-    assert_eq!(docs[0]["state"], "failed");
-    assert!(docs[0]["output"].as_str().unwrap().contains("failed"));
-    let (code, out) = sluice(&f, &["release", &name]);
-    assert_eq!(code, LANDED);
-    assert!(out.starts_with(&format!("released {name}: ")), "{out}");
-    assert_eq!(sluice(&f, &["previews"]).1, "no previews\n");
-    assert_eq!(sluice(&f, &["release", &name]).1, "nothing to release\n");
-    let (code, out) = sluice(&f, &["release", &name, "--json"]);
-    assert_eq!(code, LANDED);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&out).unwrap(),
-        serde_json::json!({"preview": name, "released": false})
-    );
+    support::in_kit(|_| {
+        let f = setup();
+        f.world.preview_fails(true);
+        let rev = f.world.tip(BRANCH);
+        let (code, out) = sluice(&f, &["preview", BRANCH, rev.as_str(), "--wait"]);
+        assert_eq!(code, FAILED, "{out}");
+        let name = format!("preview/{}", &rev.as_str()[..12]);
+        assert!(
+            out.starts_with(&format!(
+                "released {name}: its command failed; `sluice previews` shows what it printed\n"
+            )),
+            "{out}"
+        );
+        assert!(
+            out.contains(": failed\n") && out.contains("\n  | preview failed"),
+            "{out}"
+        );
+        assert_eq!(f.world.results_log(), "");
+        assert_eq!(f.world.preview_releases(), vec![(name.clone(), true)]);
+        let (_, listed) = sluice(&f, &["previews", "--json"]);
+        let docs: serde_json::Value = serde_json::from_str(&listed).unwrap();
+        assert_eq!(docs[0]["state"], "failed");
+        assert!(docs[0]["output"].as_str().unwrap().contains("failed"));
+        let (code, out) = sluice(&f, &["release", &name]);
+        assert_eq!(code, LANDED);
+        assert!(out.starts_with(&format!("released {name}: ")), "{out}");
+        assert_eq!(sluice(&f, &["previews"]).1, "no previews\n");
+        assert_eq!(sluice(&f, &["release", &name]).1, "nothing to release\n");
+        let (code, out) = sluice(&f, &["release", &name, "--json"]);
+        assert_eq!(code, LANDED);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+            serde_json::json!({"preview": name, "released": false})
+        );
+    });
 }
 
 /// Released by its revision; a preview that is up is never released

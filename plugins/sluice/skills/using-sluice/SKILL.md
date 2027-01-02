@@ -63,8 +63,9 @@ pull requests, and names the landing commit on any branch. Give a
 Conventional Commit, such as `feat: batch review cards`, where the landing is
 to read as a feature or a fix: by default it is the commit's first line whole.
 Any other subject follows the submission's number,
-`chore(land): #12 Batch review cards`. Without `--subject`, both are named by
-your branch.
+`chore(land): #12 Batch review cards`. Without `--subject`, a pull request is
+titled by your branch, and work submitted with none is named by the first line
+of its last commit.
 
 `--head` without `--check` submits a branch sluice lands on, such as a
 feature branch, by name, in place of your worktree's head. `feature/x`

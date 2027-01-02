@@ -9,7 +9,7 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
-    Contested, Formed, Holder, HostCopy, Rev, Session, SettingsRefusal, Snapshot, Spelling,
+    Contested, Formed, Holder, HostCopy, Named, Rev, Session, SettingsRefusal, Snapshot, Spelling,
     Submitter,
 };
 use tracing::debug;
@@ -33,6 +33,7 @@ use crate::step::passes_through;
 use crate::takes::OpenTake;
 use crate::told;
 use crate::turns::{not_its_own, Turned};
+use crate::untrusted::Untrusted;
 use crate::{Found, Sluice};
 
 /// What a submit names as a head it submits: a session's place, or a
@@ -65,7 +66,8 @@ pub struct SubmitRequest {
     pub branch: String,
     pub after: Vec<u64>,
     pub priority: i64,
-    /// The submitter's words for what lands.
+    /// The submitter's words for what lands; with none, a worktree's last
+    /// commit titles it.
     pub subject: Option<String>,
     /// The `TRACEPARENT` of the context the submit was started under,
     /// which its submission keeps
@@ -87,7 +89,8 @@ pub struct GroupRequest {
     /// Every submission of the act lands after these, alike.
     pub after: Vec<u64>,
     pub priority: i64,
-    /// Each head's subject, in the heads' order, or none.
+    /// Each head's subject, in the heads' order, or none, where each
+    /// worktree's last commit titles its own.
     pub subjects: Vec<String>,
     /// The `TRACEPARENT` of the context the submit was started under,
     /// which each submission of the act keeps alike.
@@ -99,6 +102,10 @@ pub struct GroupRequest {
     /// The launch that the act's one head is submitted for, where its caller
     /// names it.
     pub launch: Option<Launched>,
+    /// The commit that each head must be, in the heads' order, whole or
+    /// shortened; empty where the caller names none. Where a head is another,
+    /// the act is refused whole ([`SubmitRefusal::OtherHead`]).
+    pub expects: Vec<String>,
 }
 
 /// What a submit is made for, by the numbers of the one who asks for it. The
@@ -213,11 +220,49 @@ impl CopyHow {
 /// bound of its events. A name is never cut.
 pub const BRANCH_NAME: usize = 255;
 
+/// Where what a submitted branch holds on the remote was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BranchHeld {
+    /// The pull request open from it, by its number.
+    Request(u64),
+    /// The remote's branch itself, at `at`, no pull request being open from
+    /// it.
+    Branch {
+        remote: String,
+        branch: String,
+        at: Rev,
+    },
+}
+
+/// A head that is not the commit that its submit names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherHead {
+    /// The commit as the submit names it, whole or shortened.
+    pub given: String,
+    /// What that is: another commit than `head`, [`Named::NotUnique`] where
+    /// more than one commit begins with it, and else [`Named::Nothing`].
+    pub expected: Named,
+    /// The commit that the submit would take.
+    pub head: Rev,
+    /// The branch submitted by its name; none from a worktree.
+    pub by_name: Option<String>,
+    /// The submission that the submit's caller numbered so before, which
+    /// holds `head`; none where the submit would make a new one.
+    pub submission: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubmitRefusal {
     /// The place holds more than its commits
     /// (`a-head-is-submitted-only-from-a-place-that-holds-only-its-commits`).
     Dirty(Vec<String>),
+    /// Its own work changes these workflows, and this computer's access to the
+    /// repository may not ([`crate::workflows::BARRED`]).
+    Workflows(Vec<String>),
+    /// The branch's gate asks for approvals and nothing reads them, so the
+    /// submission would wait for ever: these words name the branch, the
+    /// policy's line and the way out.
+    NeverApproved(String),
     /// The place is on no branch.
     Detached,
     NoBranch,
@@ -247,6 +292,18 @@ pub enum SubmitRefusal {
     NotLandedOn,
     /// A group names this place already, as the place given.
     NamedTwice(String),
+    /// The submit names the commit that it is for, and the one that it would
+    /// take is another, or the id that it names gives no one commit.
+    OtherHead(OtherHead),
+    /// The head does not hold what its branch holds on the remote, whose
+    /// commits a push would take off the branch: where that was read, how
+    /// many commits it lacks, and the first ten, each by its id and its
+    /// message's first line.
+    LacksHead {
+        held: BranchHeld,
+        missing: usize,
+        first: Vec<(Rev, String)>,
+    },
     /// The branch's gate requires checks the runner, in the submitting
     /// worktree, keeps out of CI, so the branch cannot pass
     /// (`a-submit-is-refused-while-its-gate-requires-a-check-the-runner-never-runs`).
@@ -638,6 +695,9 @@ pub struct Status {
     /// (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
     /// Read from this host's clone, and never written.
     pub waits_for_head: BTreeMap<u64, String>,
+    /// What the branch lacks to trust this computer, while a submission
+    /// waits and no computer that the branch trusts leads it.
+    pub untrusted: Option<Untrusted>,
     /// Where the branch's list of checks after a merge stands and what of it
     /// failed; `None` for a branch whose policy has no list
     /// (`the-policy-names-the-checks-that-run-after-each-merge@a2f57776ffc8`).
@@ -784,14 +844,16 @@ impl Sluice<'_> {
 
     /// Admit a head to a branch's queue, and nothing more: a group of one.
     pub fn submit(&self, req: &SubmitRequest) -> Result<Result<Accepted, SubmitRefusal>> {
-        self.submit_launched(req, None)
+        self.submit_launched(req, None, None)
     }
 
-    /// [`Sluice::submit`] for `launch`, where its caller names one.
+    /// [`Sluice::submit`] for `launch`, and of the commit `expects` alone,
+    /// where its caller names them.
     pub fn submit_launched(
         &self,
         req: &SubmitRequest,
         launch: Option<Launched>,
+        expects: Option<String>,
     ) -> Result<Result<Accepted, SubmitRefusal>> {
         let group = GroupRequest {
             branch: req.branch.clone(),
@@ -802,6 +864,7 @@ impl Sluice<'_> {
             trace: req.trace.clone(),
             drive: req.drive.clone(),
             launch,
+            expects: expects.into_iter().collect(),
         };
         Ok(match self.submit_group(&group)? {
             Ok(mut accepted) => Ok(accepted.remove(0)),
@@ -832,6 +895,14 @@ impl Sluice<'_> {
                 req.heads.len()
             );
         }
+        if !req.expects.is_empty() && req.expects.len() != req.heads.len() {
+            bail!(
+                "a submit to {} gives {} commits for {} heads",
+                req.branch,
+                req.expects.len(),
+                req.heads.len()
+            );
+        }
         if req.branch.chars().count() > BRANCH_NAME {
             let heads = req.heads.iter();
             let refused = heads.map(|h| (h.name().to_string(), SubmitRefusal::LongName));
@@ -858,7 +929,7 @@ impl Sluice<'_> {
         // Asked before the head is read: its place can be gone since.
         if let Some(launch) = &req.launch {
             if let Some(id) = self.seams.state.number_of(&req.branch, &launch.id())? {
-                return Ok(Ok(vec![self.accepted_before(&req.branch, id)?]));
+                return self.again(req, id);
             }
         }
         // Where the branch moves while the act is read, it is read again.
@@ -868,6 +939,83 @@ impl Sluice<'_> {
             }
         }
         Ok(Err(kept_moving(req)))
+    }
+
+    /// The first line of the message of `head`, which titles a worktree's
+    /// submission that was given no title. A branch that sluice lands on keeps
+    /// its name: its last commit is one landing of all that it holds.
+    /// None where the line is empty or can not be read, so that no title
+    /// refuses a submit.
+    fn last_line(&self, head: &Rev) -> Option<String> {
+        let message = self.seams.branch.message(head);
+        let message = message.inspect_err(|e| {
+            debug!("the message of {head} could not be read for a title: {e:#}");
+        });
+        let line = message.ok()?.lines().next()?.trim().to_owned();
+        Some(line).filter(|line| !line.is_empty())
+    }
+
+    /// The submission `id`, which has the id that `req`'s caller numbers it by
+    /// already: given back, or refused where it holds another commit than the
+    /// one that `req` names.
+    #[allow(clippy::type_complexity)]
+    fn again(
+        &self,
+        req: &GroupRequest,
+        id: u64,
+    ) -> Result<Result<Vec<Accepted>, Vec<(String, SubmitRefusal)>>> {
+        let before = self.accepted_before(&req.branch, id)?;
+        let refused = self.other_heads(req, std::slice::from_ref(&before.head), Some(id))?;
+        Ok(match refused.is_empty() {
+            true => Ok(vec![before]),
+            false => Err(refused),
+        })
+    }
+
+    /// Each head of `req` whose commit, its own of `at`, is another than the
+    /// one that `req` names for it, with why. `at` is what the submissions
+    /// record, as this reading found it, never an earlier look; `submission`
+    /// is the one that holds it already.
+    fn other_heads(
+        &self,
+        req: &GroupRequest,
+        at: &[Rev],
+        submission: Option<u64>,
+    ) -> Result<Vec<(String, SubmitRefusal)>> {
+        let mut refused = Vec::new();
+        for ((head, given), at) in req.heads.iter().zip(&req.expects).zip(at) {
+            if let Some(mut other) = self.other_head(head, given, at)? {
+                other.submission = submission;
+                refused.push((head.name().to_string(), SubmitRefusal::OtherHead(other)));
+            }
+        }
+        Ok(refused)
+    }
+
+    /// Why a submit of `head` that is for the commit `given`, whole or
+    /// shortened, does not take `at`; `None` where `at` is that commit. Writes
+    /// nothing, and asks no remote.
+    pub fn other_head(
+        &self,
+        head: &SubmitHead,
+        given: &str,
+        at: &Rev,
+    ) -> Result<Option<OtherHead>> {
+        let id = given.to_ascii_lowercase();
+        let expected = match id.len() < at.as_str().len() {
+            true => self.seams.branch.shortened(&id)?,
+            false => Named::Commit(Rev::new(id)),
+        };
+        Ok((expected != Named::Commit(at.clone())).then(|| OtherHead {
+            given: given.to_string(),
+            expected,
+            head: at.clone(),
+            by_name: match head {
+                SubmitHead::Branch(branch) => Some(branch.clone()),
+                SubmitHead::Worktree(_) => None,
+            },
+            submission: None,
+        }))
     }
 
     /// The submission `id` of `branch`, live or finished, which an earlier
@@ -1023,17 +1171,48 @@ impl Sluice<'_> {
         let Some(tip) = submit.read.tip.clone() else {
             bail!("{} has no revision", req.branch);
         };
+        if let Err(why) = self.check_approvals(&req.branch, &tip)? {
+            let heads = submit.heads.iter();
+            let refused = heads.map(|h| (h.name.clone(), why.clone()));
+            return Ok(Some(Err(refused.collect())));
+        }
         // From a worktree on a branch sluice lands on, the remote's revision
         // of it; a branch named, as it was read.
         for (head, named) in submit.heads.iter_mut().zip(&named) {
             if !named {
                 head.submitted = self.submitted_head(&head.session)?;
+                if head.subject.is_none() && !head.submitted.from_remote {
+                    head.subject = self.last_line(&head.submitted.head);
+                }
             }
+        }
+        // What is compared is what the submissions record, at each reading
+        // again: a commit can come between two.
+        let at: Vec<Rev> = submit
+            .heads
+            .iter()
+            .map(|h| h.submitted.head.clone())
+            .collect();
+        let refused = self.other_heads(req, &at, None)?;
+        if !refused.is_empty() {
+            return Ok(Some(Err(refused)));
         }
         // Each head's own settings are read, and each place's runner is
         // asked which tasks its tree has; a tree that fails is refused, and
         // the act with it.
         let mut refused = Vec::new();
+        for head in &submit.heads {
+            // The takes of a branch's base are nobody's own work.
+            if queue::takes_in(&line, &head.session.from).is_some() {
+                continue;
+            }
+            if let Err(r) = self.check_workflows(&head.submitted.head, &req.branch, &tip)? {
+                refused.push((head.name.clone(), r));
+            }
+        }
+        if !refused.is_empty() {
+            return Ok(Some(Err(refused)));
+        }
         let mut warnings = Vec::new();
         for head in &submit.heads {
             match self.check_settings(&head.session, &head.submitted.head, &req.branch, &tip)? {
@@ -1064,8 +1243,14 @@ impl Sluice<'_> {
         // back, and nothing is written
         // (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
         let line = self.read_line(&req.branch)?;
+        // Said once for the act, asked again or not, and refuses nothing:
+        // another computer may lead the branch later.
+        let untrusted = untrusted_words(&req.branch, self.untrusted_on(&line));
+        if let Some(id) = submit.by_id.and_then(|by_id| by_id.there) {
+            return Ok(Some(self.again(req, id)?));
+        }
         if let Some(ids) = queue::given_back(&line, &submit) {
-            return Ok(Some(Ok(given(&line, &submit, &ids))));
+            return Ok(Some(Ok(given(&line, &submit, &ids, untrusted))));
         }
         if let Some(holder) = self.led_elsewhere(&line)? {
             let heads = submit.heads.iter();
@@ -1077,8 +1262,15 @@ impl Sluice<'_> {
         // (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
         if self.another_forms(&line, &tip)? {
             for head in &submit.heads {
-                self.push_head(&req.branch, &head.submitted.head)?;
+                let at = &head.submitted.head;
+                if let Err(e) = self.push_head(&req.branch, at) {
+                    let r = self.refused_workflows(e, at, &tip)?;
+                    return Ok(Some(Err(vec![(head.name.clone(), r)])));
+                }
             }
+        }
+        if let Some(first) = warnings.first_mut() {
+            first.extend(untrusted.clone());
         }
         let turned = self.turn(&req.branch, |_| {
             // Read in the turn, so a turn made again since the branch moved
@@ -1106,8 +1298,11 @@ impl Sluice<'_> {
         };
         // Taken by another submit of the same heads, since the read above.
         if changes.is_empty() {
+            if let Some(id) = submit.by_id.and_then(|by_id| by_id.there) {
+                return Ok(Some(self.again(req, id)?));
+            }
             return match queue::given_back(&line, &submit) {
-                Some(ids) => Ok(Some(Ok(given(&line, &submit, &ids)))),
+                Some(ids) => Ok(Some(Ok(given(&line, &submit, &ids, untrusted)))),
                 None => bail!("{}'s submit was decided with no change", req.branch),
             };
         }
@@ -1281,9 +1476,25 @@ impl Sluice<'_> {
     /// no refusal but a warning, since the submission waits on the branch
     /// (`a-branch-already-naming-a-check-nothing-gives-blames-no-one`).
     /// Since the head may lack what the branch has landed, it is read beside
-    /// the revision it was cut from too, which no round's reading is.
-    /// Writes nothing.
+    /// the revision it was cut from too, which no round's reading is. A
+    /// table of the head that asks for approvals which nothing reads is a
+    /// warning too. Writes nothing.
     pub fn check_settings(
+        &self,
+        session: &Session,
+        head: &Rev,
+        branch: &str,
+        tip: &Rev,
+    ) -> Result<std::result::Result<Vec<String>, SubmitRefusal>> {
+        let mut read = self.check_tree(session, head, branch, tip)?;
+        if let Ok(warnings) = &mut read {
+            warnings.extend(self.warns_never_approved(head)?);
+        }
+        Ok(read)
+    }
+
+    /// [`Sluice::check_settings`] of what a round's settings check reads.
+    fn check_tree(
         &self,
         session: &Session,
         head: &Rev,
@@ -1363,6 +1574,12 @@ impl Sluice<'_> {
                  {branch}"
             )
         })
+    }
+
+    /// The warning of a submit to `branch` where the branch does not trust
+    /// this computer and no other leads it ([`Sluice::untrusted`]).
+    pub fn warns_untrusted(&self, branch: &str) -> Option<String> {
+        untrusted_words(branch, self.untrusted(branch))
     }
 
     /// The revision of `branch` that `head` was cut from, its merge base with
@@ -2091,6 +2308,21 @@ impl Sluice<'_> {
         Ok(out)
     }
 
+    /// The submission before `sub` from its worktree on its branch, live or
+    /// finished, from one read of the live records and one file at most.
+    pub fn before(&self, sub: &Submission) -> Result<Option<Submission>> {
+        let line = self.read_line(&sub.branch)?;
+        let ours = |id: u64, worktree: &str| id < sub.id && worktree == sub.from.worktree;
+        let live = line.subs.values().rfind(|s| ours(s.id, &s.from.worktree));
+        let finished = line.finished.values();
+        let finished = finished.filter(|f| ours(f.id, &f.worktree)).map(|f| f.id);
+        match (live, finished.max()) {
+            (Some(s), f) if f.is_none_or(|f| f < s.id) => Ok(Some(s.clone())),
+            (_, Some(f)) => self.finished_sub(&sub.branch, f),
+            (_, None) => Ok(None),
+        }
+    }
+
     /// Every submission the branch has had, live and finished, in order:
     /// its history, for a reader that asks for it. A file among the
     /// finished records that is no finished submission's, such as one an
@@ -2354,9 +2586,17 @@ impl Sluice<'_> {
             }
             warnings.extend(crate::settings::left_no_place(branch, policy, &checks));
         }
+        let lands = rules.as_ref().filter(|_| !gone);
+        warnings.extend(lands.and_then(|r| self.never_approved(branch, r)));
         warnings.extend(policy.map(|p| p.warnings).unwrap_or_default());
         warnings.extend(kept_out.iter().map(|t| kept_out_warning(branch, t)));
         warnings.extend(self.take_waits(&line, rules.as_ref()));
+        let mut untrusted = None;
+        if line.subs.values().any(|s| !s.state.is_out()) {
+            let read = self.untrusted_on(&line);
+            untrusted = read.as_ref().ok().cloned().flatten();
+            warnings.extend(untrusted_words(branch, read));
+        }
         let refused = self
             .refusal(branch)?
             .filter(|r| r.ended.is_none())
@@ -2458,6 +2698,7 @@ impl Sluice<'_> {
             approvals_unread,
             home,
             waits_for_head,
+            untrusted,
             branch: branch.into(),
             at,
             gone,
@@ -2531,6 +2772,17 @@ impl Sluice<'_> {
             }
         }
         Ok(waits)
+    }
+}
+
+/// The words of `read`, what `branch` lacks to trust this computer, one that
+/// could not be read among them.
+fn untrusted_words(branch: &str, read: Result<Option<Untrusted>>) -> Option<String> {
+    match read {
+        Ok(untrusted) => untrusted.map(|u| u.words()),
+        Err(e) => Some(format!(
+            "whether {branch} trusts this computer could not be read: {e:#}"
+        )),
     }
 }
 
@@ -2681,12 +2933,19 @@ fn answers(line: &Line, submit: &queue::Submit, ids: &[u64]) -> Vec<Accepted> {
         .collect()
 }
 
-/// The entries `ids`, given back to a submit that is delivered again.
-fn given(line: &Line, submit: &queue::Submit, ids: &[u64]) -> Vec<Accepted> {
+/// The entries `ids`, given back to a submit that is delivered again, the
+/// first with the act's `warning`.
+fn given(
+    line: &Line,
+    submit: &queue::Submit,
+    ids: &[u64],
+    mut warning: Option<String>,
+) -> Vec<Accepted> {
     answers(line, submit, ids)
         .into_iter()
         .map(|a| Accepted {
             already_submitted: true,
+            warnings: warning.take().into_iter().collect(),
             ..a
         })
         .collect()
@@ -2889,6 +3148,7 @@ mod tests {
                 trace: None,
                 drive: None,
                 launch: None,
+                expects: Vec::new(),
             }
         }
     }
@@ -2947,6 +3207,10 @@ mod tests {
             unreachable!("a submit names no revision")
         }
 
+        fn shortened(&self, _: &str) -> Result<Named> {
+            unreachable!("a submit here shortens no commit")
+        }
+
         fn copy(&self, _: &str) -> Result<HostCopy> {
             Ok(HostCopy::Itself)
         }
@@ -2986,7 +3250,7 @@ mod tests {
         }
 
         fn message(&self, _: &Rev) -> Result<String> {
-            unreachable!("a submit reads no commit's message")
+            Ok(String::new())
         }
 
         fn lacked(&self, _: &Rev, _: &Rev) -> Result<Vec<Rev>> {
@@ -2996,6 +3260,14 @@ mod tests {
         /// No head here shares a commit with a branch.
         fn merge_base(&self, _: &Rev, tip: &Rev) -> Result<Option<Rev>> {
             Ok(Some(tip.clone()))
+        }
+
+        fn changed_in(&self, _: &Rev, _: &Rev, _: &str) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        fn may_write_workflows(&self, _: &str) -> Result<Option<bool>> {
+            Ok(None)
         }
 
         fn remote(&self, _: &str) -> Result<Option<String>> {
@@ -3029,6 +3301,10 @@ mod tests {
 
     impl Records for Host {
         fn own_key(&self) -> Result<Option<String>> {
+            Ok(None)
+        }
+
+        fn own_public(&self) -> Result<Option<String>> {
             Ok(None)
         }
 

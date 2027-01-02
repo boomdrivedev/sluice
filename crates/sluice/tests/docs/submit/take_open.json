@@ -1,0 +1,8 @@
+{
+  "error": {
+    "kind": "refused",
+    "message": "bolt/x takes main in as #5, testing: a submission of bolt/x to main is taken once #5 is decided",
+    "next": ["sluice wait 5 --branch bolt/x", "sluice status bolt/x"],
+    "takes": [{ "number": 5, "state": "testing" }]
+  }
+}

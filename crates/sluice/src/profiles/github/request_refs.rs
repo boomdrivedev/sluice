@@ -28,6 +28,9 @@ pub trait RequestRefs: Send + Sync {
     fn branch_names(&self) -> Result<Vec<String>>;
     /// The commit messages of `tip..head`, oldest first.
     fn messages(&self, tip: &Rev, head: &Rev) -> Result<Vec<String>>;
+    /// Whether the host's own `branch` stood at `rev` once, as the branch's
+    /// reflog says; not where the host keeps none of it.
+    fn held_by_branch(&self, branch: &str, rev: &Rev) -> Result<bool>;
     /// `remote` as the driver reaches it; refused where the repository has
     /// no remote of that name.
     fn remote(&self, remote: &str) -> Result<Box<dyn ForgeRefs + '_>>;
@@ -46,8 +49,9 @@ pub trait ForgeRefs {
     /// whichever of the remote's refs holds it, `None` where the remote
     /// serves no such commit.
     fn fetch_commit(&self, rev: &Rev, dst: &str) -> Result<Option<Rev>>;
-    /// `rev` pushed to the remote's `branch`, whatever it held.
-    fn push_branch(&self, rev: &Rev, branch: &str) -> Result<()>;
+    /// `rev` pushed to the remote's `branch`, where that holds `lease`, an
+    /// empty one the branch's absence; whatever it held where there is none.
+    fn push_branch(&self, rev: &Rev, branch: &str, lease: Option<&Rev>) -> Result<()>;
 }
 
 impl ForgeRefs for PushedRefs {
@@ -67,8 +71,8 @@ impl ForgeRefs for PushedRefs {
         PushedRefs::fetch_commit(self, rev, dst)
     }
 
-    fn push_branch(&self, rev: &Rev, branch: &str) -> Result<()> {
-        PushedRefs::push_branch(self, rev, branch)
+    fn push_branch(&self, rev: &Rev, branch: &str, lease: Option<&Rev>) -> Result<()> {
+        PushedRefs::push_branch(self, rev, branch, lease)
     }
 }
 
@@ -170,6 +174,28 @@ impl RequestRefs for GitRefs {
         }
         messages.reverse();
         Ok(messages)
+    }
+
+    fn held_by_branch(&self, branch: &str, rev: &Rev) -> Result<bool> {
+        let repo = self.local()?.repository().to_thread_local();
+        let id = gix::ObjectId::from_hex(rev.as_str().as_bytes())
+            .with_context(|| format!("{rev} is not an object id"))?;
+        let name = format!("refs/heads/{branch}");
+        let reading = || format!("reading the reflog of {branch}");
+        let Some(reference) = repo.try_find_reference(&name).with_context(reading)? else {
+            return Ok(false);
+        };
+        let mut log = reference.log_iter();
+        let Some(lines) = log.all().with_context(reading)? else {
+            return Ok(false);
+        };
+        for line in lines {
+            let line = line.with_context(reading)?;
+            if line.new_oid() == id || line.previous_oid() == id {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn remote(&self, remote: &str) -> Result<Box<dyn ForgeRefs + '_>> {

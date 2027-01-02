@@ -363,6 +363,22 @@ fn a_run_changed_after_it_was_signed_counts_for_nothing() {
     })
 }
 
+/// The public half that a host shows is its algorithm and its key: the
+/// comment of the key's file, which can name a person, stays out.
+#[test]
+fn a_hosts_public_half_has_no_comment() {
+    crate::in_kit(|kit, _| {
+        let mut own = key();
+        own.set_comment("a comment");
+        let (world, a, _) = two_hosts(&kit, "bg-public-half");
+        let git = host_signing(&world, &a, Some(signing(kit.state(), "box", &own)));
+        let public = git.key_public().unwrap();
+        let whole = own.public_key().to_openssh().unwrap();
+        assert_eq!(whole, format!("{public} a comment"));
+        assert_eq!(host(&world, &a).key_public(), None);
+    })
+}
+
 /// A host signing as `box` with key A has runs that count for `main`, whose
 /// policy lists A, and none for `release`, whose policy lists B for `box`;
 /// a host that signs nothing has none; each branch's list is read once at a

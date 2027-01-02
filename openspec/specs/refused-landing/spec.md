@@ -35,12 +35,13 @@ SHALL read as before (152; record 0124; rule core.5).
 
 ### Requirement: A landing the forge refused is held with its words, and pushed again by its rounds alone
 
-A landing refused by the forge SHALL be written refused in the branch's
-records with the forge's words whole, logged once, and shown on the
-branch and each submission it carries. A round SHALL push it again as
-the same landing once a minute at most; no look and no command SHALL
-push it. Nothing SHALL be formed again for it, the submissions behind it
-SHALL wait, nobody SHALL be blamed, and it SHALL decide no outcome
+A landing refused by the forge, but for a workflow, SHALL be written
+refused in the branch's records with the forge's words whole, logged
+once, and shown on the branch and each submission it carries. A round
+SHALL push it again as the same landing once a minute at most, and
+nothing else SHALL. Nothing SHALL be formed again for it, the
+submissions behind it SHALL wait, and it SHALL blame nobody and decide
+no outcome
 (`rounds-alone-push-a-held-landing-once-a-minute-at-most@a3fb6ab1d08d`).
 
 #### Scenario: Refused every round
@@ -162,3 +163,111 @@ be formed again on the branch (24; rule core.48).
   the branch
   (`a_held_landing_is_dropped_once_one_of_its_submissions_leaves` in
   `crates/sluice-conformance/tests/conformance/landing.rs`)
+
+### Requirement: A submit refuses work that changes a workflow where the forge says it may not
+
+Where the forge's answer that gave this computer's token names the
+token's permissions, and the right to write workflows is not among them,
+a submit SHALL refuse a head whose own work adds, changes or removes a
+file under `.github/workflows`. The refusal SHALL name each such file,
+why, and the way: a pull request that is merged at GitHub. Nothing SHALL
+be queued, pushed or opened for it. Where nothing says what the token
+may do, the submit SHALL refuse nothing for it.
+
+#### Scenario: Refused at its submission
+
+- **WHEN** the token of `o/r` names no right to write workflows, and
+  `unit/a`, whose commit changes `.github/workflows/ci.yml`, is
+  submitted to `main`
+- **THEN** the submit exits 2 with `refused: unit/a changes
+  .github/workflows/ci.yml, and this computer's access to the repository
+  may not change workflows: open a pull request and merge it at GitHub;
+  Sluice takes the new main from there`, and nothing is queued
+  (`a_submit_that_changes_a_workflow_says_the_way_that_it_lands_by` in
+  `crates/sluice/tests/in_process/cli.rs`;
+  `a_submission_that_changes_a_workflow_is_refused_where_the_forge_bars_it`
+  in `crates/sluice-conformance/tests/conformance/workflows.rs`)
+
+#### Scenario: What a token says
+
+- **WHEN** GitHub gives the app a token whose `permissions` hold
+  `contents: write` and no `workflows`
+- **THEN** the token may not change workflows; one with `workflows:
+  write` may, and nothing is known of one whose answer names no
+  permissions, or that a credential command or the cloud gave
+  (`a_token_says_whether_it_may_change_workflows` in
+  `crates/sluice/src/profiles/github/tests.rs`)
+
+### Requirement: A workflow that the branch or the default branch holds is no change of the work's
+
+A workflow that a submitted head holds as the branch or the default
+branch does, or as either did where the head last took it in, SHALL
+count as no change of the head's own work. Neither SHALL a take of the
+branch's base.
+
+#### Scenario: A workflow that a person merged
+
+- **WHEN** a person merges a pull request at GitHub that changes
+  `.github/workflows/ci.yml`, with one submission queued before it, and
+  `unit/a` merges the new branch into its work and is submitted
+- **THEN** `unit/a` is taken, both submissions land on the revision that
+  the person's merge made, and the branch holds the person's workflow
+  (`a_workflow_that_a_person_merged_at_the_forge_is_taken_in` in
+  `crates/sluice-conformance/tests/conformance/workflows.rs`)
+
+#### Scenario: A workflow of the default branch
+
+- **WHEN** `main` holds a workflow that `bolt/x` lacks, and `unit/a`
+  merges `main` and is submitted to `bolt/x`
+- **THEN** it is taken; where `unit/a` changes that workflow further, it
+  is refused
+  (`a_workflow_that_comes_from_the_default_branch_is_no_change_of_the_works`
+  in `crates/sluice-conformance/tests/conformance/workflows.rs`)
+
+### Requirement: A push refused for a workflow sends the work back
+
+Where the forge refuses the push of a landing or a combination since who
+pushes may not change workflows, sluice SHALL hold no landing and fail
+no round. The first submission of it whose own work changes a workflow
+SHALL be sent back by its combination's settings check, in the words of
+a refused submit, and the others SHALL go on without it. Where the
+refused push is of a submitted head, the submit SHALL be refused. The
+forge's reason SHALL be read from its words.
+
+#### Scenario: Between two others
+
+- **WHEN** `unit/a`, `unit/b` and `unit/c` are queued, nothing says what
+  the token may do, `unit/b` alone changes `.github/workflows/ci.yml`,
+  and GitHub answers the push of their landing with `refusing to allow a
+  GitHub App to create or update workflow` naming that file
+- **THEN** `unit/b` fails the settings check with the file and the words
+  of a refused submit, its submitter is told once, `unit/a` and `unit/c`
+  land, and no landing is held
+  (`a_landing_refused_for_a_workflow_is_sent_back_and_holds_nobody` in
+  `crates/sluice-conformance/tests/conformance/workflows.rs`)
+
+#### Scenario: Pushed for another host
+
+- **WHEN** the lead pushes a combination that another host may test, or a
+  submit pushes its head to a branch that another host leads, and GitHub
+  refuses that push for a workflow
+- **THEN** the combination's work is sent back and the next submission's
+  combination is pushed, and the submit is refused in the same words
+  (`a_combination_refused_for_a_workflow_sends_its_work_back` and
+  `a_head_refused_for_a_workflow_refuses_its_submit` in
+  `crates/sluice-conformance/tests/conformance/peers.rs`)
+
+### Requirement: Work that changes a workflow takes the queue
+
+A submission whose work changes a workflow SHALL take the queue, and not
+land beside it, unless this computer is known to have the right to
+change workflows, so that a refused landing of it has a combination to
+be sent back by.
+
+#### Scenario: No check reads it
+
+- **WHEN** a submission changes a workflow alone, and no required check
+  reads it
+- **THEN** it is not landed beside the queue, and its refused landing
+  sends it back (`a_workflow_that_no_check_reads_is_sent_back_too` in
+  `crates/sluice-conformance/tests/conformance/workflows.rs`)

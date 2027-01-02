@@ -37,6 +37,28 @@ thread_local! {
     static CALLER: RefCell<Option<Asking>> = const { RefCell::new(None) };
 }
 
+thread_local! {
+    /// The process that sent a command's request, while its call runs on
+    /// this thread, as the kernel names it.
+    static SENT_BY: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// The process that asks: the one that sent the request where a command's
+/// call runs on this thread and the kernel names it, else this one.
+pub fn process() -> Option<i32> {
+    SENT_BY
+        .with(std::cell::Cell::get)
+        .or_else(|| i32::try_from(std::process::id()).ok())
+}
+
+/// Run `f` as asked by the process `pid`, on this thread.
+pub fn sent_by<T>(pid: Option<i32>, f: impl FnOnce() -> T) -> T {
+    let before = SENT_BY.with(|s| s.replace(pid));
+    let ran = f();
+    SENT_BY.with(|s| s.set(before));
+    ran
+}
+
 /// `name`, as the caller's environment holds it: the request's where a
 /// request's call runs on this thread, else this process's own.
 pub fn var(name: &str) -> Option<String> {
@@ -180,6 +202,16 @@ mod tests {
         assert_eq!(seen.2, PathBuf::from("/w/feat/../a"));
         assert_eq!(seen.3, PathBuf::from("/x"));
         assert_eq!(path("."), PathBuf::from("."));
+    }
+
+    /// A command's call names the process that sent it, and this one is the
+    /// process that asks outside it.
+    #[test]
+    fn a_calls_process_is_the_one_that_sent_it() {
+        let own = i32::try_from(std::process::id()).ok();
+        assert_eq!(process(), own);
+        assert_eq!(sent_by(Some(4101), process), Some(4101));
+        assert_eq!(process(), own);
     }
 
     /// A wait's steps say a spent allowance once over all of them, the

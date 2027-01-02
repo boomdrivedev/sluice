@@ -69,6 +69,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use sluice_core::ops::OtherHead;
 use sluice_core::overview::{in_queue, BranchView, CandidateView, Held};
 use sluice_core::records::{Beside, BranchHold, CopyBehind, Event, FailedTask, State, Submission};
 use sluice_core::start_failures::StartFailureView;
@@ -77,7 +78,7 @@ use sluice_core::{
     Lookup, Owed, Requester, Seams, Several, Sluice, Status, SubmitHead, SubmitRefusal,
     SubmitRequest, Unread, WithdrawRefusal, Withdrew,
 };
-use sluice_seams::{Decided, Rev, SessionPlace, Submitter};
+use sluice_seams::{Decided, Named, Rev, Session, SessionPlace, Submitter};
 use told::Kind;
 
 /// Exits of a waiting submit and `sluice wait`.
@@ -95,6 +96,8 @@ pub const WAITING: i32 = 5;
 /// landing expected it: held, with the forge's words. No reader takes it
 /// as a failure ([`FAILED`])
 /// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
+/// Also where no host can run the submission's tests, so that no wait ends
+/// ([`Sluice::no_host_can_run`]): it stays in the queue.
 pub const REFUSED: i32 = 6;
 /// A submission of a claimed worktree or branch that did not come from its
 /// submitter: nothing was submitted, and only the submitter at the claim's
@@ -195,6 +198,7 @@ Examples:
   $ sluice submit main --after 12,14 --priority 5
   $ sluice submit main --worktree ../b1 --worktree ../b2   both heads as one act
   $ sluice submit main --head feature/x --no-wait   a branch sluice lands on, by name
+  $ sluice submit main --match-head-commit 4f1c9ae   that commit, or nothing
 
 Exit codes:
   0    landed, whatever failed after the landing (said on stderr)
@@ -329,11 +333,16 @@ pub(crate) fn kit_setup() -> weir_resident::kit::Setup {
 /// Runs `test`, a unit test's synchronous body, in the kit: on the kit's
 /// pool for blocking work, as sluice host runs its core's calls, given the
 /// kit and the programs of the kit's scripted child call, which starts no
-/// process (`weir-residents-kit-makes-a-unit-test-the-easy-test`).
+/// process (`weir-residents-kit-makes-a-unit-test-the-easy-test`). The test's
+/// process is told of a settings folder that is not there before the first of
+/// its tests starts, so none reads the settings of the person who runs it
+/// (`a-test-reads-no-file-of-its-hosts-home@ca9854ac7889`).
 #[cfg(test)]
 pub(crate) fn in_kit<T: Send + 'static>(
     test: impl FnOnce(weir_resident::kit::Kit, programs::Programs) -> T + Send + 'static,
 ) -> T {
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    TOLD.call_once(|| std::env::set_var("XDG_CONFIG_HOME", "/no-such-folder/config"));
     weir_resident::kit::run(kit_setup(), |kit| async move {
         let programs = kit_programs(&kit);
         let given = kit.clone();
@@ -503,6 +512,8 @@ pub enum Command {
         /// One line saying what lands: the title of the pull request this
         /// submit opens, or of one it opened before, and the name of its
         /// landing; with several worktrees, once for each, in their order.
+        /// With none, a landing with no pull request is named by the first
+        /// line of the worktree's last commit.
         #[arg(long, value_name = "TEXT", conflicts_with_all = ["check", "status"])]
         subject: Vec<String>,
         /// The drive the submission's work belongs to, as its caller names
@@ -524,6 +535,17 @@ pub enum Command {
         /// the branch whose revision to forecast.
         #[arg(long, value_name = "BRANCH")]
         head: Option<String>,
+        /// The commit that this submit is for, whole or shortened to four
+        /// characters or more. Where the head is another one as sluice takes
+        /// it, nothing is submitted, and the refusal names both. With several
+        /// worktrees, once for each, in their order.
+        #[arg(
+            long,
+            value_name = "COMMIT",
+            value_parser = commit_id,
+            conflicts_with = "check"
+        )]
+        match_head_commit: Vec<String>,
         /// Only say where this worktree's last submission, or its pull
         /// request, stands.
         #[arg(long)]
@@ -1105,6 +1127,8 @@ impl Pushers for () {
 /// What `sluice submit` to a branch with pull requests opened or updated.
 pub struct Opened {
     pub number: u64,
+    /// The commit that it offers.
+    pub head: Rev,
     /// What it did: the branch pushed, if it pushed one, and the pull
     /// request.
     pub said: String,
@@ -1383,6 +1407,28 @@ pub trait PullRequests {
         Ok(Intake::default())
     }
 
+    /// Those of `subs`, a landing of `branch`, that may not land now, each
+    /// with why, asked right before the landing is written and again before a
+    /// later round pushes it: a pull request that has no word any more, and one
+    /// whose word cannot be read. The next intake takes the first out of the
+    /// queue, and reads the second again. One that the forge's reads of it
+    /// alone find with no word, its one query refused, is of the second.
+    fn withheld(
+        &self,
+        _seams: Seams<'_>,
+        _clock: &dyn Clock,
+        _branch: &str,
+        _subs: &[&Submission],
+    ) -> BTreeMap<u64, String> {
+        BTreeMap::new()
+    }
+
+    /// Those of `subs`, queued on `branch`, that [`PullRequests::withheld`]
+    /// gave and that no intake settled since, with nothing asked.
+    fn sitting_out(&self, _branch: &str, _subs: &[&Submission]) -> BTreeSet<u64> {
+        BTreeSet::new()
+    }
+
     /// Whether another host keeps `branch` on its remote and takes its pull
     /// requests in, as this process last found it, by its intake or by
     /// following a request into it.
@@ -1399,7 +1445,8 @@ pub trait PullRequests {
     /// (`a-submit-pushes-nothing-to-a-branch-sluice-lands-on`). A branch
     /// named is read through the core's session, never the driver's. The
     /// pull request carries `priority`, so whichever host takes it in
-    /// queues it at the priority its submit named.
+    /// queues it at the priority its submit named. Where the head is another
+    /// commit than `expects`, nothing is pushed, opened or withdrawn.
     #[allow(clippy::too_many_arguments)]
     fn open(
         &self,
@@ -1409,6 +1456,7 @@ pub trait PullRequests {
         branch: &str,
         subject: Option<&str>,
         priority: i64,
+        expects: Option<&str>,
     ) -> Result<Result<Opened, SubmitRefusal>>;
 
     /// Push each of `worktrees`' branches and open or update its
@@ -1417,7 +1465,8 @@ pub trait PullRequests {
     /// worktree, or none of them when any worktree is refused; then, for
     /// more than one, mark each ready and queue them all in one write, or,
     /// when any falls short of its conditions, leave each a draft and
-    /// queue none. Each carries `priority`, as in [`PullRequests::open`].
+    /// queue none. Each carries `priority`, as in [`PullRequests::open`], and
+    /// has its own commit of `expects`, which are empty or one per worktree.
     #[allow(clippy::too_many_arguments)]
     fn open_group(
         &self,
@@ -1427,6 +1476,7 @@ pub trait PullRequests {
         _subjects: &[String],
         branch: &str,
         _priority: i64,
+        _expects: &[String],
     ) -> Result<Result<Vec<Opened>, GroupRefused>> {
         anyhow::bail!("{branch} takes no pull requests")
     }
@@ -1445,6 +1495,46 @@ pub trait PullRequests {
     /// (`a-pull-requests-wait-is-named-by-its-number`).
     fn holds(&self, seams: Seams<'_>, clock: &dyn Clock, branch: &str, number: u64)
         -> Result<bool>;
+
+    /// The act that pull request `number` into `branch`, open and ready,
+    /// waits for where nobody offered its head, as its state names it:
+    /// neither a submit nor enough approvals by those who may push. `None`
+    /// where its head has a word.
+    fn unoffered(
+        &self,
+        _seams: Seams<'_>,
+        _clock: &dyn Clock,
+        _branch: &str,
+        _number: u64,
+    ) -> Result<Option<&'static str>> {
+        Ok(None)
+    }
+
+    /// Whether `sub`, a pull request's submission, is `session`'s own work,
+    /// submitted under a name that the public may not read: the request
+    /// names it nowhere, so the submission is in its author's name.
+    fn unnamed_own(
+        &self,
+        _seams: Seams<'_>,
+        _clock: &dyn Clock,
+        _sub: &Submission,
+        _session: &Session,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Whether pull request `number` into `branch`, whose submission left
+    /// the queue at the head it has now, was brought back since, by this
+    /// host's records. `false` where they hold no such leaving.
+    fn offered_again(
+        &self,
+        _seams: Seams<'_>,
+        _clock: &dyn Clock,
+        _branch: &str,
+        _number: u64,
+    ) -> Result<bool> {
+        Ok(false)
+    }
 
     /// Where pull request `number` into `branch` stands, as the last
     /// intake read it.
@@ -1513,6 +1603,7 @@ impl PullRequests for () {
         branch: &str,
         _: Option<&str>,
         _: i64,
+        _: Option<&str>,
     ) -> Result<Result<Opened, SubmitRefusal>> {
         anyhow::bail!("{branch} takes no pull requests")
     }
@@ -2466,6 +2557,7 @@ pub fn submit_run(
         subject,
         drive,
         head,
+        match_head_commit,
         status,
         worktree,
         json,
@@ -2485,6 +2577,7 @@ pub fn submit_run(
         subject,
         drive,
         head,
+        match_head_commit,
         status,
         worktree,
         json,
@@ -2597,6 +2690,7 @@ fn dispatch(
             drive,
             check,
             head,
+            match_head_commit,
             status,
             worktree,
             json,
@@ -2612,6 +2706,7 @@ fn dispatch(
                 subject,
                 drive,
                 head,
+                match_head_commit,
                 status,
                 worktree,
                 json,
@@ -2734,17 +2829,21 @@ fn dispatch(
             let held = s.held()?;
             // The host's room, as the overview has it.
             let (room, process) = overview::room_and_process(&s, host, clock)?;
+            let warning = host.no_account_home();
             if json {
-                writeln!(
-                    out,
-                    "{}",
-                    crate::json::pretty(&serde_json::json!({
-                        "worktrees": sessions_json(&places, &held),
-                        "room": room,
-                        "host_process": process,
-                    }))?
-                )?;
+                let mut doc = serde_json::json!({
+                    "worktrees": sessions_json(&places, &held),
+                    "room": room,
+                    "host_process": process,
+                });
+                if let Some(w) = warning {
+                    doc["warnings"] = serde_json::json!([w]);
+                }
+                writeln!(out, "{}", crate::json::pretty(&doc)?)?;
             } else {
+                if let Some(w) = warning {
+                    writeln!(out, "warning: {w}")?;
+                }
                 write_worktrees(&places, out)?;
                 write_held(&held, out)?;
                 if let Some(line) = overview::room_line(&room) {
@@ -2800,6 +2899,7 @@ fn dispatch(
                     let pusher = pushers.pusher(&branch)?;
                     let room = s.room(host.reserved())?;
                     let mut status = s.status(&branch)?;
+                    status.warnings.extend(host.no_account_home());
                     // Of the queue's faults, those it waits for, under its
                     // own line.
                     let faults = faults_of(&s, &sub);
@@ -2849,7 +2949,8 @@ fn dispatch(
                 }
             },
             Err(_) => {
-                let status = s.status(&target)?;
+                let mut status = s.status(&target)?;
+                status.warnings.extend(host.no_account_home());
                 if status.is_unknown() {
                     let known: Vec<String> =
                         s.overview(None)?.into_iter().map(|b| b.branch).collect();
@@ -2981,6 +3082,16 @@ fn dispatch(
                 }
                 (amended, _) => amended,
             };
+            let amended = match amended {
+                Err(AmendRefusal::NotYours) => {
+                    let own = named_there(&s, seams, clock, pulls, &cli.worktree, &by, id, &branch);
+                    match own? {
+                        Some((b, own)) => s.amend_on(&b, id, &own, after.clone(), priority)?,
+                        None => Err(AmendRefusal::NotYours),
+                    }
+                }
+                amended => amended,
+            };
             match amended {
                 Ok(()) if json => {
                     serve();
@@ -3086,6 +3197,16 @@ fn dispatch(
                     }
                 }
                 (withdrew, _) => withdrew,
+            };
+            let withdrew = match withdrew {
+                Err(WithdrawRefusal::NotYours) => {
+                    let own = named_there(&s, seams, clock, pulls, &cli.worktree, &by, id, &branch);
+                    match own? {
+                        Some((b, own)) => s.withdraw_on(&b, id, &own)?,
+                        None => Err(WithdrawRefusal::NotYours),
+                    }
+                }
+                withdrew => withdrew,
             };
             match withdrew {
                 Ok(withdrew) => {
@@ -3446,6 +3567,15 @@ fn drive_id(drive: &str) -> std::result::Result<String, String> {
     Ok(id.as_str().to_owned())
 }
 
+/// A commit by its id, whole or shortened as git shortens one. A name such as
+/// `HEAD` says nothing of which commit its caller saw, so it is none.
+fn commit_id(given: &str) -> std::result::Result<String, String> {
+    match (4..=64).contains(&given.len()) && given.bytes().all(|b| b.is_ascii_hexdigit()) {
+        true => Ok(given.to_ascii_lowercase()),
+        false => Err("give a commit by its id, four characters of it or more".into()),
+    }
+}
+
 /// `sluice submit`, as `sluice host` makes it: the submission written, its
 /// pull request opened where its branch takes them, and what it says; then,
 /// for a waiting submit, the wait it follows, which its command follows.
@@ -3467,6 +3597,7 @@ pub fn submit_command(
         subject,
         drive,
         head,
+        match_head_commit: expects,
         status,
         worktree,
         json,
@@ -3544,6 +3675,15 @@ pub fn submit_command(
             given(subject.len(), "subject"),
             given(worktree.len(), "worktree")
         ))
+    } else if let Some(why) = expects.iter().find_map(|c| commit_id(c).err()) {
+        Some(format!("--match-head-commit: {why}"))
+    } else if !expects.is_empty() && expects.len() != worktree.len() {
+        Some(format!(
+            "--match-head-commit is given {} times for {} heads; give it once for each, in their \
+             order, or not at all",
+            expects.len(),
+            worktree.len()
+        ))
     } else {
         None
     };
@@ -3571,6 +3711,7 @@ pub fn submit_command(
             trace,
             drive,
             launch: None,
+            expects,
         };
         if takes_pulls(s, &req.branch)? {
             return submit_pull_group(s, host, pulls, clock, req, no_wait, json, out);
@@ -3579,6 +3720,7 @@ pub fn submit_command(
     }
     let worktree = worktree.into_iter().next().unwrap_or_else(|| ".".into());
     let subject = subject.into_iter().next();
+    let expects = expects.into_iter().next();
     if check {
         let code = forecast(
             here,
@@ -3600,6 +3742,7 @@ pub fn submit_command(
                 no_wait,
                 subject: subject.as_deref(),
                 priority,
+                expects: expects.as_deref(),
             };
             let named = SubmitHead::Branch(named);
             return submit_pull(
@@ -3622,11 +3765,25 @@ pub fn submit_command(
                 drive,
             },
             launch,
+            expects,
             no_wait,
             json,
             confirms,
             out,
         );
+    }
+    // `--status` of the commit that a submit would send, or the refusal that
+    // the submit would get.
+    if let (true, Some(given)) = (status, &expects) {
+        let session = s.seams().driver.session(&worktree)?;
+        let sends = s.submitted_head(&session)?.head;
+        let at = SubmitHead::Worktree(worktree.clone());
+        if let Some(other) = s.other_head(&at, given, &sends)? {
+            let r = SubmitRefusal::OtherHead(other);
+            let text = refusal(&r, &worktree, &head_name(s, &at), &branch, pushers)?;
+            tell_refusal(out, json, &r, &text, &branch)?;
+            return Ok(Submitted::Done(CONFLICT));
+        }
     }
     if takes_pulls(s, &branch)? {
         let mode = if status {
@@ -3636,6 +3793,7 @@ pub fn submit_command(
                 no_wait,
                 subject: subject.as_deref(),
                 priority,
+                expects: expects.as_deref(),
             }
         };
         let worktree = SubmitHead::Worktree(worktree);
@@ -3664,6 +3822,7 @@ pub fn submit_command(
             drive,
         },
         launch,
+        expects,
         no_wait,
         json,
         confirms,
@@ -3918,6 +4077,7 @@ fn refusal(
             ));
             s
         }
+        SubmitRefusal::Workflows(files) => words::workflows_refusal(named, files),
         SubmitRefusal::Detached => {
             format!(
                 "refused: {worktree} is detached: the agent working in it submits from a branch"
@@ -3930,7 +4090,9 @@ fn refusal(
             branch.chars().count(),
             sluice_core::ops::BRANCH_NAME
         ),
-        SubmitRefusal::Unfit(why) => format!("refused: {why}"),
+        SubmitRefusal::Unfit(why) | SubmitRefusal::NeverApproved(why) => {
+            format!("refused: {why}")
+        }
         SubmitRefusal::NotManaged => {
             format!("refused: no [branches] table in .config/sluice.toml on {branch} names it")
         }
@@ -3955,6 +4117,12 @@ fn refusal(
         SubmitRefusal::NamedTwice(earlier) => {
             format!("refused: {worktree} is {earlier}'s worktree, named twice")
         }
+        SubmitRefusal::OtherHead(other) => words::other_head_refusal(named, other),
+        SubmitRefusal::LacksHead {
+            held,
+            missing,
+            first,
+        } => words::lacks_head_refusal(named, held, *missing, first),
         SubmitRefusal::KeptOut(kept) => words::kept_out_refusal(branch, named, kept),
         SubmitRefusal::Settings { refusals, behind } => {
             words::settings_refusal(branch, named, refusals, *behind)
@@ -3974,7 +4142,9 @@ fn refusal(
 }
 
 /// Say a refused submit's `text`, or with `json` its document, which holds
-/// each thing the settings check refused under `settings`.
+/// each thing the settings check refused under `settings`, each take under
+/// test that it was refused for under `takes`, and a head that is not the
+/// commit that the submit names under `heads`.
 fn tell_refusal(
     out: &mut dyn Write,
     json: bool,
@@ -3989,16 +4159,65 @@ fn tell_refusal(
             doc["error"]["settings"] = serde_json::json!(refusals);
             Ok(writeln!(out, "{}", crate::json::line(&doc))?)
         }
+        SubmitRefusal::TakeOpen { takes, .. } if json => {
+            let mut doc = told::document(Kind::Refused, text, &next);
+            doc["error"]["takes"] = takes.iter().map(take_json).collect();
+            Ok(writeln!(out, "{}", crate::json::line(&doc))?)
+        }
+        SubmitRefusal::OtherHead(other) if json => {
+            let mut doc = told::document(Kind::Refused, text, &next);
+            doc["error"]["heads"] = serde_json::json!([other_head_json(other)]);
+            Ok(writeln!(out, "{}", crate::json::line(&doc))?)
+        }
         _ => told::tell(out, json, Kind::Refused, text, &next),
     }
+}
+
+/// A head that is not the commit that its submit names, as the error document
+/// gives it. No other refusal gives one, so a program reads from it that the
+/// head moved.
+fn other_head_json(other: &OtherHead) -> serde_json::Value {
+    let expected = match &other.expected {
+        Named::Commit(rev) => Some(rev),
+        _ => None,
+    };
+    let mut doc = serde_json::json!({
+        "given": other.given,
+        "expected_revision": expected,
+        "head_revision": other.head,
+    });
+    if let Some(id) = other.submission {
+        doc["submission"] = id.into();
+    }
+    doc
+}
+
+/// A take under test as the error document gives it: its number, and its
+/// state in the word that `sluice status` gives it. No other refusal gives
+/// one, so a program reads from it that the same submit is taken later
+/// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`).
+fn take_json(take: &sluice_core::takes::OpenTake) -> serde_json::Value {
+    serde_json::json!({ "number": take.id, "state": take.state.word() })
 }
 
 /// The commands that move a refused submit on.
 fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
     match r {
-        SubmitRefusal::Dirty(_) | SubmitRefusal::Settings { .. } => {
+        SubmitRefusal::Dirty(_)
+        | SubmitRefusal::Settings { .. }
+        | SubmitRefusal::LacksHead { .. } => {
             vec![format!("sluice submit {branch}")]
         }
+        // With no commit in it: whoever read the new one names it.
+        SubmitRefusal::OtherHead(other) => match (&other.expected, other.submission) {
+            (_, Some(id)) => vec![wait_command(id, branch)],
+            (Named::Commit(_), None) => vec![match &other.by_name {
+                Some(name) => format!("sluice submit {branch} --head {name}"),
+                None => format!("sluice submit {branch}"),
+            }],
+            _ => vec![],
+        },
+        SubmitRefusal::Workflows(_) => vec![],
         SubmitRefusal::Detached | SubmitRefusal::LongName | SubmitRefusal::Unfit(_) => vec![],
         SubmitRefusal::NoBranch => vec![
             format!("sluice branch create {branch} --from main"),
@@ -4011,7 +4230,9 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
         SubmitRefusal::ToItself => vec![],
         SubmitRefusal::NotLandedOn => vec!["sluice overview".into()],
         SubmitRefusal::NamedTwice(_) => vec![],
-        SubmitRefusal::KeptOut(_) => vec![format!("sluice status {branch}")],
+        SubmitRefusal::KeptOut(_) | SubmitRefusal::NeverApproved(_) => {
+            vec![format!("sluice status {branch}")]
+        }
         SubmitRefusal::Led(holder) => {
             vec![format!(
                 "sluice branch lead {branch} --from {}",
@@ -4183,12 +4404,13 @@ fn submit(
     clock: &dyn Clock,
     req: SubmitRequest,
     launch: Option<sluice_core::ops::Launched>,
+    expects: Option<String>,
     no_wait: bool,
     json: bool,
     confirms: Confirms,
     out: &mut dyn Write,
 ) -> Result<Submitted> {
-    let accepted = match s.submit_launched(&req, launch)? {
+    let accepted = match s.submit_launched(&req, launch, expects)? {
         Ok(a) => a,
         Err(r) => {
             let named = head_name(s, &req.head);
@@ -4239,7 +4461,12 @@ fn submit(
             SubmitHead::Worktree(_) => String::new(),
             SubmitHead::Branch(b) => format!(" from {b}"),
         };
-        writeln!(out, "submission {id} to {}{from} · {ahead}", req.branch)?;
+        let at = accepted.head.short();
+        writeln!(
+            out,
+            "submission {id} to {}{from} · {ahead} · commit {at}",
+            req.branch
+        )?;
         if accepted.already_submitted {
             writeln!(out, "{}", ALREADY_SUBMITTED)?;
         }
@@ -4367,7 +4594,12 @@ fn submit_group(
     if !json {
         for (w, a) in &items {
             let ahead = queued_ahead(&a.ahead, |i| format!("#{i}"));
-            writeln!(out, "submission {} to {branch} from {w} · {ahead}", a.id)?;
+            let at = a.head.short();
+            writeln!(
+                out,
+                "submission {} to {branch} from {w} · {ahead} · commit {at}",
+                a.id
+            )?;
             if a.already_submitted {
                 writeln!(out, "{}", ALREADY_SUBMITTED)?;
             }
@@ -4503,6 +4735,11 @@ fn refused_group(
     let (mut texts, mut next, mut worktrees) = (Vec::new(), Vec::new(), Vec::new());
     // What the settings check refused, each with its worktree.
     let mut settings = Vec::new();
+    // The takes under test that it was refused for, each with its worktree.
+    let mut takes = Vec::new();
+    // The heads that are not the commits that the act names, each with its
+    // worktree.
+    let mut heads = Vec::new();
     for (w, r) in refused {
         let named = match req.heads.iter().find(|h| h.name() == w) {
             Some(h) => head_name(s, h),
@@ -4532,6 +4769,18 @@ fn refused_group(
                 settings.push(one);
             }
         }
+        if let SubmitRefusal::OtherHead(other) = r {
+            let mut one = other_head_json(other);
+            one["worktree"] = serde_json::json!(w);
+            heads.push(one);
+        }
+        if let SubmitRefusal::TakeOpen { takes: open, .. } = r {
+            for take in open {
+                let mut one = take_json(take);
+                one["worktree"] = serde_json::json!(w);
+                takes.push(one);
+            }
+        }
     }
     if json {
         let message: Vec<&str> = texts
@@ -4542,6 +4791,12 @@ fn refused_group(
         doc["error"]["worktrees"] = serde_json::json!(worktrees);
         if !settings.is_empty() {
             doc["error"]["settings"] = settings.into();
+        }
+        if !takes.is_empty() {
+            doc["error"]["takes"] = takes.into();
+        }
+        if !heads.is_empty() {
+            doc["error"]["heads"] = heads.into();
         }
         writeln!(out, "{}", crate::json::line(&doc))?;
     } else {
@@ -4799,7 +5054,17 @@ pub fn wait_step(
             let code = pulls_end(s, &group, Some(code), false, json, out)?;
             return Ok(WaitStepped::Ended(code));
         }
-        let stopped = pulls_once(s, pulls, clock, &mut group, false, json, out)?;
+        let mut stopped = pulls_once(s, pulls, clock, &mut group, false, json, out)?;
+        if stopped.is_none() {
+            let open = group.items.iter().filter(|i| i.decided.is_none());
+            for id in open.filter_map(|i| i.id) {
+                if let Some(no_host) = s.no_host_can_run(&group.branch, id)? {
+                    tell_no_host(&no_host, json, out)?;
+                    stopped = Some(REFUSED);
+                    break;
+                }
+            }
+        }
         if stopped.is_some() || group.items.iter().all(|i| i.decided.is_some()) {
             let code = pulls_end(s, &group, stopped, false, json, out)?;
             return Ok(WaitStepped::Ended(code));
@@ -4839,6 +5104,11 @@ pub fn wait_step(
                 resolve(s, &waiting, &own, item.following.as_ref(), &mut said)?
             {
                 out.write_all(&said)?;
+                if let Some(no_host) = s.no_host_can_run(&read.branch, read.id)? {
+                    tell_no_host(&no_host, json, out)?;
+                    let code = group_end(s, &waiting, group, Some(REFUSED), out)?;
+                    return Ok(WaitStepped::Ended(code));
+                }
                 return Ok(WaitStepped::Follow(own, read));
             }
         }
@@ -4942,7 +5212,37 @@ pub fn wait_step(
             )?;
             Ok(WaitStepped::Ended(code))
         }
-        Resolved::Follow(read) => Ok(WaitStepped::Follow(own, read)),
+        Resolved::Follow(read) => {
+            // Said as the wait begins: the branch can have trusted this
+            // computer at the submit, and trust it no more. A wait that goes
+            // on from a submit had it said there.
+            if ask.own.is_none() {
+                warn(s.warns_untrusted(&read.branch), json, out)?;
+            }
+            if let Some(no_host) = s.no_host_can_run(&read.branch, read.id)? {
+                tell_no_host(&no_host, json, out)?;
+                if json {
+                    let by = (read.id != own.id).then(|| CarriedBy::Entry(read.clone()));
+                    let doc = with_copy(serde_json::to_value(&own)?, ask.copy.as_ref())?;
+                    let mut doc = with_carried(doc, by.as_ref());
+                    with_faults(&mut doc, &faults_of(s, &read));
+                    doc["waiting"] = serde_json::json!({ &no_host.host: &no_host.why });
+                    writeln!(out, "{}", crate::json::pretty(&doc)?)?;
+                } else {
+                    let of = |ask: &str| asked(ask, own.id, named);
+                    writeln!(
+                        out,
+                        "submission {} stays in the queue: {} follows it once a host can, and {} \
+                         takes it out",
+                        own.id,
+                        of("sluice wait"),
+                        of("sluice withdraw")
+                    )?;
+                }
+                return Ok(WaitStepped::Ended(REFUSED));
+            }
+            Ok(WaitStepped::Follow(own, read))
+        }
         // Withdrawn, while its pull request carries its work: the wait
         // follows the request for it
         // (`a-wait-reports-its-own-submissions-end-and-never-anothers`).
@@ -4957,6 +5257,19 @@ pub fn wait_step(
             pull_step(s, host, pulls, clock, pull, ask, out)
         }
     }
+}
+
+/// Say `no_host`, why the wait ends here; under `--json` on stderr, beside
+/// its document.
+fn tell_no_host(no_host: &sluice_core::NoHost, json: bool, out: &mut dyn Write) -> Result<()> {
+    let said = format!(
+        "held: no host can run its tests as its policy asks, and no wait ends that: {no_host}"
+    );
+    match json {
+        true => telemetry::warn(&format!("sluice: {said}")),
+        false => writeln!(out, "{said}")?,
+    }
+    Ok(())
 }
 
 /// One read of the pull request `pull` names, as a wait's step: its end,
@@ -4982,7 +5295,18 @@ fn pull_step(
     };
     match pull_once(s, pulls, clock, &mut pull, &once, out)? {
         Pulled::Ended(code) => Ok(WaitStepped::Ended(code)),
-        Pulled::Open => Ok(WaitStepped::Pull(pull)),
+        Pulled::Open => {
+            let no_host = match pull.taken {
+                Some(id) => s.no_host_can_run(&pull.branch, id)?,
+                None => None,
+            };
+            if let Some(no_host) = no_host {
+                tell_no_host(&no_host, ask.json, out)?;
+                let code = pull_still(s, &pull, ask.copy.as_ref(), ask.json, REFUSED, out)?;
+                return Ok(WaitStepped::Ended(code));
+            }
+            Ok(WaitStepped::Pull(pull))
+        }
         Pulled::Own(own) => {
             let ask = host_process::protocol::WaitAsk {
                 own: Some(host_process::protocol::Followed {
@@ -5314,6 +5638,8 @@ fn follow_submission(
     let mut said_failed: Option<String> = None;
     let mut view: Option<BranchView> = None;
     let mut lacked: Option<serde_json::Value> = None;
+    // The document last asked about, in which a host turned down a run.
+    let mut turned_down: Option<serde_json::Value> = None;
     let mut first = true;
     // A step that names what to follow next: the same wait goes on, with
     // its act's next one said from where its submit left it.
@@ -5341,6 +5667,7 @@ fn follow_submission(
     tell_released(&waiter.look(), &branch, json, out)?;
     waiter.answers()?;
     loop {
+        let mut asks = false;
         // The document: the submission it follows as it holds it, or a
         // step where it holds it no longer.
         if let Some(doc) = waiter
@@ -5367,6 +5694,15 @@ fn follow_submission(
                         own = x.clone();
                     }
                     follows = x;
+                    // Whether any host can still take the run is for a step
+                    // to say, which looks at the host again.
+                    let waits = view
+                        .as_ref()
+                        .is_some_and(|v| progress::waits_for_a_host(v, follows.id));
+                    if waits && turned_down.as_ref() != Some(&doc) {
+                        turned_down = Some(doc);
+                        asks = true;
+                    }
                 }
                 _ if lacked.as_ref() != Some(&doc) => {
                     lacked = Some(doc);
@@ -5400,6 +5736,15 @@ fn follow_submission(
             if let Some(v) = &view {
                 tell_hold(out, &branch, v.held.as_ref(), &mut said_hold)?;
                 tell_faults(out, &branch, v.faults_of(id), said_faults)?;
+            }
+        }
+        if asks {
+            let stepped = wait_ask(process, here, folder, ask, clock, Some(waiter), out)?;
+            if let Some(other) = next(stepped, &mut own, &mut follows, &mut said, ask) {
+                return Ok(other);
+            }
+            if follows.id != id {
+                continue;
             }
         }
         // As it stands when its time ran out or it was stopped: its own
@@ -7128,6 +7473,31 @@ fn submitted_here(
     })
 }
 
+/// The branch of submission `id`, and who asks for it there, where `by` is
+/// the agent of the session in `worktree` and the submission is its own
+/// pull request's, submitted under a name that no pull request may name:
+/// the submission then has another's name, its request's author's.
+#[allow(clippy::too_many_arguments)]
+fn named_there(
+    s: &Sluice<'_>,
+    seams: Seams<'_>,
+    clock: &dyn Clock,
+    pulls: &dyn PullRequests,
+    worktree: &str,
+    by: &str,
+    id: u64,
+    branch: &Option<String>,
+) -> Result<Option<(String, Requester)>> {
+    let Ok(session) = s.seams().driver.session(worktree) else {
+        return Ok(None);
+    };
+    let Some(sub) = state(s, id, branch.as_deref())? else {
+        return Ok(None);
+    };
+    let own = session.from.agent == by && pulls.unnamed_own(seams, clock, &sub, &session)?;
+    Ok(own.then(|| (sub.branch.clone(), Requester::Session(sub.from.agent))))
+}
+
 /// Submission `id`, looked up as [`lookup`] does, and where more than one
 /// branch holds the number and the command named none, on the one branch
 /// whose submission `id` the worktree at `worktree` made
@@ -7341,6 +7711,8 @@ enum PullMode<'a> {
         no_wait: bool,
         subject: Option<&'a str>,
         priority: i64,
+        /// The commit that the head must be.
+        expects: Option<&'a str>,
     },
     /// Only say where it stands.
     Status,
@@ -7365,6 +7737,28 @@ pub enum Submitted {
         ask: host_process::protocol::WaitAsk,
         queued: bool,
     },
+}
+
+/// What a submit that opened pull requests into `branch` warns of the
+/// branch, once for the act; under `--json` on stderr.
+fn warn_of_branch(s: &Sluice<'_>, branch: &str, json: bool, out: &mut dyn Write) -> Result<()> {
+    let untrusted = s.warns_untrusted(branch);
+    warn(
+        s.names_no_push(branch).into_iter().chain(untrusted),
+        json,
+        out,
+    )
+}
+
+/// Say each of `warnings`; under `--json` on stderr.
+fn warn(warnings: impl IntoIterator<Item = String>, json: bool, out: &mut dyn Write) -> Result<()> {
+    for w in warnings {
+        match json {
+            true => telemetry::warn(&format!("sluice: warning: {w}")),
+            false => writeln!(out, "warning: {w}")?,
+        }
+    }
+    Ok(())
 }
 
 /// `sluice submit` to a branch with pull requests: push the worktree's
@@ -7404,6 +7798,8 @@ fn submit_pull(
     let no_wait = matches!(mode, PullMode::Open { no_wait: true, .. });
     // How the host's copy differed from what the submit opened.
     let mut copy = None;
+    // The commit that the submit offers.
+    let mut offered = None;
     let number = match mode {
         PullMode::Status => match pulls.find(seams, clock, branch, worktree)? {
             Some(n) => n,
@@ -7415,19 +7811,18 @@ fn submit_pull(
             }
         },
         PullMode::Open {
-            subject, priority, ..
-        } => match pulls.open(seams, clock, head, branch, subject, priority)? {
+            subject,
+            priority,
+            expects,
+            ..
+        } => match pulls.open(seams, clock, head, branch, subject, priority, expects)? {
             Ok(o) => {
                 if !json {
                     writeln!(out, "{}", o.said)?;
                 }
-                if let Some(w) = s.names_no_push(branch) {
-                    match json {
-                        true => telemetry::warn(&format!("sluice: warning: {w}")),
-                        false => writeln!(out, "warning: {w}")?,
-                    }
-                }
+                warn_of_branch(s, branch, json, out)?;
                 copy = o.copy;
+                offered = Some(o.head);
                 o.number
             }
             Err(r) => {
@@ -7461,6 +7856,7 @@ fn submit_pull(
         number,
         delivered_to,
         takes_own: !status && !no_wait,
+        head: offered,
         ..Default::default()
     };
     let once = PullOnce {
@@ -7499,6 +7895,66 @@ fn submit_pull(
             queued: false,
         },
     })
+}
+
+/// `doc` of a pull request with the commit `head` in it, where there is one:
+/// the one that was decided, or while none is, the one that the submit offered.
+fn with_head(mut doc: serde_json::Value, head: Option<&Rev>) -> serde_json::Value {
+    if let Some(head) = head {
+        doc["head_revision"] = serde_json::json!(head);
+    }
+    doc
+}
+
+/// The commit that `f` decided, which is not the one that a submit offered
+/// where the request moved on since; `None` where `f` decides none.
+fn decided_head(f: &Followed) -> Option<Rev> {
+    match f {
+        Followed::Done(sub, _) => Some(sub.head.clone()),
+        Followed::Landed { head, .. } | Followed::SentBack { head, .. } => {
+            Some(Rev::new(head.clone()))
+        }
+        Followed::Open { .. } | Followed::Closed => None,
+    }
+}
+
+/// How the state of a pull request that waits for something begins.
+const WAITING_FOR: &str = "waiting: needs ";
+
+/// The state of a pull request that sluice holds until its head is offered.
+const HELD: &str = "waiting: the next submit";
+
+/// How the state of a pull request begins whose submission left the queue,
+/// and which waits for a new submit or approval of its head.
+const LEFT: [&str; 2] = ["waiting: withdrawn by ", HELD];
+
+/// The state of a pull request that lacks nothing and that `host`, where its
+/// name is known, has not taken in yet.
+fn to_be_taken_in(host: Option<&str>) -> String {
+    match host {
+        Some(host) => format!("waiting to be taken in by {host}"),
+        None => "waiting to be taken in".into(),
+    }
+}
+
+/// `title`, the state of a pull request that waits, with the word its head
+/// lacks as it is now: `act`, or none where somebody offered it, whatever
+/// the title says of it.
+fn with_its_word(title: String, act: Option<&str>, host: Option<&str>) -> String {
+    let Some(needs) = title.strip_prefix(WAITING_FOR) else {
+        return act.map_or(title, |act| format!("{WAITING_FOR}{act}"));
+    };
+    // The longer of the two first, since it begins with the other.
+    let word = ["a submit or an approval", "a submit"]
+        .iter()
+        .find_map(|w| needs.strip_prefix(w));
+    let others = word.map_or(needs, |rest| rest.strip_prefix(", ").unwrap_or(rest));
+    match (act, others) {
+        (Some(act), "") => format!("{WAITING_FOR}{act}"),
+        (Some(act), others) => format!("{WAITING_FOR}{act}, {others}"),
+        (None, "") => to_be_taken_in(host),
+        (None, others) => format!("{WAITING_FOR}{others}"),
+    }
 }
 
 /// How a step of a pull request reads it, beside its state.
@@ -7684,13 +8140,15 @@ fn pull_once(
             return Ok(Pulled::Ended(code));
         }
         f @ (Followed::Landed { .. } | Followed::SentBack { .. }) => {
-            return Ok(Pulled::Ended(across(number, branch, &f, copy, json, out)?));
+            let code = across(number, branch, &f, copy, json, out)?;
+            return Ok(Pulled::Ended(code));
         }
         Followed::Closed => {
             if json {
                 let doc = serde_json::json!({
                     "pull_request": number, "branch": branch, "state": "closed",
                 });
+                let doc = with_head(doc, pull.head.as_ref());
                 writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
             } else {
                 writeln!(out, "#{number} was closed without landing")?;
@@ -7734,8 +8192,8 @@ fn pull_once(
                     // The wait that follows the request from any folder,
                     // beside the submission.
                     let doc = serde_json::json!({
-                        "id": sub.id, "branch": branch, "ahead": ahead,
-                        "pull_request": number, "wait": pull_wait(branch, number),
+                        "id": sub.id, "head_revision": sub.head, "branch": branch,
+                        "ahead": ahead, "pull_request": number, "wait": pull_wait(branch, number),
                     });
                     writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
                 } else {
@@ -7759,6 +8217,33 @@ fn pull_once(
                     Some(_) => {}
                 }
             }
+            // Sluice's check is as the host that leads the branch last
+            // posted it, or is not posted yet, so whether anybody offered
+            // the head, which decides whether a run again submits it or
+            // follows it, is read now.
+            let title = if status && json && !draft && submission.is_none() {
+                let host = pull.there.as_ref().and_then(|t| t.taken_in_by.as_ref());
+                let host = host.map(|t| t.host.as_str());
+                if title == "waiting" || title.starts_with(WAITING_FOR) {
+                    let act = pulls.unoffered(seams, clock, branch, number)?;
+                    with_its_word(title, act, host)
+                } else if title == to_be_taken_in(host) {
+                    // Held by the host that leads, and out of draft: by a
+                    // submit's ready mark, or by one that offers nothing.
+                    match pulls.unoffered(seams, clock, branch, number)? {
+                        Some(_) => HELD.into(),
+                        None => title,
+                    }
+                } else if LEFT.iter().any(|w| title.starts_with(w))
+                    && pulls.offered_again(seams, clock, branch, number)?
+                {
+                    to_be_taken_in(host)
+                } else {
+                    title
+                }
+            } else {
+                title
+            };
             let now = (title, lines);
             if pull.last.as_ref() != Some(&now) {
                 if json && status {
@@ -7775,6 +8260,7 @@ fn pull_once(
                         "pull_request": number, "branch": branch, "state": now.0,
                         "wait": pull_wait(branch, number),
                     });
+                    let doc = with_head(doc, pull.head.as_ref());
                     let doc = There::with(doc, pull.there.as_ref())?;
                     writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
                 } else if !json {
@@ -7843,6 +8329,7 @@ fn pull_still(
             "pull_request": number, "branch": branch, "state": state,
             "wait": pull_wait(branch, number),
         });
+        let doc = with_head(doc, pull.head.as_ref());
         let doc = There::with(doc, pull.there.as_ref())?;
         writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
     } else {
@@ -7937,25 +8424,32 @@ fn submit_pull_group(
     let seams = s.seams();
     let branch = &req.branch;
     let names = req.names();
-    let opened =
-        match pulls.open_group(seams, clock, &names, &req.subjects, branch, req.priority)? {
-            Ok(o) => o,
-            Err(GroupRefused::Worktrees(refused)) => {
-                return Ok(Submitted::Done(refused_group(
-                    s,
-                    &req,
-                    &refused,
-                    &(),
-                    json,
-                    out,
-                )?))
-            }
-            Err(GroupRefused::Short { opened, short }) => {
-                return Ok(Submitted::Done(short_group(
-                    &req, &opened, &short, json, out,
-                )?))
-            }
-        };
+    let opened = match pulls.open_group(
+        seams,
+        clock,
+        &names,
+        &req.subjects,
+        branch,
+        req.priority,
+        &req.expects,
+    )? {
+        Ok(o) => o,
+        Err(GroupRefused::Worktrees(refused)) => {
+            return Ok(Submitted::Done(refused_group(
+                s,
+                &req,
+                &refused,
+                &(),
+                json,
+                out,
+            )?))
+        }
+        Err(GroupRefused::Short { opened, short }) => {
+            let code = short_group(&req, &opened, &short, json, out)?;
+            warn_of_branch(s, branch, json, out)?;
+            return Ok(Submitted::Done(code));
+        }
+    };
     if !json {
         // What is queued ahead is named as on a pull request: the act's
         // own by their pull requests, the rest as intake last read them.
@@ -7987,6 +8481,7 @@ fn submit_pull_group(
             }
         }
     }
+    warn_of_branch(s, branch, json, out)?;
     let mut group = host_process::protocol::PullGroupWait {
         branch: branch.clone(),
         told: None,
@@ -7997,6 +8492,7 @@ fn submit_pull_group(
                 number: o.number,
                 worktree: w.clone(),
                 copy: o.copy.clone(),
+                head: Some(o.head.clone()),
                 id: o.submission.as_ref().map(|a| a.id),
                 ahead: o
                     .submission
@@ -8145,6 +8641,8 @@ fn pulls_end(
                 Some(f @ (Followed::Landed { .. } | Followed::SentBack { .. })) => across_json(f),
                 _ => There::with(serde_json::json!({ "state": state(o) }), o.there.as_ref())?,
             };
+            let decided = o.decided.as_ref().and_then(decided_head);
+            item = with_head(item, decided.as_ref().or(o.head.as_ref()));
             item["worktree"] = serde_json::json!(o.worktree);
             item["pull_request"] = serde_json::json!(o.number);
             if o.decided.is_none() {
@@ -8257,7 +8755,7 @@ fn across(
     out: &mut dyn Write,
 ) -> Result<i32> {
     if json {
-        let mut doc = across_json(f);
+        let mut doc = with_head(across_json(f), decided_head(f).as_ref());
         doc["pull_request"] = serde_json::json!(number);
         doc["branch"] = serde_json::json!(branch);
         writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
@@ -8741,6 +9239,13 @@ fn write_status(
         // (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
         if let Some(host) = status.waits_for_head.get(&s.id) {
             let waits = words::waits_for_head(host);
+            shown = match shown.is_empty() {
+                true => waits,
+                false => format!("{shown} · {waits}"),
+            };
+        }
+        if let Some(untrusted) = status.untrusted.as_ref().filter(|_| !s.state.is_out()) {
+            let waits = untrusted.row();
             shown = match shown.is_empty() {
                 true => waits,
                 false => format!("{shown} · {waits}"),

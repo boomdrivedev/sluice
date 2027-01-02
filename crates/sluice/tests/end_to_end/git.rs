@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use sluice::profiles::github::request_refs::{GitRefs, RequestRefs as _};
 use sluice::profiles::local_refs::LocalRefs;
 use sluice::profiles::places::{GitWorktrees, Listed, Worktrees};
 use sluice::profiles::worktrunk::Worktrunk;
@@ -45,6 +46,37 @@ fn conflict(f: Formed) -> Vec<String> {
         }
         Formed::Revision(r) => panic!("expected a conflict, formed {r}"),
     }
+}
+
+/// A branch's reflog in a real repository names each head that it held: the
+/// one it has, one amended away, and none that it never stood at, as a
+/// colleague's commit fetched here is. A branch with no reflog, and none of
+/// that name, held nothing.
+#[test]
+fn a_branch_held_the_heads_its_reflog_names() {
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "held-by-branch");
+        let first = repo.branch("unit/u", "main", &[("a", Some("1"))]);
+        let theirs = repo.branch("unit/theirs", "unit/u", &[("b", Some("2"))]);
+        repo.git(&["checkout", "-q", "unit/u"]);
+        repo.git(&["commit", "-q", "--amend", "-m", "Amended"]);
+        let amended = repo.rev("unit/u");
+        assert_ne!(first, amended);
+        let refs = GitRefs::new(
+            repo.dir(),
+            None,
+            std::sync::Arc::new(sluice::retry::Policy::command()),
+            repo.programs().clone(),
+        );
+        let held = |branch: &str, r: &str| refs.held_by_branch(branch, &rev(r)).unwrap();
+        assert!(held("unit/u", &first), "amended away");
+        assert!(held("unit/u", &amended));
+        assert!(!held("unit/u", &theirs), "another's");
+        assert!(!held("unit/none", &first), "no such branch");
+        repo.git(&["update-ref", "refs/heads/unit/quiet", &first]);
+        let _ = std::fs::remove_file(repo.dir().join(".git/logs/refs/heads/unit/quiet"));
+        assert!(!held("unit/quiet", &first), "no reflog");
+    });
 }
 
 /// `a-landing-commit-names-the-signed-result-of-each-check-that-makes-files@1ba0b71e8f78`:
@@ -1361,8 +1393,9 @@ fn a_call_goes_where_its_way_was_worked_out_whatever_is_set_after() {
 /// The host of an SSH address is what the ssh that git runs says, by the
 /// settings that it reads, `core.sshCommand`'s among them: a name of the
 /// user's is its `HostName`, with GitHub's host for SSH on HTTPS's port as
-/// GitHub. One whose `HostName` is an IP address is refused, and where that ssh
-/// is not there, the refusal names the host.
+/// GitHub. One whose `HostName` is an IP address is refused, and so is an IP
+/// address in the remote itself. Where that ssh is not there, the refusal names
+/// the host.
 #[test]
 fn an_ssh_alias_is_read_as_ssh_reads_it() {
     use sluice::profiles::pushed_refs::{Git, Transport as _};
@@ -1406,6 +1439,13 @@ fn an_ssh_alias_is_read_as_ssh_reads_it() {
         }
         let said = address(&ssh, "git@tunnel:acme/shop").unwrap_err();
         assert!(said.contains("`tunnel` is `127.0.0.1`"), "{said}");
+        for (url, host) in [
+            ("git@10.0.0.5:acme/shop", "10.0.0.5"),
+            ("ssh://git@[::1]:2222/acme/shop", "::1"),
+        ] {
+            let said = address(&ssh, url).unwrap_err();
+            assert!(said.contains(&format!("is at `{host}`")), "{said}");
+        }
         let said = address("/nowhere/ssh", "git@gh-work:acme/shop").unwrap_err();
         assert!(said.contains("which host `gh-work` is"), "{said}");
     });

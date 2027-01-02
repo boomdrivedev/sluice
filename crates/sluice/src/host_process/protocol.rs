@@ -247,6 +247,9 @@ pub struct PullWait {
     /// submission of the request it reads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub takes_own: bool,
+    /// The commit that the submit offered, where the wait is a submit's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<sluice_seams::Rev>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own: Option<sluice_core::records::Submission>,
     /// Its state and the lines beneath it, as last said.
@@ -295,6 +298,9 @@ pub struct PullItem {
     pub worktree: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<sluice_core::ops::CopyDiffers>,
+    /// The commit that the act offers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<sluice_seams::Rev>,
     /// The submission the act queued for it, where it took its group
     /// whole, and what was queued ahead of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -343,6 +349,9 @@ pub struct SubmitAsk {
     pub drive: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+    /// The commit that each head must be, in their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub match_head_commit: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub status: bool,
     /// The worktrees as the command names them, each from its folder.
@@ -489,7 +498,7 @@ pub enum WaitStep {
 /// The reads (`status`, `overview`, `home`, `forecast`, `inbox`, `outcomes` and
 /// `previews`) each name the client's folder, an absolute path, and the
 /// command's own arguments; `sluice host` answers each with `output`. So does
-/// each change (`submit`, `amend`, `withdraw`, `confirm`, `release`, `branch`
+/// each change (`submit`, `submit-commit`, `amend`, `withdraw`, `confirm`, `release`, `branch`
 /// and `protect`), naming its caller's session and trace context too, and
 /// so does `refresh`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -730,6 +739,17 @@ pub enum Request {
         #[serde(flatten)]
         submit: SubmitAsk,
     },
+    /// `sluice submit --match-head-commit`. A request of its own, so a
+    /// `sluice host` that does not know it answers with an error and submits
+    /// nothing: under `submit` it would pass over the commits and take the
+    /// head as it found it. Answered as `submit` is.
+    SubmitCommit {
+        folder: PathBuf,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        caller: BTreeMap<String, String>,
+        #[serde(flatten)]
+        submit: SubmitAsk,
+    },
     /// `sluice amend`.
     Amend {
         folder: PathBuf,
@@ -940,6 +960,78 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         json: bool,
     },
+}
+
+impl Request {
+    /// The submit `submit` from `folder`, under the name that its commits
+    /// ask for.
+    pub fn submitting(
+        folder: PathBuf,
+        caller: BTreeMap<String, String>,
+        submit: SubmitAsk,
+    ) -> Request {
+        match submit.match_head_commit.is_empty() {
+            true => Request::Submit {
+                folder,
+                caller,
+                submit,
+            },
+            false => Request::SubmitCommit {
+                folder,
+                caller,
+                submit,
+            },
+        }
+    }
+
+    /// What a submit asks, under either name; `None` for any other request.
+    pub fn submit(&self) -> Option<&SubmitAsk> {
+        match self {
+            Request::Submit { submit, .. } | Request::SubmitCommit { submit, .. } => Some(submit),
+            _ => None,
+        }
+    }
+
+    /// Why a submit's name and its commits do not go together; `None` where
+    /// they do, and for any other request.
+    pub fn misnamed(&self) -> Option<&'static str> {
+        match self {
+            Request::Submit { submit, .. } if !submit.match_head_commit.is_empty() => {
+                Some("a submit that names a commit asks as `submit-commit`; nothing was submitted")
+            }
+            Request::SubmitCommit { submit, .. } if submit.match_head_commit.is_empty() => {
+                Some("a `submit-commit` names no commit; nothing was submitted")
+            }
+            _ => None,
+        }
+    }
+
+    /// The request as the host process's log names it: with no variable of
+    /// its caller's environment, a token among them, and of a command to run
+    /// its program alone, since its arguments can hold a secret
+    /// (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+    pub fn said(&self) -> String {
+        let Ok(serde_json::Value::Object(mut fields)) = serde_json::to_value(self) else {
+            return String::new();
+        };
+        for of_the_environment in ["caller", "run_env", "otel"] {
+            fields.remove(of_the_environment);
+        }
+        if let Some(command) = fields.get_mut("command") {
+            let program = command.get(0).and_then(|p| p.as_str()).unwrap_or_default();
+            let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+            *command = match !program.is_empty() && program.chars().all(plain) {
+                true => program.into(),
+                false => "not shown".into(),
+            };
+        }
+        // Git's transaction and the command line that ran it.
+        if matches!(self, Request::ReferenceTransaction { .. }) {
+            fields.remove("lines");
+            fields.remove("by");
+        }
+        serde_json::Value::Object(fields).to_string()
+    }
 }
 
 /// A repository's reading, as the host process holds it for a read: whether
@@ -1323,7 +1415,7 @@ mod tests {
             ),
         ]);
         let changes = [
-            Request::Submit {
+            Request::SubmitCommit {
                 folder: "/w/feat".into(),
                 caller: caller.clone(),
                 submit: SubmitAsk {
@@ -1333,6 +1425,7 @@ mod tests {
                     no_wait: true,
                     subject: vec!["a line".into()],
                     drive: Some("7c9e6679-7425-40de-944b-e07fc1f90ae7".into()),
+                    match_head_commit: vec!["4f1c9ae".into(), "8d2e07b".into()],
                     worktree: vec![".".into(), "../b".into()],
                     json: true,
                     ..Default::default()
@@ -1478,6 +1571,7 @@ mod tests {
                         number: 1,
                         worktree: "/w/a".into(),
                         copy: None,
+                        head: Some(sluice_seams::Rev::new("9a1b")),
                         id: Some(1),
                         ahead: vec![],
                         decided: Some(crate::Followed::Done(
@@ -1798,6 +1892,34 @@ mod tests {
         };
         assert_eq!(serde_json::from_str::<Request>(line).unwrap(), release);
         assert_eq!(serde_json::to_string(&release).unwrap(), line);
+    }
+
+    /// What the log says of a request holds no variable of its caller's
+    /// environment and no argument of its command.
+    #[test]
+    fn a_request_is_said_with_no_variable_and_no_argument() {
+        for (line, said) in [
+            (
+                r#"{"ask":"forge-check","folder":"/r","caller":{"GH_TOKEN":"hidden"}}"#,
+                r#"{"ask":"forge-check","folder":"/r"}"#,
+            ),
+            (
+                r#"{"ask":"overview","folder":"/r","caller":{"SESSION":"hidden"},"json":true}"#,
+                r#"{"ask":"overview","folder":"/r","json":true}"#,
+            ),
+            (
+                r#"{"ask":"exec","folder":"/r","run_env":{"A":"hidden"},"otel":{"service":"hidden"},"branch":"main","command":["make","KEY=hidden"],"worktree":"/r"}"#,
+                r#"{"ask":"exec","branch":"main","command":"make","folder":"/r","worktree":"/r"}"#,
+            ),
+            (
+                r#"{"ask":"exec","folder":"/r","branch":"main","command":["KEY=hidden make"],"worktree":"/r"}"#,
+                r#"{"ask":"exec","branch":"main","command":"not shown","folder":"/r","worktree":"/r"}"#,
+            ),
+        ] {
+            let request: Request = serde_json::from_str(line).unwrap();
+            let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+            assert_eq!(read(&request.said()), read(said));
+        }
     }
 
     /// A drain and an undrain read as their lines, and write back as the

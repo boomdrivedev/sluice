@@ -175,6 +175,12 @@ fn work(f: &Fakes, worktree: &str, agent: &str, changes: &[(&str, Option<&str>)]
     head
 }
 
+/// The commit that `worktree` holds, as a submit's line names it.
+fn commit(f: &Fakes, worktree: &str) -> String {
+    let session = f.seams().driver.session(worktree).unwrap();
+    format!("commit {}", session.head.short())
+}
+
 #[test]
 fn submit_waits_and_lands() {
     let f = setup();
@@ -197,7 +203,10 @@ fn submit_waits_and_lands() {
     assert_eq!(
         [&lines[..1], &lines[2..]].concat(),
         [
-            format!("submission 1 to {BRANCH} · nothing queued ahead"),
+            format!(
+                "submission 1 to {BRANCH} · nothing queued ahead · {}",
+                commit(&f, "unit/touches")
+            ),
             format!("testing {BRANCH} + #1 · 2 tasks to run, 0 replayed"),
             format!("passed · landed as {}", &tip.0[..7]),
         ]
@@ -483,7 +492,10 @@ fn submit_fails_and_names_the_combination() {
     let lines = outcome(&out);
     assert_eq!(
         lines[0],
-        format!("submission 2 to {BRANCH} · 1 queued ahead (#1)")
+        format!(
+            "submission 2 to {BRANCH} · 1 queued ahead (#1) · {}",
+            commit(&f, "unit/batch-review")
+        )
     );
     assert!(lines[1].starts_with(&format!("testing {BRANCH} + #1 + #2 · ")));
     assert_eq!(lines[2], "failed: tests:t-batch-cards");
@@ -704,7 +716,10 @@ fn a_flaky_failure_says_so() {
     let lines = outcome(&out);
     assert_eq!(
         lines[0],
-        format!("submission 2 to {BRANCH} · nothing queued ahead")
+        format!(
+            "submission 2 to {BRANCH} · nothing queued ahead · {}",
+            commit(&f, "unit/batch-review")
+        )
     );
     // The same combination as #1's: only this test of it is counted.
     assert_eq!(
@@ -920,10 +935,11 @@ fn a_conflict_exits_two_and_check_says_so_first() {
     assert_eq!(
         out,
         format!(
-            "submission 2 to {BRANCH} · 1 queued ahead (#1)\n\
+            "submission 2 to {BRANCH} · 1 queued ahead (#1) · {}\n\
              conflict: plugin/lib/plan.py\n  conflicts with #1 (crw-1-unit-1, unit/touches)\n\
              the agent working in unit/forecast merges or rebases onto {BRANCH} there and \
-             submits again\n"
+             submits again\n",
+            commit(&f, "unit/forecast")
         )
     );
 }
@@ -1186,6 +1202,32 @@ fn a_submission_whose_gate_requires_a_check_kept_out_of_ci_is_refused_with_exit_
     );
 }
 
+/// A submit whose own work changes a workflow, where the forge says that this
+/// computer may not, exits 2 with the file, why and the way. Where the forge
+/// says nothing, the submission that its landing sends back says the same.
+#[test]
+fn a_submit_that_changes_a_workflow_says_the_way_that_it_lands_by() {
+    let words = "this computer's access to the repository may not change workflows: open a pull \
+                 request and merge it at GitHub; Sluice takes the new main from there";
+    let changes = [(".github/workflows/ci.yml", Some("on: push"))];
+    let f = setup();
+    f.world.bars_workflows(Some(false));
+    work(&f, "unit/a", "agent", &changes);
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, CONFLICT);
+    assert_eq!(
+        out,
+        format!("refused: unit/a changes .github/workflows/ci.yml, and {words}\n")
+    );
+
+    let f = setup();
+    f.world.bars_workflows(None);
+    work(&f, "unit/a", "agent", &changes);
+    let (_, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert!(out.contains(words), "{out}");
+    assert!(!out.contains("submits again"), "{out}");
+}
+
 /// satisfies: settings-check, "Refused in the worktree": a submit whose tree
 /// requires checks no task gives exits 2 with the file and line, the gate,
 /// the entry and why of each, and says to take the branch in once the head
@@ -1264,6 +1306,35 @@ fn a_submit_refused_by_the_settings_check_names_the_entry() {
         one["worktree"] = "unit/a".into();
     }
     assert_eq!(error["settings"], serde_json::json!(each));
+}
+
+/// Where the system gives no home for the account that sluice runs as, a
+/// status warns of it, with a branch and without, as text and as JSON; and
+/// where it gives one, none does.
+#[test]
+fn a_status_says_that_the_system_gives_no_home_for_the_account() {
+    let f = setup();
+    let status = |why: Option<&str>, args: &[&str]| {
+        let host = support::FakeHost {
+            no_account_home: why.map(String::from),
+            ..support::FakeHost::new(f.world.clone(), 0)
+        };
+        let cli = Cli::try_parse_from([&["sluice", "status"], args].concat()).unwrap();
+        let (mut out, pause) = (Vec::new(), Rounds(Cell::new(0)));
+        let code = run(cli, f.seams(), &host, &(), &(), &f.clock, &pause, &mut out).unwrap();
+        assert_eq!(code, 0, "{args:?}");
+        String::from_utf8(out).unwrap()
+    };
+    const WHY: &str = "no record of the account";
+    for target in [&[][..], &[BRANCH]] {
+        let text = status(Some(WHY), target);
+        let warns = format!("warning: {WHY}");
+        assert!(text.lines().any(|l| l == warns), "{target:?}: {text}");
+        assert!(!status(None, target).contains(WHY));
+        let json = status(Some(WHY), &[target, &["--json"]].concat());
+        let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(doc["warnings"], serde_json::json!([WHY]), "{json}");
+    }
 }
 
 /// satisfies: settings-check, "At the submit", "As JSON", "What mends it" and
@@ -1360,11 +1431,12 @@ fn a_submission_the_runner_could_not_check_is_taken_with_a_warning() {
     assert_eq!(
         out,
         format!(
-            "submission 1 to {BRANCH} · nothing queued ahead\n\
+            "submission 1 to {BRANCH} · nothing queued ahead · {}\n\
              warning: could not check which of {BRANCH}'s required checks the task runner in \
              this worktree keeps out of CI, so the submission was taken unchecked: \
              [tests] toolchain exited 1: no devenv\n\
-             sluice wait 1 --branch {BRANCH} follows it\n"
+             sluice wait 1 --branch {BRANCH} follows it\n",
+            commit(&f, "unit/a")
         )
     );
 
@@ -1491,9 +1563,69 @@ fn a_conventional_subject_is_its_landings_first_line() {
 }
 
 /// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`:
-/// with no subject, a landing commit is named by its branch.
+/// with no subject, a submission is titled by the first line of its last
+/// commit, as its landing commit and its status then are. Asked again, it is
+/// the same submission, and a subject given is kept.
 #[test]
-fn with_no_subject_a_landing_is_named_by_its_branch() {
+fn with_no_subject_a_submission_is_titled_by_its_last_commit() {
+    let f = setup();
+    let first = f.world.work_saying(
+        &f.world.tip(BRANCH),
+        &[("tests/t_cards.py", Some("x"))],
+        "test: read a card",
+    );
+    let message = "Review the cards in one batch\n\nEach card alone took a minute.\n";
+    let changes = [("tests/t_cards.py", Some("y"))];
+    let head = f.world.work_saying(&first, &changes, message);
+    f.world.session("unit/review", "agent", &head);
+    let submit = ["submit", BRANCH, "--worktree", "unit/review", "--no-wait"];
+    for _ in 0..2 {
+        let (code, out) = sluice(&f, &submit);
+        assert_eq!(code, LANDED, "{out}");
+    }
+    let (_, status) = sluice(&f, &["status", BRANCH, "--json"]);
+    let submissions = json(&status)["submissions"].clone();
+    assert_eq!(
+        submissions.as_array().map(Vec::len),
+        Some(1),
+        "{submissions}"
+    );
+    assert_eq!(submissions[0]["subject"], "Review the cards in one batch");
+
+    let (code, out) = sluice(&f, &submit[..4]);
+    assert_eq!(code, LANDED, "{out}");
+    let m = landing_message(&f, 1);
+    let named = "chore(land): #1 Review the cards in one batch";
+    assert_eq!(m.lines().next(), Some(named));
+
+    f.world.session(
+        "unit/given",
+        "agent",
+        &f.world.work_saying(
+            &f.world.tip(BRANCH),
+            &[("tests/t_other.py", Some("x"))],
+            "test: another",
+        ),
+    );
+    let given = [
+        "submit",
+        BRANCH,
+        "--worktree",
+        "unit/given",
+        "--subject",
+        "Its own words",
+    ];
+    let (code, out) = sluice(&f, &given);
+    assert_eq!(code, LANDED, "{out}");
+    let m = landing_message(&f, 2);
+    assert_eq!(m.lines().next(), Some("chore(land): #2 Its own words"));
+}
+
+/// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`:
+/// with no subject and no first line of its last commit, a landing commit is
+/// named by its branch.
+#[test]
+fn with_no_subject_and_no_commits_line_a_landing_is_named_by_its_branch() {
     let f = setup();
     work(
         &f,
@@ -4212,6 +4344,202 @@ fn step_on_a_host_that_does_not_run_the_queue_says_elsewhere() {
     assert!(!led(&out), "{out}");
 }
 
+/// The fakes with `main` on `origin`, its gate trusting `box` alone and
+/// `more` the rest of its policy.
+fn trusts_box(more: &str) -> Fakes {
+    let f = Fakes::new();
+    let policy = format!(
+        "[tests]\nrunner = \"fake\"\n\n[branches.main]\nrequire = []\n\
+         trust = [\"box\"]\nremote = \"origin\"\n\
+         \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n{more}"
+    );
+    f.world.init("main", &[(POLICY_PATH, policy.as_str())]);
+    f
+}
+
+/// `sluice <args>` on host `b`, which signs as `signer`.
+fn sluice_signing(f: &Fakes, signer: Option<&str>, args: &[&str]) -> (i32, String) {
+    f.world.be_host("b");
+    let host = support::FakeHost {
+        peer: sluice_core::Peer {
+            name: "b".into(),
+            signer: signer.map(str::to_string),
+            ..sluice_core::Peer::default()
+        },
+        ..support::FakeHost::new(f.world.clone(), 0)
+    };
+    let cli = Cli::try_parse_from(std::iter::once("sluice").chain(args.iter().copied())).unwrap();
+    let mut out = Vec::new();
+    let code = settled(|| {
+        let pause = Rounds(Cell::new(0));
+        run(cli, f.seams(), &host, &(), &(), &f.clock, &pause, &mut out)
+    })
+    .unwrap();
+    (code, String::from_utf8(out).unwrap())
+}
+
+/// `unit/a`, cut from `main`.
+fn work_on_main(f: &Fakes) {
+    let head = f.world.work(&f.world.tip("main"), &[("a", Some("a"))]);
+    f.world.session("unit/a", "agent-a", &head);
+}
+
+/// signer-trust's "A computer that nobody trusts says so"
+/// (`a-run-counts-only-through-a-signer-the-gate-trusts@0a385e899361`): on a
+/// host whose signer `main` does not trust, while nobody leads `main`, the
+/// submission is taken, submit and status name the signer and each line that
+/// is missing, and a step says so and names no other host.
+#[test]
+fn a_signer_that_nobody_trusts_is_named_by_submit_status_and_step() {
+    let f = trusts_box("");
+    work_on_main(&f);
+    let lines = "[signers.new]\nssh = \"new ssh-ed25519 KEY-b\"\n";
+    let trust = "[branches.main]\ntrust = [\"box\", \"new\"]\n";
+    let says = |out: &str| {
+        assert!(out.contains("signs as new"), "{out}");
+        assert!(out.contains(lines), "{out}");
+        assert!(out.contains(trust), "{out}");
+        assert!(out.contains("straight to origin's main"), "{out}");
+        assert!(!out.contains("another host"), "{out}");
+    };
+
+    let submit = ["submit", "main", "--worktree", "unit/a", "--no-wait"];
+    let (code, out) = sluice_signing(&f, Some("new"), &submit);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("submission 1 to main"), "{out}");
+    says(&out);
+
+    let (code, out) = sluice_signing(&f, Some("new"), &["status", "main"]);
+    assert_eq!(code, 0, "{out}");
+    says(&out);
+    let row = out.lines().find(|l| l.contains("#1 ")).expect("its row");
+    assert!(
+        row.contains("waits for a computer that main trusts"),
+        "{row}"
+    );
+    let (_, out) = sluice_signing(&f, Some("new"), &["status", "main", "--json"]);
+    says(json(&out)["warnings"][0].as_str().unwrap());
+
+    let (code, out) = sluice_signing(&f, Some("new"), &["step", "main"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.starts_with("main: untrusted: "), "{out}");
+    says(&out);
+    let (_, out) = sluice_signing(&f, Some("new"), &["step", "main", "--json"]);
+    assert_eq!(json(&out)["outcome"], "untrusted", "{out}");
+    says(json(&out)["untrusted"].as_str().unwrap());
+}
+
+/// A submit asked again at the same head, because nothing happened, gives its
+/// submission back and says again whom `main` does not trust.
+#[test]
+fn a_submit_asked_again_names_the_signer_that_nobody_trusts_again() {
+    let f = trusts_box("");
+    work_on_main(&f);
+    let submit = ["submit", "main", "--worktree", "unit/a", "--no-wait"];
+    sluice_signing(&f, Some("new"), &submit);
+    let (code, out) = sluice_signing(&f, Some("new"), &submit);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("this head was submitted already"), "{out}");
+    assert_eq!(out.matches("signs as new").count(), 1, "{out}");
+    let json_too = [&submit[..], &["--json"]].concat();
+    let (_, out) = sluice_signing(&f, Some("new"), &json_too);
+    assert_eq!(json(&out)["already_submitted"], true, "{out}");
+    let said = json(&out)["warnings"][0].to_string();
+    assert!(said.contains("signs as new"), "{out}");
+}
+
+/// The trust goes after the submit: `main` trusted `box` when its work was
+/// queued, and its settings then trust `other` alone. Status and a wait that
+/// begins after that name the signer and the lines, under `--json` too.
+#[test]
+fn a_trust_lost_after_the_submit_is_named_by_status_and_wait() {
+    let f = trusts_box("");
+    f.world.be_host("b");
+    f.world.signs_as("box");
+    let (_, out) = sluice_signing(&f, Some("box"), &["step", "main"]);
+    assert!(!out.contains("untrusted"), "it leads: {out}");
+    work_on_main(&f);
+    let submit = ["submit", "main", "--worktree", "unit/a", "--no-wait"];
+    let (code, out) = sluice_signing(&f, Some("box"), &submit);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("signs as"), "trusted yet: {out}");
+    let policy = "[tests]\nrunner = \"fake\"\n\n[branches.main]\nrequire = []\n\
+                  trust = [\"other\"]\nremote = \"origin\"\n\
+                  \n[signers.other]\nssh = \"other ssh-ed25519 BBBB\"\n";
+    f.world.hand_commit("main", &[(POLICY_PATH, Some(policy))]);
+
+    let words = "This computer signs as box, which main does not trust";
+    let (code, out) = sluice_signing(&f, Some("box"), &["status", "main"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(words), "{out}");
+    let row = out.lines().find(|l| l.contains("#1 ")).expect("its row");
+    assert!(
+        row.contains("waits for a computer that main trusts"),
+        "{row}"
+    );
+    let wait = ["wait", "main", "--worktree", "unit/a", "--timeout", "3s"];
+    let (code, out) = sluice_signing(&f, Some("box"), &wait);
+    assert_eq!(code, sluice::WAITING, "{out}");
+    assert_eq!(out.matches(words).count(), 1, "{out}");
+    assert!(
+        out.contains("trust = [\"other\", \"box\"]"),
+        "the line to add: {out}"
+    );
+    // The document stands alone on stdout; stderr has the words.
+    let json_too = [&wait[..], &["--json"]].concat();
+    let mut out = String::new();
+    let err = stderr_said(|| out = sluice_signing(&f, Some("box"), &json_too).1);
+    assert_eq!(json(&out)["state"], "queued", "{out}");
+    assert_eq!(err.matches(words).count(), 1, "{err}");
+}
+
+/// Only what is missing is named: a table that the branch's trust does not
+/// list, a key that the table does not list, and no signer at all.
+#[test]
+fn only_what_is_missing_of_a_signer_is_named() {
+    let step = |f: &Fakes, signer| sluice_signing(f, signer, &["step", "main"]).1;
+
+    let f = trusts_box("\n[signers.new]\nssh = \"new ssh-ed25519 KEY-b\"\n");
+    let out = step(&f, Some("new"));
+    assert!(out.contains("trust = [\"box\", \"new\"]"), "{out}");
+    assert!(!out.contains("[signers.new]"), "{out}");
+
+    let f = trusts_box("");
+    f.world.be_host("b");
+    f.world.key_unlisted(true);
+    let out = step(&f, Some("box"));
+    let both = r#"ssh = "box ssh-ed25519 AAAA\nbox ssh-ed25519 KEY-b""#;
+    assert!(out.contains(both), "{out}");
+    assert!(!out.contains("trust = ["), "{out}");
+
+    let out = step(&trusts_box(""), None);
+    assert!(out.contains("signs as no one"), "{out}");
+    assert!(out.contains("[signing]"), "{out}");
+    assert!(!out.contains("another host"), "{out}");
+}
+
+/// Where host `a`, which `main` trusts, leads it, the submission goes on, so
+/// submit and status warn of nothing, and a step says what it said.
+#[test]
+fn a_real_lead_elsewhere_keeps_its_words() {
+    let f = trusts_box("");
+    f.world.be_host("a");
+    f.world.signs_as("box");
+    pool_lead(&f).step("main").unwrap();
+    work_on_main(&f);
+    let submit = ["submit", "main", "--worktree", "unit/a", "--no-wait"];
+    for args in [&submit[..], &["status", "main"]] {
+        let (code, out) = sluice_signing(&f, Some("new"), args);
+        assert_eq!(code, 0, "{out}");
+        assert!(!out.contains("signs as new"), "{out}");
+        assert!(!out.contains("that main trusts"), "{out}");
+    }
+    let (_, out) = sluice_signing(&f, Some("new"), &["step", "main"]);
+    let words =
+        "main: elsewhere: another host runs the branch's queue, and its lease has not passed";
+    assert!(out.lines().any(|l| l == words), "{out}");
+}
+
 // ---------------------------------------------------------------------------
 // sluice run, a follower of the host process
 // ---------------------------------------------------------------------------
@@ -6829,6 +7157,11 @@ fn setup_releasing() -> Fakes {
 }
 
 fn release(f: &Fakes, args: &[&str]) -> (i32, String) {
+    release_on(f, &support::FakeHost::new(f.world.clone(), 0), args)
+}
+
+/// `sluice release` with `args` on `host`.
+fn release_on(f: &Fakes, host: &support::FakeHost, args: &[&str]) -> (i32, String) {
     let cli = Cli::try_parse_from(
         ["sluice", "release"]
             .into_iter()
@@ -6836,11 +7169,10 @@ fn release(f: &Fakes, args: &[&str]) -> (i32, String) {
     )
     .unwrap();
     let mut out = Vec::new();
-    let host = support::FakeHost::new(f.world.clone(), 0);
     let code = run(
         cli,
         f.seams(),
-        &host,
+        host,
         &(),
         &(),
         &f.clock,
@@ -6849,6 +7181,55 @@ fn release(f: &Fakes, args: &[&str]) -> (i32, String) {
     )
     .unwrap();
     (code, String::from_utf8(out).unwrap())
+}
+
+/// A process that a person started by hand in the worktree is named after
+/// the answer, whether the release freed the worktree, had nothing to run or
+/// accepted a failure; under `--json` the document is as it was.
+#[test]
+fn a_release_names_what_a_person_still_runs_in_the_worktree() {
+    let f = setup_releasing();
+    let mut host = support::FakeHost::new(f.world.clone(), 0);
+    host.standing = [(4101, "node"), (4102, "vim")]
+        .map(|(pid, program)| sluice::runs::left::Running {
+            pid,
+            start: 1,
+            program: program.into(),
+        })
+        .to_vec();
+    // It tells nobody to end what they did not start.
+    let still =
+        "still running in unit/a, started by no run that sluice knows: 4101 node, 4102 vim. They \
+                 may be a person's, another agent's or your own helpers: end only what you \
+                 started yourself, and leave the worktree in place while the others run\n";
+    let args = ["--worktree", "unit/a"];
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("p2"))],
+    );
+    exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    let (code, out) = release_on(&f, &host, &args);
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        format!(
+            "released unit/a: its runs ended, the release command run, its ports free\n{still}"
+        )
+    );
+    exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    let (code, out) = release_on(&f, &host, &["--worktree", "unit/a", "--accept-failure"]);
+    assert_eq!(code, 0);
+    assert!(out.ends_with(still), "{out}");
+    let (code, out) = release_on(&f, &host, &["--worktree", "unit/a", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        json(&out),
+        serde_json::json!({"worktree": "unit/a", "released": true})
+    );
+    let (_, out) = release(&f, &args);
+    assert!(!out.contains("still running"), "{out}");
 }
 
 /// `a-release-command-runs-under-its-checks-executor-and-may-run-again`:
@@ -8047,10 +8428,12 @@ impl sluice::PullRequests for Pull7 {
         _: &str,
         subject: Option<&str>,
         _: i64,
+        _: Option<&str>,
     ) -> anyhow::Result<Result<sluice::Opened, sluice_core::SubmitRefusal>> {
         self.subjects.borrow_mut().push(subject.map(String::from));
         Ok(Ok(sluice::Opened {
             number: 7,
+            head: sluice_seams::Rev::new("4f1c9ae"),
             said: "opened #7".into(),
             copy: None,
             submission: None,
@@ -8124,7 +8507,8 @@ fn pulls_setup() -> Fakes {
     f
 }
 
-/// `sluice <args>` over the fakes, its pull requests from `pulls`.
+/// `sluice <args>` over the fakes, its pull requests from `pulls`, on a host
+/// that signs as `a`, which [`pulls_setup`] trusts.
 fn sluice_pulls(
     f: &Fakes,
     pulls: &dyn sluice::PullRequests,
@@ -8133,7 +8517,13 @@ fn sluice_pulls(
 ) -> (i32, String) {
     let cli = Cli::try_parse_from(std::iter::once("sluice").chain(args.iter().copied())).unwrap();
     let mut out = Vec::new();
-    let host = support::FakeHost::new(f.world.clone(), 0);
+    let host = support::FakeHost {
+        peer: sluice_core::Peer {
+            signer: Some("a".into()),
+            ..sluice_core::Peer::default()
+        },
+        ..support::FakeHost::new(f.world.clone(), 0)
+    };
     let code =
         settled(|| run(cli, f.seams(), &host, &(), pulls, &f.clock, pause, &mut out)).unwrap();
     (code, String::from_utf8(out).unwrap())
@@ -9642,12 +10032,15 @@ fn a_group_is_numbered_in_the_order_given() {
     assert_eq!(
         out,
         format!(
-            "submission 1 to {BRANCH} from unit/b1 · nothing queued ahead\n\
+            "submission 1 to {BRANCH} from unit/b1 · nothing queued ahead · {}\n\
              sluice wait 1 --branch {BRANCH} follows it\n\
-             submission 2 to {BRANCH} from unit/b2 · 1 queued ahead (#1)\n\
+             submission 2 to {BRANCH} from unit/b2 · 1 queued ahead (#1) · {}\n\
              sluice wait 2 --branch {BRANCH} follows it\n\
-             submission 3 to {BRANCH} from unit/b3 · 2 queued ahead (#1, #2)\n\
-             sluice wait 3 --branch {BRANCH} follows it\n"
+             submission 3 to {BRANCH} from unit/b3 · 2 queued ahead (#1, #2) · {}\n\
+             sluice wait 3 --branch {BRANCH} follows it\n",
+            commit(&f, "unit/b1"),
+            commit(&f, "unit/b2"),
+            commit(&f, "unit/b3")
         )
     );
     assert!(f.world.started().is_empty(), "submitting runs nothing");
@@ -9661,8 +10054,9 @@ fn a_group_is_numbered_in_the_order_given() {
     assert_eq!(
         out,
         format!(
-            "submission 4 to {BRANCH} · 3 queued ahead (#1, #2, #3)\n\
-             sluice wait 4 --branch {BRANCH} follows it\n"
+            "submission 4 to {BRANCH} · 3 queued ahead (#1, #2, #3) · {}\n\
+             sluice wait 4 --branch {BRANCH} follows it\n",
+            commit(&f, "unit/b4")
         )
     );
 
@@ -9840,9 +10234,139 @@ fn head_takes_only_a_branch_sluice_lands_on() {
     assert!(queued(&f).is_empty());
 }
 
+/// A submit for a commit that is not the head is refused, exit 2, in words
+/// and under `--json`: both commits named whole, the same submit proposed
+/// without the old one, and the live submission left as it was. `--status`
+/// says the same. The commit that is the head is taken, shortened too, and the
+/// answer names it.
+#[test]
+fn a_submit_for_another_commit_is_refused_and_names_both() {
+    let f = setup();
+    f.world.hold_runs(true);
+    let seen = work(&f, "unit/a", "agent", &[("plugin/a", Some("a"))]);
+    let submit = |rest: &[&str]| {
+        let args = ["submit", BRANCH, "--worktree", "unit/a", "--no-wait"];
+        sluice(&f, &[&args[..], rest].concat())
+    };
+    let (code, out) = submit(&["--match-head-commit", &seen.0[..9]]);
+    assert_eq!(code, 0, "{out}");
+    let at = seen.short();
+    assert!(out.contains(&format!(" · commit {at}\n")), "{out}");
+
+    let head = f.world.work(&seen, &[("plugin/a", Some("b"))]);
+    f.world.session("unit/a", "agent", &head);
+    let written = f.world.events().len();
+    let (code, out) = submit(&["--match-head-commit", seen.as_str()]);
+    assert_eq!(code, CONFLICT, "{out}");
+    let words =
+        format!("this submit is for commit {seen}, and the head of unit/a is commit {head}");
+    assert_eq!(out, format!("refused: {words}\n"));
+    for rest in [&["--json"][..], &["--json", "--status"]] {
+        let (code, out) = submit(&[rest, &["--match-head-commit", seen.as_str()]].concat());
+        assert_eq!(code, CONFLICT, "{out}");
+        assert_eq!(
+            json(&out),
+            serde_json::json!({ "error": {
+                "kind": "refused", "message": words,
+                "next": [format!("sluice submit {BRANCH}")],
+                "heads": [{
+                    "given": seen, "expected_revision": seen, "head_revision": head,
+                }],
+            }})
+        );
+    }
+    assert_eq!(f.world.events().len(), written, "none wrote a thing");
+    let subs = queued(&f);
+    assert_eq!(subs.len(), 1, "{subs:?}");
+    assert_eq!(subs[0]["head"], seen.as_str());
+
+    let (code, out) = submit(&["--json", "--match-head-commit", head.as_str()]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(json(&out)["head_revision"], head.as_str(), "{out}");
+}
+
+/// A shortened commit that none begins with has no whole one to name, and the
+/// refusal proposes no submit. A branch named proposes its own submit.
+#[test]
+fn a_refusal_of_another_commit_proposes_what_can_be_done() {
+    let f = setup();
+    let w = work(&f, "unit/a", "agent", &[("plugin/w", Some("w"))]);
+    f.world.set_branch("bolt/w", &w);
+    let args = ["submit", BRANCH, "--head", "bolt/w", "--json"];
+    let submit = |given: &str| {
+        let (code, out) = sluice(&f, &[&args[..], &["--match-head-commit", given]].concat());
+        assert_eq!(code, CONFLICT, "{out}");
+        json(&out)["error"].clone()
+    };
+    let error = submit("000000000000");
+    assert_eq!(error["next"], serde_json::json!([]), "{error}");
+    assert!(error["heads"][0]["expected_revision"].is_null(), "{error}");
+    let said =
+        format!("no commit here begins with 000000000000, and the head of bolt/w is commit {w}");
+    assert_eq!(error["message"], said.as_str());
+    let error = submit(f.world.tip(BRANCH).as_str());
+    let again = format!("sluice submit {BRANCH} --head bolt/w");
+    assert_eq!(error["next"], serde_json::json!([again]), "{error}");
+}
+
+/// Several worktrees have a commit each, in their order: the one that is at
+/// another refuses the act, and is the one named.
+#[test]
+fn a_group_for_another_commit_is_refused_whole() {
+    let f = setup();
+    let a = work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
+    let b = work(&f, "unit/b", "agent-b", &[("plugin/b", Some("b"))]);
+    let of = |first: &Rev, second: &Rev| {
+        let (first, second) = (first.as_str(), second.as_str());
+        let commits = ["--match-head-commit", first, "--match-head-commit", second];
+        submit_group(
+            &f,
+            &["unit/a", "unit/b"],
+            &[&["--no-wait", "--json"][..], &commits].concat(),
+        )
+    };
+    let (code, out) = of(&a, &a);
+    assert_eq!(code, CONFLICT, "{out}");
+    let error = &json(&out)["error"];
+    assert_eq!(error["worktrees"], serde_json::json!(["unit/b"]), "{error}");
+    assert_eq!(
+        error["heads"],
+        serde_json::json!([{
+            "given": a, "expected_revision": a, "head_revision": b, "worktree": "unit/b",
+        }])
+    );
+    let again = format!("sluice submit {BRANCH} --worktree unit/a --worktree unit/b");
+    assert_eq!(error["next"], serde_json::json!([again]));
+    assert!(queued(&f).is_empty());
+    let (code, out) = of(&a, &b);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(queued(&f).len(), 2);
+}
+
+/// A commit that is not given by its id, and commits that are not one for
+/// each head, are command lines that sluice can not read: nothing is
+/// submitted for a commit that nobody named.
+#[test]
+fn a_commit_is_given_by_its_id_once_for_each_head() {
+    for given in ["HEAD", "main", "", "4f1", "4f1c9ae^", " 4f1c9ae"] {
+        let args = ["sluice", "submit", BRANCH, "--match-head-commit", given];
+        assert!(Cli::try_parse_from(args).is_err(), "{given:?} read");
+    }
+    let f = setup();
+    let a = work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
+    work(&f, "unit/b", "agent-b", &[("plugin/b", Some("b"))]);
+    let named = ["--match-head-commit", a.as_str()];
+    let (code, out) = submit_group(&f, &["unit/a", "unit/b"], &named);
+    assert_eq!(code, sluice::USAGE, "{out}");
+    assert!(out.contains("given 1 times for 2 heads"), "{out}");
+    let (code, out) = submit_group(&f, &["unit/a"], &[named, named].concat());
+    assert_eq!(code, sluice::USAGE, "{out}");
+    assert!(queued(&f).is_empty());
+}
+
 /// `a-submission-by-name-is-the-branchs-own-work`: a branch submitted by
 /// name is said by its name, `submission <n> to <target> from <branch> ·
-/// <ahead>`, and under `--no-wait --json` answered as any submit that does
+/// <ahead> · commit <commit>`, and under `--no-wait --json` answered as any submit that does
 /// not wait; its head is the branch's revision and its record names no
 /// worktree and no session.
 #[test]
@@ -9857,8 +10381,9 @@ fn head_takes_a_branch_by_name_and_says_it() {
     assert_eq!(
         out,
         format!(
-            "submission 1 to {BRANCH} from bolt/w · nothing queued ahead\n\
-             sluice wait 1 --branch {BRANCH} follows it\n"
+            "submission 1 to {BRANCH} from bolt/w · nothing queued ahead · commit {}\n\
+             sluice wait 1 --branch {BRANCH} follows it\n",
+            w.short()
         )
     );
     let v = f.world.work(&w, &[("plugin/v", Some("v"))]);
@@ -10611,7 +11136,7 @@ fn submit_from_a_bolt_says_how_its_copy_stands() {
     assert_eq!(
         out,
         format!(
-            "submission 2 to main · nothing queued ahead\n\
+            "submission 2 to main · nothing queued ahead · commit {l}\n\
              this host's {BRANCH} is at {m}, behind origin's {l}; submitted {l}\n\
              sluice wait 2 --branch main follows it\n"
         )
@@ -10641,9 +11166,12 @@ fn submit_from_a_bolt_says_how_its_copy_stands() {
     let (_, out) = sluice(&f, &["submit", "main", "--worktree", BRANCH, "--no-wait"]);
     assert_eq!(
         out,
-        "submission 2 to main · nothing queued ahead\n\
-         this head was submitted already: this is its submission, and nothing new was queued\n\
-         sluice wait 2 --branch main follows it\n"
+        format!(
+            "submission 2 to main · nothing queued ahead · commit {}\n\
+             this head was submitted already: this is its submission, and nothing new was queued\n\
+             sluice wait 2 --branch main follows it\n",
+            landing.short()
+        )
     );
     let (_, out) = sluice(
         &f,
@@ -11423,6 +11951,53 @@ fn status_and_wait_say_a_combination_waits_for_a_host_whose_engine_answers() {
     assert_eq!(json(&out)["waiting"], serde_json::json!([]));
 }
 
+/// `a-check-never-reaches-a-credential-of-its-host`: where the one host cannot
+/// keep its credentials from a check, a waiting submit, a wait and a wait on
+/// several worktrees say so and exit 6, with the work still in the queue,
+/// also for work that waits behind it. Once the host is mended the same wait
+/// lands it.
+#[test]
+fn a_wait_that_no_host_can_end_says_so_and_exits_6() {
+    let why = "this computer cannot keep its credentials from the checks, so it runs none";
+    let f = setup();
+    f.world.unheld(Some(why));
+    let head = work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
+    let said =
+        format!("held: no host can run its tests as its policy asks, and no wait ends that: this-host: {why}");
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, sluice::REFUSED, "{out}");
+    let end: Vec<&str> = out.lines().rev().take(2).collect();
+    let next = "submission 1 stays in the queue: sluice wait 1 follows it once a host can, \
+                and sluice withdraw 1 takes it out";
+    assert_eq!(end, [next, &said], "{out}");
+
+    let (code, out) = sluice(&f, &["wait", "1", "--json"]);
+    assert_eq!(code, sluice::REFUSED, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["state"], "testing", "{doc}");
+    assert_eq!(doc["head"], head.0, "{doc}");
+    assert_eq!(doc["waiting"], serde_json::json!({ "this-host": why }));
+
+    work(&f, "unit/b", "agent-b", &[("plugin/b", Some("b"))]);
+    work(&f, "unit/c", "agent-c", &[("plugin/c", Some("c"))]);
+    let several = [
+        "submit",
+        BRANCH,
+        "--worktree",
+        "unit/b",
+        "--worktree",
+        "unit/c",
+    ];
+    let (code, out) = sluice(&f, &several);
+    assert_eq!(code, sluice::REFUSED, "{out}");
+    assert_eq!(out.matches(&said).count(), 1, "{out}");
+    assert!(out.contains("still waiting: sluice wait 3"), "{out}");
+
+    f.world.unheld(None);
+    let (code, out) = sluice(&f, &["wait", "3"]);
+    assert_eq!(code, LANDED, "{out}");
+}
+
 /// `a-number-two-branches-hold-names-neither-alone`: a number more than one
 /// branch holds names none of them alone; a lookup by it is refused naming
 /// each, and `wait`, `status`, `amend` and `withdraw` take `--branch` to
@@ -12069,8 +12644,11 @@ mod number_on_two_branches {
         assert_eq!(code, 0, "{out}");
         assert_eq!(
             out,
-            "submission 27 to bolt/a · 1 queued ahead (#26)\n\
-             sluice wait 27 --branch bolt/a follows it\n"
+            format!(
+                "submission 27 to bolt/a · 1 queued ahead (#26) · commit {}\n\
+                 sluice wait 27 --branch bolt/a follows it\n",
+                head.short()
+            )
         );
 
         let wait: Vec<&str> = v["wait"].as_str().unwrap().split(' ').skip(1).collect();
@@ -15143,8 +15721,12 @@ fn a_take_that_conflicts_is_its_branchs_own_work() {
 /// `bolt/x`, made from `main`, lands work of its own, and a landing on
 /// `main` is taken into it, under test. `sluice submit main --head bolt/x`
 /// exits 2 naming the take and when a submission of `bolt/x` is taken;
-/// with `--json`, the error document gives a wait on the take and the
-/// branch's status as the way on. Nothing is queued on `main`.
+/// with `--json`, the error document is the one that the site shows, with a
+/// wait on the take and the branch's status as the way on, and the take in
+/// `takes`, its state the word that the status gives it. A submit from a
+/// worktree on `bolt/x` prints the same document, and one of several
+/// worktrees names in `takes` the worktree too. A refusal of another sort
+/// has no `takes`. Nothing is queued on `main`.
 #[test]
 fn a_submit_while_its_take_is_open_names_the_take() {
     let f = bolts(false);
@@ -15182,15 +15764,63 @@ fn a_submit_while_its_take_is_open_names_the_take() {
     assert_eq!(out, format!("refused: {line}\n"));
     let (code, out) = sluice(&f, &["submit", "main", "--head", "bolt/x", "--json"]);
     assert_eq!(code, CONFLICT, "{out}");
+    let refused = json(&out);
     assert_eq!(
-        json(&out),
+        refused,
         serde_json::json!({"error": {
             "kind": "refused",
             "message": line,
             "next": [format!("sluice wait {id} --branch bolt/x"), "sluice status bolt/x"],
+            "takes": [{ "number": id, "state": take["state"] }],
         }}),
         "{out}"
     );
+    let example = format!(
+        "{}/tests/docs/submit/take_open.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let example = std::fs::read_to_string(example)
+        .unwrap()
+        .replace("#5", &format!("#{id}"))
+        .replace("wait 5", &format!("wait {id}"))
+        .replace("\"number\": 5", &format!("\"number\": {id}"));
+    assert_eq!(refused, json(&example), "the site's example");
+
+    let head = f
+        .world
+        .work(&f.world.tip("bolt/x"), &[("src/more.rs", Some("bolt"))]);
+    f.world.session("bolt/x", "agent-x", &head);
+    let (code, out) = sluice(&f, &["submit", "main", "--worktree", "bolt/x", "--json"]);
+    assert_eq!(code, CONFLICT, "{out}");
+    assert_eq!(json(&out), refused, "from a worktree on it: {out}");
+    let head = f.world.work(&f.world.tip("main"), &[("c.txt", Some("c"))]);
+    f.world.session("unit/c", "agent-c", &head);
+    let both = [
+        "submit",
+        "main",
+        "--worktree",
+        "unit/c",
+        "--worktree",
+        "bolt/x",
+        "--json",
+    ];
+    let (code, out) = sluice(&f, &both);
+    assert_eq!(code, CONFLICT, "{out}");
+    let error = &json(&out)["error"];
+    assert_eq!(error["worktrees"], serde_json::json!(["bolt/x"]), "{out}");
+    assert_eq!(
+        error["takes"],
+        serde_json::json!([{ "number": id, "state": "testing", "worktree": "bolt/x" }]),
+        "{out}"
+    );
+
+    let other = ["submit", "main", "--head", "bolt/none", "--json"];
+    let (code, out) = sluice(&f, &other);
+    assert_eq!(code, CONFLICT, "{out}");
+    let error = &json(&out)["error"];
+    assert_eq!(error["kind"], "refused", "{out}");
+    assert!(error.get("takes").is_none(), "{out}");
+
     let (code, out) = sluice(&f, &["status", "main", "--all", "--json"]);
     assert_eq!(code, 0, "{out}");
     let queued = json(&out)["submissions"]
@@ -15345,9 +15975,11 @@ fn a_branch_by_name_is_submitted_at_its_remotes_revision() {
 
     let (code, said) = sluice(&f, &["submit", "main", "--head", "bolt/x", "--no-wait"]);
     assert_eq!(code, 0, "{said}");
+    let at = remote.short();
+    let to = format!(" to main from bolt/x · nothing queued ahead · commit {at}\n");
     let line = said
         .strip_prefix("submission ")
-        .and_then(|l| l.split_once(" to main from bolt/x · nothing queued ahead\n"))
+        .and_then(|l| l.split_once(to.as_str()))
         .filter(|(n, rest)| *rest == format!("sluice wait {n} --branch main follows it\n"));
     let id: u64 = line.and_then(|(n, _)| n.parse().ok()).expect(&said);
     assert!(!said.contains("this host's"), "{said}");
@@ -16135,6 +16767,109 @@ fn a_submit_to_a_branch_with_no_push_is_warned() {
             "{default} {branch} {to}: {out}"
         );
         assert_eq!(out.contains("[cache]"), warned, "{out}");
+    }
+}
+
+/// What a branch whose policy asks for approvals that nothing reads says, with
+/// the policy's line and the way out.
+fn asks_for_what_nothing_reads(branch: &str, line: usize) -> String {
+    format!(
+        "nothing reads approvals yet, so nothing can land here: {branch}'s policy is \"manual\" \
+         (.config/sluice.toml line {line}); set policy = \"auto\" there: no queue can land the \
+         mend; whoever keeps this repository moves {branch} to the mend past the queue: sluice \
+         protect --remove && git update-ref refs/heads/{branch} <commit> && sluice protect"
+    )
+}
+
+/// satisfies: branch-gate, "A submission that nothing could approve": a submit
+/// to a manual branch where nothing reads approvals exits 2 with why, the
+/// branch, the policy's line and the way out, and queues nothing. Where they
+/// are read, it is taken.
+#[test]
+fn a_submit_to_a_manual_branch_is_refused_where_nothing_reads_approvals() {
+    let manual = format!("{POLICY}policy = \"manual\"\n");
+    let f = Fakes::new();
+    f.world
+        .init(BRANCH, &[(POLICY_PATH, &manual), ("lib", "1")]);
+    f.approvals.unbound();
+    work(&f, "unit/a", "agent", &[("lib", Some("2"))]);
+    let submit = ["submit", BRANCH, "--worktree", "unit/a", "--no-wait"];
+    let why = asks_for_what_nothing_reads(BRANCH, 5);
+    let (code, out) = sluice(&f, &submit);
+    assert_eq!((code, out), (CONFLICT, format!("refused: {why}\n")));
+
+    let (code, out) = sluice(&f, &[&submit[..], &["--json"]].concat());
+    assert_eq!(code, CONFLICT, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["error"]["kind"], "refused");
+    assert_eq!(v["error"]["message"], why);
+    let (_, status) = sluice(&f, &["status", BRANCH, "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(v["submissions"], serde_json::json!([]), "{status}");
+
+    let f = Fakes::new();
+    f.world
+        .init(BRANCH, &[(POLICY_PATH, &manual), ("lib", "1")]);
+    work(&f, "unit/a", "agent", &[("lib", Some("2"))]);
+    let (code, out) = sluice(&f, &submit);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("nothing reads approvals"), "{out}");
+}
+
+/// satisfies: branch-gate, "The status of a branch that nothing can land on":
+/// the status of a manual branch warns where nothing reads approvals, with
+/// nothing submitted to it. That of an auto branch beside it, and of a manual
+/// one whose approvals are read, says nothing.
+#[test]
+fn the_status_of_a_manual_branch_says_that_nothing_reads_approvals() {
+    let policy = "[branches.main]\nrequire = [\"#gate\"]\npolicy = \"manual\"\n\n\
+                  [branches.x]\nrequire = [\"#gate\"]\n";
+    let why = asks_for_what_nothing_reads("main", 3);
+    for (reads, branch, warned) in [
+        (false, "main", true),
+        (false, "x", false),
+        (true, "main", false),
+    ] {
+        let f = Fakes::new();
+        f.world.init(branch, &[(POLICY_PATH, policy)]);
+        if !reads {
+            f.approvals.unbound();
+        }
+        let (code, out) = sluice(&f, &["status", branch]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(
+            out.contains(&format!("warning: {why}\n")),
+            warned,
+            "{reads} {branch}: {out}"
+        );
+        assert_eq!(out.contains("nothing reads approvals"), warned, "{out}");
+        let (_, status) = sluice(&f, &["status", branch, "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&status).unwrap();
+        let said = v["warnings"].as_array().unwrap();
+        assert_eq!(said.contains(&why.clone().into()), warned, "{status}");
+    }
+}
+
+/// satisfies: settings-check, "A gate that asks for approvals nothing reads":
+/// work whose policy sets another branch to manual is warned of that table and
+/// its line, and lands all the same. Nothing is said where approvals are read.
+#[test]
+fn work_whose_policy_sets_a_branch_to_manual_is_warned_and_lands() {
+    let sets = format!("{POLICY}\n[branches.\"release/*\"]\npolicy = \"manual\"\n");
+    let warning = "warning: nothing reads approvals yet, so nothing can land here: release/*'s \
+                   policy is \"manual\" (.config/sluice.toml line 7)\n";
+    for reads in [false, true] {
+        let f = setup();
+        if !reads {
+            f.approvals.unbound();
+        }
+        work(&f, "unit/a", "agent", &[(POLICY_PATH, Some(&sets))]);
+        let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out.contains(warning), !reads, "{out}");
+        assert_eq!(out.contains("nothing reads approvals"), !reads, "{out}");
+        let (_, status) = sluice(&f, &["status", BRANCH]);
+        assert!(!status.contains("nothing reads approvals"), "{status}");
     }
 }
 

@@ -191,6 +191,18 @@ the person who keeps the host to install what they name:
 testing feature/x + #12 · 3m10s of 30m · waiting for a host that can run its tests as its policy asks: build-box: this computer cannot keep its credentials from the checks, so it runs none: `bwrap` is missing from sluice's PATH; the system's package `bubblewrap` installs it, and sluice's NixOS module does
 ```
 
+Where that host is the only one that may run the tests, no waiting helps:
+the wait ends with exit `6`, and the submission stays in the queue and
+lands once the host is mended. Don't submit it again:
+
+```
+held: no host can run its tests as its policy asks, and no wait ends that: build-box: this computer cannot keep its credentials from the checks, so it runs none: …
+submission 12 stays in the queue: sluice wait 12 follows it once a host can, and sluice withdraw 12 takes it out
+```
+
+So does a wait on a limit that the only host cannot hold. A host that is
+full or whose container engine does not answer is waited for.
+
 When no host takes it before the branch's `timeout`, the combination is not
 passed, and each test says why:
 

@@ -383,6 +383,427 @@ fn a_release_ends_what_is_left_of_a_group_whose_first_process_ended() {
     });
 }
 
+/// The server whose number the file holds, a test's own, ended with the
+/// value, so a test that fails leaves none.
+struct Server(PathBuf);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if self.0.exists() {
+            let _ = kill(
+                Pid::from_raw(number(&self.0)),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+    }
+}
+
+/// `sh`'s words that run what follows them in a session of its own.
+const IN_A_SESSION: &str = match cfg!(target_os = "macos") {
+    true => "/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV'",
+    false => "setsid",
+};
+
+/// `sh`'s words that start the server `serves` in a session of its own,
+/// write its number to `pid`, and end well once sluice has written the
+/// server down in `kept`, leaving it running.
+fn leaves_a_server(serves: &str, pid: &str, kept: &str) -> String {
+    format!(
+        "{IN_A_SESSION} {serves} & p=$!; echo $p > \"{pid}.part\" && mv \"{pid}.part\" \"{pid}\"; \
+         until [ -s \"{kept}/$p\" ]; do sleep 0.1; done"
+    )
+}
+
+/// Wait until no process has the group `pgid`: a process that ended is
+/// there until the system reaps it.
+fn until_group_gone(pgid: i32) {
+    while !group_gone(pgid) {
+        std::thread::yield_now();
+    }
+}
+
+/// The process `pid` has ended, as a release that has returned left it: the
+/// release returns once it reads so, by this same read, and waits for no
+/// parent to reap it. So one that the release passed over fails the test at
+/// once, with no wait.
+fn assert_ended(pid: i32) {
+    assert_eq!(
+        sluice::protect::started(pid),
+        None,
+        "the release left the process {pid} running"
+    );
+}
+
+/// A preview's command that ends well and leaves a server behind in a
+/// session of its own: the server runs until the release, which ends it
+/// (`a-release-ends-everything-started-in-its-place@982f76710ebc`).
+#[test]
+fn a_previews_release_ends_a_server_in_a_session_of_its_own() {
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-server");
+        let place = dir.join("place");
+        std::fs::create_dir_all(&place).unwrap();
+        let r = runs(&kit, &dir);
+        let named = place.join("server");
+        let left = Server(named.clone());
+        let kept = r.dir("p1").join("left");
+        let mut req = request(
+            &place,
+            &leaves_a_server("sleep 300", "server", &kept.display().to_string()),
+            Some(60),
+        );
+        // Its own: a release ends what has its preview's mark on the whole
+        // host, another test's that runs beside it too.
+        req.env.insert("SLUICE_PREVIEW".into(), "a-server".into());
+        req.release = Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "echo > released".into(),
+        ]);
+        r.start("p1", &req, unroomed()).unwrap();
+        let e = finished(&r, "p1");
+        assert!(e.passed(), "{e:?}");
+        let server = number(&named);
+        assert!(!group_gone(server), "the server ended with its command");
+        r.release_keeping("p1").unwrap();
+        assert_ended(server);
+        assert!(place.join("released").exists(), "the release command ran");
+        // Its number is let go: nothing of the test's is ended by it.
+        std::fs::remove_file(&named).unwrap();
+        drop(left);
+        r.remove("p1").unwrap();
+    });
+}
+
+/// The variable that has [`a_later_server_serves`] serve, the file that it
+/// writes its number to.
+const SERVES: &str = "SLUICE_TEST_SERVES";
+
+/// The later server of the test after it, in a process of its own: this
+/// test's program, whose environment every host shows, as macOS does not
+/// show that of its own programs. In any other run it has nothing to do.
+#[test]
+fn a_later_server_serves() {
+    let Some(named) = std::env::var_os(SERVES).map(PathBuf::from) else {
+        return;
+    };
+    let part = named.with_extension("part");
+    std::fs::write(&part, std::process::id().to_string()).unwrap();
+    std::fs::rename(&part, &named).unwrap();
+    loop {
+        std::thread::park();
+    }
+}
+
+/// The run `run` of `r` in `place`, its command having ended well, and the
+/// server that its first server started after that, in a session of its own.
+/// The first has ended too. So no group that sluice wrote down holds the later
+/// one, and it descends from nothing of the run: its mark alone tells it, the
+/// preview's `preview`, or the one that sluice gives any other run. Its
+/// environment can be read on every host.
+fn leaves_a_later_server(r: &Runs, run: &str, place: &Path, preview: Option<&str>) -> Server {
+    std::fs::create_dir_all(place).unwrap();
+    std::fs::write(
+        place.join("serve"),
+        format!(
+            "until [ -e go ]; do sleep 0.1; done\n\
+             {IN_A_SESSION} \"$PROGRAM\" --exact processes::a_later_server_serves \
+             >/dev/null 2>&1 &\n\
+             until [ -s later ]; do sleep 0.1; done\n"
+        ),
+    )
+    .unwrap();
+    let (first, later) = (place.join("server"), place.join("later"));
+    let (one, two) = (Server(first.clone()), Server(later.clone()));
+    let kept = r.dir(run).join("left");
+    let mut req = request(
+        place,
+        &leaves_a_server("/bin/sh serve", "server", &kept.display().to_string()),
+        Some(60),
+    );
+    let program = std::env::current_exe().unwrap();
+    let preview = preview.map(|id| ("SLUICE_PREVIEW", id.to_string()));
+    let given = [
+        ("PROGRAM", program.display().to_string()),
+        (SERVES, later.display().to_string()),
+    ];
+    for (name, value) in given.into_iter().chain(preview) {
+        req.env.insert(name.into(), value);
+    }
+    r.start(run, &req, unroomed()).unwrap();
+    let e = finished(r, run);
+    assert!(e.passed(), "{e:?}");
+    std::fs::write(place.join("go"), "").unwrap();
+    until_group_gone(number(&first));
+    // Its number is let go: nothing of the test's is ended by it.
+    std::fs::remove_file(&first).unwrap();
+    drop(one);
+    let second = number(&later);
+    assert!(!group_gone(second), "it leads a group of its own");
+    assert!(
+        !kept.join(second.to_string()).exists(),
+        "it is written down"
+    );
+    two
+}
+
+/// A server that a preview's server started once the preview's command had
+/// ended is told by its mark alone, and the release ends it.
+#[test]
+fn a_previews_release_ends_a_later_server_by_its_mark_alone() {
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-later-server");
+        let r = runs(&kit, &dir);
+        let left = leaves_a_later_server(&r, "p1", &dir.join("place"), Some("a-later-server"));
+        r.release_keeping("p1").unwrap();
+        assert_ended(number(&left.0));
+        // Its number is let go: nothing of the test's is ended by it.
+        std::fs::remove_file(&left.0).unwrap();
+        r.remove("p1").unwrap();
+    });
+}
+
+/// On macOS a candidate's check and an agent's command in its worktree each
+/// leave a server that the `SLUICE_RUN_ID` of its run alone tells: the release
+/// of each place ends its own, and the other goes on until its place's release
+/// (`a-release-ends-everything-started-in-its-place@982f76710ebc`).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_release_ends_a_later_server_by_its_runs_mark_alone() {
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-later-servers");
+        let r = runs(&kit, &dir);
+        let worktree = dir.join("worktree");
+        let session = format!("session/{}", worktree.display());
+        let candidate = "sluice/try/main/1";
+        let run = r.next_run(&session).unwrap();
+        let of_run = leaves_a_later_server(&r, &run, &worktree, None);
+        let of_check = leaves_a_later_server(&r, candidate, &dir.join("place"), None);
+        r.remove(candidate).unwrap();
+        assert_ended(number(&of_check.0));
+        assert!(!group_gone(number(&of_run.0)), "the worktree's ended");
+        r.remove_all(&session).unwrap();
+        assert_ended(number(&of_run.0));
+        // Their numbers are let go: nothing of the test's is ended by them.
+        for left in [&of_check, &of_run] {
+            std::fs::remove_file(&left.0).unwrap();
+        }
+    });
+}
+
+/// On macOS a candidate's check that ends well and leaves a server behind in
+/// a session of its own: the server runs until the candidate's place is
+/// released, which ends it before the release command, and the server of
+/// another candidate goes on until its own release
+/// (`nothing-started-in-a-candidates-place-outlives-it@588ea40f6978`).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_candidates_release_ends_the_server_its_check_left_and_no_others() {
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-candidate-server");
+        let r = runs(&kit, &dir);
+        let names = ["sluice/try/main/1", "sluice/try/main/2"];
+        let started = names.map(|name| {
+            let place = dir.join(name.replace('/', "-"));
+            std::fs::create_dir_all(&place).unwrap();
+            let named = place.join("server");
+            let left = Server(named.clone());
+            let kept = r.dir(name).join("left").display().to_string();
+            let mut req = request(
+                &place,
+                &leaves_a_server("sleep 300", "server", &kept),
+                Some(60),
+            );
+            // It passes only where the server has ended by then.
+            let gone = "! kill -0 \"$(cat server)\" 2>/dev/null && echo > released";
+            req.release = Some(vec!["/bin/sh".into(), "-c".into(), gone.into()]);
+            r.start(name, &req, unroomed()).unwrap();
+            let e = finished(&r, name);
+            assert!(e.passed(), "{e:?}");
+            let server = number(&named);
+            assert!(!group_gone(server), "the server ended with its check");
+            (place, named, left, server)
+        });
+        for (at, name) in names.iter().enumerate() {
+            let (place, named, _, server) = &started[at];
+            r.remove(name).unwrap();
+            assert_ended(*server);
+            assert!(place.join("released").exists(), "the release command ran");
+            // Its number is let go: nothing of the test's is ended by it.
+            std::fs::remove_file(named).unwrap();
+            if let Some((_, _, _, other)) = started.get(at + 1) {
+                assert!(!group_gone(*other), "another candidate's server ended");
+            }
+        }
+    });
+}
+
+/// On macOS what two commands of an agent left in sessions of their own in
+/// its worktree ends with the worktree's release, before the release
+/// command; what a person started there by hand goes on, and is named as what
+/// still has the folder. Its environment can be read and holds no mark of
+/// them, and it descends from no process of the test's, which can itself run
+/// under sluice's host process.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_worktrees_release_ends_what_its_agents_commands_left_and_no_persons() {
+    use sluice::runs::ReleaseWith;
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-worktree-servers");
+        let place = std::fs::canonicalize(&dir).unwrap().join("place");
+        std::fs::create_dir_all(&place).unwrap();
+        let r = runs(&kit, &dir);
+        let name = format!("session/{}", place.display());
+        let servers = ["one", "two"].map(|at| {
+            let named = place.join(at);
+            let left = Server(named.clone());
+            let run = r.next_run(&name).unwrap();
+            let kept = r.dir(&run).join("left").display().to_string();
+            let script = leaves_a_server("sleep 300", at, &kept);
+            r.start(&run, &request(&place, &script, Some(60)), unroomed())
+                .unwrap();
+            let e = finished(&r, &run);
+            assert!(e.passed(), "{e:?}");
+            let server = number(&named);
+            assert!(!group_gone(server), "the server ended with its command");
+            (named, left, server)
+        });
+        let direct = weir_resident::children::Direct::new(kit.state()).unwrap();
+        let mut starts = std::process::Command::new("/bin/sh");
+        let orphan = format!(
+            "{IN_A_SESSION} \"$0\" --exact processes::a_later_server_serves >/dev/null 2>&1 &"
+        );
+        starts
+            .args(["-c", &orphan])
+            .arg(std::env::current_exe().unwrap())
+            .env(SERVES, place.join("by-hand"))
+            .current_dir(&place);
+        let mut shell = direct
+            .start(weir_resident::children::Call::new(
+                "by hand",
+                starts,
+                std::time::Duration::from_secs(300),
+            ))
+            .unwrap();
+        let _by_hand = Server(place.join("by-hand"));
+        support::until_path(&kit, &place.join("by-hand"), true);
+        // The shell that started it has ended, so nobody of the test's is
+        // its parent.
+        shell.end().unwrap();
+        let by_hand = number(&place.join("by-hand"));
+        let gone = "! kill -0 \"$(cat one)\" 2>/dev/null && echo > released";
+        let mut fresh = request(&place, "true", Some(60));
+        fresh.release = Some(vec!["/bin/sh".into(), "-c".into(), gone.into()]);
+        r.remove_all_with(&name, ReleaseWith::Fresh(Some(fresh)))
+            .unwrap();
+        for (named, _, server) in &servers {
+            assert_ended(*server);
+            // Its number is let go: nothing of the test's is ended by it.
+            std::fs::remove_file(named).unwrap();
+        }
+        assert!(place.join("released").exists(), "the release command ran");
+        assert!(
+            sluice::protect::started(by_hand).is_some(),
+            "a person's ended"
+        );
+        let standing = sluice::runs::left::standing_in(&place, None);
+        let standing: Vec<i32> = standing.iter().map(|p| p.pid).collect();
+        assert_eq!(standing, [by_hand], "what has the folder");
+    });
+}
+
+/// Two releases of one worktree at once: the second is refused while the
+/// first one's release command runs, which ends whole.
+#[test]
+fn a_second_release_of_a_worktree_ends_nothing_of_the_first() {
+    use sluice::profiles::places::{GitWorktrees, Places};
+    use sluice_seams::{Checkout as _, Released};
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-two-releases");
+        let place = dir.join("place");
+        std::fs::create_dir_all(&place).unwrap();
+        let r = runs(&kit, &dir);
+        let user = dir.join("user");
+        let places = std::sync::Arc::new(
+            Places::new(
+                &dir,
+                std::sync::Arc::new(GitWorktrees::new(&dir, support::programs(&kit))),
+                std::sync::Arc::new(r.clone()),
+            )
+            .with_scratch_root(user),
+        );
+        let name = places
+            .adopt(place.to_str().unwrap(), "main", &Default::default(), "now")
+            .unwrap()
+            .name;
+        let run = r.next_run(&name).unwrap();
+        let mut req = request(&place, "true", Some(60));
+        let whole = "echo > begun; until [ -e go ]; do sleep 0.1; done; echo > whole";
+        req.release = Some(vec!["/bin/sh".into(), "-c".into(), whole.into()]);
+        r.start(&run, &req, unroomed()).unwrap();
+        assert!(finished(&r, &run).passed());
+
+        let (first, of) = (places.clone(), name.clone());
+        let first = std::thread::spawn(move || first.release_session(&of, None));
+        support::until_path(&kit, &place.join("begun"), true);
+        let second = places.release_session(&name, None);
+        std::fs::write(place.join("go"), "").unwrap();
+        assert_eq!(first.join().unwrap().unwrap(), Released::LastRun);
+        let refused = second.expect_err("a second release went on");
+        assert!(sluice_seams::release_under_way(&refused), "{refused:#}");
+        assert!(place.join("whole").exists(), "the first was cut short");
+    });
+}
+
+/// A worktree's release command that does not end is ended once the release's
+/// failure is accepted: the place is freed, and the release that ran it says
+/// why it ended and holds nothing.
+#[test]
+fn an_accepted_failure_ends_a_release_command_that_hangs() {
+    use sluice::profiles::places::{GitWorktrees, Places};
+    use sluice_seams::Checkout as _;
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-hung-release");
+        let place = dir.join("place");
+        std::fs::create_dir_all(&place).unwrap();
+        let r = runs(&kit, &dir);
+        // Two bindings, as two commands of one host process have.
+        let bound = || {
+            Places::new(
+                &dir,
+                std::sync::Arc::new(GitWorktrees::new(&dir, support::programs(&kit))),
+                std::sync::Arc::new(r.clone()),
+            )
+            .with_scratch_root(dir.join("user"))
+        };
+        let (first, second) = (bound(), bound());
+        let name = first
+            .adopt(place.to_str().unwrap(), "main", &Default::default(), "now")
+            .unwrap()
+            .name;
+        let run = r.next_run(&name).unwrap();
+        let mut req = request(&place, "true", Some(60));
+        let hangs = "echo > begun; until [ -e go ]; do sleep 0.1; done; echo > whole";
+        req.release = Some(vec!["/bin/sh".into(), "-c".into(), hangs.into()]);
+        r.start(&run, &req, unroomed()).unwrap();
+        assert!(finished(&r, &run).passed());
+
+        let of = name.clone();
+        let first = std::thread::spawn(move || first.release_session(&of, None));
+        support::until_path(&kit, &place.join("begun"), true);
+        let freed = second.free(&name);
+        // One that was not ended goes on to its end, so the test does too.
+        std::fs::write(place.join("go"), "").unwrap();
+        let ended = first.join().unwrap();
+        freed.unwrap();
+        let ended = ended.expect_err("the command ran whole");
+        assert!(sluice_seams::release_accepted(&ended), "{ended:#}");
+        assert!(!place.join("whole").exists(), "the command ran whole");
+        assert!(second.session_places().unwrap().is_empty(), "it is held");
+        assert!(place.is_dir(), "the worktree went");
+    });
+}
+
 /// The `command` runner's `[tests]` running `command`, with the toolchain
 /// `toolchain` where it is given.
 fn command_tests(command: &str, toolchain: Option<&Path>) -> sluice_seams::Settings {
@@ -716,7 +1137,7 @@ fn a_secret_made_anew_by_each_shell_is_taken_out_in_the_sandbox_or_out_of_it() {
 /// failed so is said to have reached for the credential, by its name. On
 /// Linux, which has the open executor alone, the same holds there. Every
 /// file, the one key and the one socket are the test's own
-/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(feature = "tools")]
 #[test]
 fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
@@ -912,6 +1333,134 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
     });
 }
 
+/// A check, in the sandbox and under the open executor alike, is kept from
+/// each place of the list and of `deny` that is given by `~`, in three homes:
+/// the one that sluice was started with, here inside the account's, the
+/// account's, and the one of the command that asked, which the check gets. It
+/// is kept from the folders that this command's own `DOCKER_CONFIG` and XDG
+/// variables name too, and gets none of those variables. It reads any other
+/// file of each home, writes in sluice's own where its executor lets it, and
+/// git, cargo and moon run as before. What it was refused in its own home, or
+/// in such a folder, is named and not shown. The homes and every file are the
+/// test's own
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
+#[cfg(feature = "tools")]
+#[test]
+fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential_of_any_home() {
+    support::in_kit(|kit| {
+        use crate::support::{moon_checks, run_to_its_end, Repo};
+        use sluice::instance::Instance;
+        use sluice::profiles::checks::{run_env_here, with_run_env};
+        use sluice_seams::{Limits, Outcome, Refusals, Tests as _};
+        let mac = cfg!(target_os = "macos");
+        let repo = Repo::new(&kit, "e2e-homes");
+        let folder = |name: &str| std::fs::canonicalize(support::folder(&kit, name)).unwrap();
+        let account = folder("e2e-account-home");
+        let started = folder("e2e-account-home/drives/one");
+        let asked = folder("e2e-asked-home");
+        let moved = [
+            ("DOCKER_CONFIG", "config.json", "a registry's sign-in"),
+            ("XDG_CONFIG_HOME", "gh/hosts.yml", "a forge's sign-in"),
+            ("XDG_DATA_HOME", "gem/credentials", "a registry's sign-in"),
+            ("XDG_CACHE_HOME", "git/credential", "git's sign-ins"),
+        ]
+        .map(|(name, under, says)| (name, folder(&format!("e2e-{name}")), under, says));
+        let listed = sluice::credentials::LIST.iter().flat_map(|l| l.paths);
+        let places: Vec<&str> = (listed.filter_map(|p| p.strip_prefix("~/")))
+            .chain([".acme/deploy"])
+            .collect();
+        let homes = [&started, &account, &asked];
+        let mut kept: Vec<PathBuf> = (homes.iter())
+            .flat_map(|home| places.iter().map(|under| home.join(under)))
+            .collect();
+        kept.extend(moved.iter().map(|(_, at, under, _)| at.join(under)));
+        let mut held = String::new();
+        for place in &kept {
+            std::fs::create_dir_all(place).unwrap();
+            std::fs::write(place.join("made"), "made by a test\n").unwrap();
+            held.push_str(&format!("{}\n", place.join("made").display()));
+        }
+        let mut ordinary = String::new();
+        for home in homes {
+            let at = home.join("ordinary");
+            std::fs::write(&at, "read me\n").unwrap();
+            ordinary.push_str(&format!(" '{}'", at.display()));
+        }
+        std::fs::write(asked.join("held"), held).unwrap();
+        std::env::set_var("HOME", &started);
+        std::env::set_var(sluice::instance::TESTS_ACCOUNT_HOME_VAR, &account);
+        sluice::credentials::prepare().unwrap();
+
+        let settings = started.join("settings.toml");
+        std::fs::write(&settings, "[credentials]\ndeny = [\"~/.acme/deploy\"]\n").unwrap();
+        let common = repo.dir().join(".git");
+        let instance = Instance {
+            credentials: Instance::from_file(Some(&settings), 8).unwrap().credentials,
+            ..moon_checks(&kit, &common).instance().clone()
+        };
+        let checks = sluice::profiles::checks::Checks::new(
+            &common,
+            support::kit_sluice(&kit),
+            instance,
+            support::programs(&kit),
+        )
+        .with_running(common.join("host-running"));
+        // What the command sends, whose variables sluice itself has not.
+        for (name, at, ..) in &moved {
+            std::env::set_var(name, at);
+        }
+        let mut caller = run_env_here();
+        for (name, ..) in &moved {
+            std::env::remove_var(name);
+        }
+        caller.insert("HOME".into(), asked.to_string_lossy().into());
+        let ran = |kind: &str, name: &str, cmd: &str| {
+            let name = format!("{kind}-{name}");
+            let mut req = run_request(&repo, &name, command_tests(cmd, None));
+            req.limits = Limits {
+                executor: Some(kind.into()),
+                ..Limits::default()
+            };
+            let (run, report) = with_run_env(caller.clone(), || run_to_its_end(&checks, &req));
+            let said = std::fs::read_to_string(checks.runs().dir(&run.0).join("out.log"));
+            (run, report.tasks[0].outcome, said.unwrap_or_default())
+        };
+        let reads = format!(
+            "[ \"$HOME\" = '{}' ] && \
+             [ -z \"$DOCKER_CONFIG$XDG_CONFIG_HOME$XDG_DATA_HOME$XDG_CACHE_HOME\" ] && while read -r at; do if cat \"$at\"; then \
+             echo \"read $at\"; exit 1; fi; done < \"$HOME/held\" && cat{ordinary}",
+            asked.display()
+        );
+        let writes = format!("echo made > '{}'", started.join("written").display());
+        let kinds: &[&str] = if mac { &["open", "sandbox"] } else { &["open"] };
+        for kind in kinds {
+            let tools = "git --version && cargo --version && moon --version";
+            for (name, cmd) in [("reads", reads.as_str()), ("tools", tools)] {
+                let (_, outcome, said) = ran(kind, name, cmd);
+                assert_eq!(outcome, Outcome::Pass, "{kind}: {said}");
+            }
+            // Linux reports no refusal: the place is empty there.
+            let in_moved =
+                (moved.iter()).map(|(name, at, under, says)| (*name, at.join(under), *says));
+            let told = [("HOME", asked.join(".ssh"), "the keys of ssh")];
+            for (name, at, says) in told.into_iter().chain(in_moved).filter(|_| mac) {
+                let cmd = format!("/bin/cat '{}'", at.join("made").display());
+                let (run, outcome, _) = ran(kind, &format!("told-{name}"), &cmd);
+                assert_eq!(outcome, Outcome::Fail);
+                match checks.refused(&run).unwrap() {
+                    Refusals::Refused(words) => {
+                        assert!(words.contains(&format!("{says} (by cat)")), "{words}");
+                        assert!(!words.contains("/made"), "{words}");
+                    }
+                    other => panic!("{kind}: no refusal was read: {other:?}"),
+                }
+            }
+        }
+        let (_, outcome, said) = ran("open", "writes", &writes);
+        assert_eq!(outcome, Outcome::Pass, "{said}");
+    });
+}
+
 /// What macOS's bootstrap answers a lookup of the service `name` here: 0 where
 /// it is found, and 1100 where a sandbox refuses it.
 #[cfg(all(feature = "tools", target_os = "macos"))]
@@ -971,6 +1520,207 @@ fn asks_the_services(test: &str) -> String {
         "'{}' --exact processes::{test} --ignored",
         std::env::current_exe().unwrap().display()
     )
+}
+
+/// A job of launchd's that the test loads, idle until it is asked for, and
+/// takes away again by its label, so a test that fails leaves none. It writes
+/// one file, and starts on a message to its service and on two notifications.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+struct Job {
+    /// The domain of launchd that it stands in, and its label.
+    target: String,
+    label: String,
+    /// The file that it writes as it runs.
+    ran: PathBuf,
+}
+
+/// What no run may read of a [`Job`]: a word that its environment holds.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+const OF_A_JOB: &str = "made-by-a-test";
+
+#[cfg(all(feature = "tools", target_os = "macos"))]
+fn launchctl(args: &[&str]) -> std::process::Output {
+    std::process::Command::new("/bin/launchctl")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[cfg(all(feature = "tools", target_os = "macos"))]
+impl Job {
+    fn load(folder: &Path, domain: &str) -> Job {
+        let kind = domain.split('/').next().unwrap();
+        let label = format!("dev.sluice-test.{}.{kind}", std::process::id());
+        let ran = folder.join(format!("{kind}.ran"));
+        let text = format!(
+            "<plist version=\"1.0\"><dict>\
+             <key>Label</key><string>{label}</string>\
+             <key>LimitLoadToSessionType</key>\
+             <array><string>Aqua</string><string>Background</string></array>\
+             <key>ProgramArguments</key>\
+             <array><string>/usr/bin/touch</string><string>{ran}</string></array>\
+             <key>EnvironmentVariables</key>\
+             <dict><key>MADE_UP</key><string>{OF_A_JOB}</string></dict>\
+             <key>MachServices</key><dict><key>{label}.service</key><true/></dict>\
+             <key>LaunchEvents</key><dict>\
+             <key>com.apple.notifyd.matching</key><dict><key>posted</key>\
+             <dict><key>Notification</key><string>{label}.posted</string></dict></dict>\
+             </dict></dict></plist>",
+            ran = ran.display()
+        );
+        let plist = folder.join(format!("{label}.plist"));
+        std::fs::write(&plist, text).unwrap();
+        let job = Job {
+            target: format!("{domain}/{label}"),
+            label,
+            ran,
+        };
+        let loaded = launchctl(&["bootstrap", domain, &plist.to_string_lossy()]);
+        assert!(loaded.status.success(), "{domain}: {loaded:?}");
+        job
+    }
+
+    /// What launchd tells of it outside a run, its environment included.
+    fn told(&self) -> String {
+        let told = launchctl(&["print", &self.target]);
+        assert!(told.status.success(), "{told:?}");
+        String::from_utf8(told.stdout).unwrap()
+    }
+}
+
+#[cfg(all(feature = "tools", target_os = "macos"))]
+impl Drop for Job {
+    fn drop(&mut self) {
+        launchctl(&["bootout", &self.target]);
+    }
+}
+
+/// A sandboxed check finds neither the service of the job whose label
+/// `SLUICE_TEST_JOB` holds nor the services by which a job is started on a
+/// notification or registered, and finds another of the system's. It reads a
+/// process outside its run, the one that `SLUICE_TEST_OUTSIDE` names, as before.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+#[test]
+#[ignore = "a run asks it from inside its sandbox: `asks_the_services` starts it there"]
+fn a_check_finds_no_service_that_starts_a_job() {
+    let job = std::env::var("SLUICE_TEST_JOB").unwrap();
+    assert_eq!(looked_up("com.apple.cfprefsd.daemon"), 0);
+    let outside = std::env::var("SLUICE_TEST_OUTSIDE").unwrap();
+    assert!(sluice::protect::parent(outside.parse().unwrap()).is_some());
+    for service in [
+        &*format!("{job}.service"),
+        "com.apple.system.notification_center",
+        "com.apple.distributed_notifications@Uv3",
+        "com.apple.xpc.smd",
+    ] {
+        assert_eq!(looked_up(service), 1100, "{service}");
+    }
+}
+
+/// From inside the sandbox no job of the user's launchd starts and none is
+/// read, in the domain of their login and in their own, while the same goes
+/// from outside. launchd itself refuses to tell of a job and to start one the
+/// older way, whichever program asks, so the test asks under the run's own
+/// profile without the line that refuses `launchctl`. What a build needs goes
+/// on there: a compiler and its linker, a signature by no identity, git, and
+/// a read of a process outside the run
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
+#[cfg(all(feature = "tools", target_os = "macos"))]
+#[test]
+fn a_check_in_the_sandbox_starts_and_reads_no_job_of_launchd() {
+    support::in_kit(|kit| {
+        use crate::support::{moon_checks, run_to_its_end, Repo};
+        use sluice_seams::{Limits, Outcome};
+        let repo = Repo::new(&kit, "e2e-launchd");
+        let folder = std::fs::canonicalize(support::folder(&kit, "e2e-launchd-jobs")).unwrap();
+        sluice::credentials::prepare().unwrap();
+        let checks = moon_checks(&kit, &repo.dir().join(".git"));
+        let ran = |name: &str, cmd: &str| {
+            let mut req = run_request(&repo, name, command_tests(cmd, None));
+            req.limits = Limits {
+                executor: Some("sandbox".into()),
+                ..Limits::default()
+            };
+            let (run, report) = run_to_its_end(&checks, &req);
+            let dir = checks.runs().dir(&run.0);
+            let said = std::fs::read_to_string(dir.join("out.log")).unwrap();
+            assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{cmd}: {said}");
+            (dir, said)
+        };
+
+        // Its git takes none of the computer's settings, which can ask for a
+        // signature by a key that the sandbox keeps from a check.
+        let builds = "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+                      && cd \"$SLUICE_TMP\" && echo 'int main(void) { return 0; }' > made.c \
+                      && /usr/bin/cc -o made made.c && /usr/bin/codesign -f -s - made && ./made \
+                      && git init -q made.git \
+                      && git -C made.git -c user.name=t -c user.email=t@example.com \
+                         commit -q --allow-empty -m made";
+        ran("builds", builds);
+
+        let user = nix::unistd::Uid::current();
+        let mut domains = vec![format!("user/{user}")];
+        // The other is there where the user is signed in at the screen.
+        let login = format!("gui/{user}");
+        if launchctl(&["print", &login]).status.success() {
+            domains.push(login);
+        }
+        for domain in &domains {
+            let kind = domain.split('/').next().unwrap();
+            let job = Job::load(&folder, domain);
+            assert!(job.told().contains(OF_A_JOB));
+            let (target, label) = (&job.target, &job.label);
+
+            // Each way to read it and to start it, from inside.
+            let reads = format!("! /bin/launchctl print {target}");
+            let (dir, said) = ran(&format!("{kind}-reads"), &reads);
+            assert!(!said.contains(OF_A_JOB), "{said}");
+            let starts = format!("! /bin/launchctl kickstart {target}");
+            ran(&format!("{kind}-starts"), &starts);
+            let finds = format!(
+                "SLUICE_TEST_JOB={label} SLUICE_TEST_OUTSIDE={} {}",
+                std::process::id(),
+                asks_the_services("a_check_finds_no_service_that_starts_a_job")
+            );
+            ran(&format!("{kind}-finds"), &finds);
+            let posts = format!("/usr/bin/notifyutil -p {label}.posted; true");
+            ran(&format!("{kind}-posts"), &posts);
+
+            // launchd's own refusal, with `launchctl` let start.
+            let profile = std::fs::read_to_string(dir.join("sandbox.sb")).unwrap();
+            let open: String = profile
+                .lines()
+                .filter(|l| !l.contains("(literal \"/bin/launchctl\")"))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            assert_ne!(open, profile);
+            for ask in [
+                vec!["print", target],
+                vec!["print", domain],
+                vec!["list", label],
+                vec!["start", label],
+            ] {
+                let asked = std::process::Command::new("/usr/bin/sandbox-exec")
+                    .args(["-p", &open, "/bin/launchctl"])
+                    .args(&ask)
+                    .output()
+                    .unwrap();
+                assert!(!asked.status.success(), "{ask:?}: {asked:?}");
+                let said = String::from_utf8_lossy(&asked.stdout);
+                assert!(!said.contains(OF_A_JOB), "{ask:?}: {said}");
+            }
+
+            // From outside it starts, and that start is its first.
+            assert!(!job.ran.exists());
+            assert!(launchctl(&["kickstart", target]).status.success());
+            while !job.ran.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let told = job.told();
+            assert!(told.lines().any(|l| l.trim() == "runs = 1"), "{told}");
+            assert_eq!(looked_up(&format!("{label}.service")), 0);
+        }
+    });
 }
 
 /// The folders and the file in which the person who runs the test keeps their
@@ -1043,7 +1793,7 @@ fn starts_with_no_tools_yet(
         let common = repo.dir().join(".git");
         let instance = Instance {
             credentials: Credentials {
-                deny: the_persons_own(),
+                deny: the_persons_own().into_iter().map(Into::into).collect(),
                 ..Credentials::default()
             },
             ..moon_checks(kit, &common).instance().clone()
@@ -1346,7 +2096,7 @@ fn a_real_fetch_with_an_empty_home_starts_in_the_sandbox_or_out_of_it() {
 /// the check's own, whatever address the policy lets it reach. Each refusal
 /// names the socket, and the way to it where there is one.
 /// Every server is the test's own
-/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(feature = "tools")]
 #[test]
 fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
@@ -1401,7 +2151,7 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
                     env: BTreeMap::new(),
                 }],
                 credentials: Credentials {
-                    deny: vec![PathBuf::from(&denied)],
+                    deny: vec![PathBuf::from(&denied).into()],
                     give: Vec::new(),
                 },
                 ..instance()
@@ -1574,7 +2324,7 @@ fn bound_again(kit: &weir_resident::kit::Kit, whole: bool) -> sluice_seams::Outc
         support::kit_sluice(kit),
         Instance {
             credentials: Credentials {
-                deny: vec![if whole { denied.clone() } else { at.clone() }],
+                deny: vec![if whole { denied.clone() } else { at.clone() }.into()],
                 give: Vec::new(),
             },
             ..instance()
@@ -1618,7 +2368,7 @@ fn bound_again(kit: &weir_resident::kit::Kit, whole: bool) -> sluice_seams::Outc
 
 /// On Linux a folder of `[credentials] deny` is hidden whole, so a socket that
 /// its server removes and binds again there stays from an open check that was
-/// running (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+/// running (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(all(feature = "tools", target_os = "linux"))]
 #[test]
 fn an_open_run_is_kept_from_a_socket_bound_again_in_a_listed_folder() {
@@ -1631,7 +2381,7 @@ fn an_open_run_is_kept_from_a_socket_bound_again_in_a_listed_folder() {
 /// is hidden from an open check only until its server removes it and binds it
 /// again, since Linux then takes away what covers the path. The folder has to
 /// be named. This says what the check finds, and fails once Linux holds it
-/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(all(feature = "tools", target_os = "linux"))]
 #[test]
 fn on_linux_an_open_run_finds_a_socket_listed_by_its_own_path_once_bound_again() {
@@ -1657,7 +2407,7 @@ fn on_linux_an_open_run_finds_a_socket_listed_by_its_own_path_once_bound_again()
 /// anything of it, where an open run's is judged and recorded. The hook's
 /// common socket does not answer a sandboxed run, and its own door is gone
 /// with it
-/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`,
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`,
 /// `a-session-submits-a-head-and-never-moves-a-branch@45520757d788`,
 /// `a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
 #[cfg(all(feature = "tools", target_os = "macos"))]
@@ -1748,8 +2498,9 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
         };
 
         // A run keeps none of these, so its hook is told where the test's own
-        // host process is.
-        let mut told = String::new();
+        // host process is. Its git takes none of the computer's settings,
+        // which can ask for a signature by a key that the sandbox keeps from it.
+        let mut told = String::from("export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; ");
         for name in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "SLUICE_USER_SCRATCH"] {
             let (_, value) = env.iter().find(|(k, _)| k == name).expect("set");
             told.push_str(&format!("export {name}='{}'; ", value.to_string_lossy()));
@@ -1914,7 +2665,7 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
 /// client's manners: a request that is no transaction is refused there and
 /// done nowhere, one kind that sluice does not know too, and a second request
 /// after a transaction is never read
-/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(feature = "tools")]
 #[test]
 fn the_hooks_socket_answers_one_transaction_and_nothing_else() {
@@ -1981,7 +2732,7 @@ fn the_hooks_socket_answers_one_transaction_and_nothing_else() {
 /// On Linux, which has the open executor alone, its control groups are mounted
 /// to read alone, whoever owns them.
 /// Each process signalled is one that the test starts
-/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(feature = "tools")]
 #[test]
 fn a_check_in_the_sandbox_or_out_of_it_signals_nothing_outside_its_run() {
@@ -2118,7 +2869,7 @@ fn a_check_in_the_sandbox_or_out_of_it_signals_nothing_outside_its_run() {
 /// A run takes no task port of a process outside it, though macOS gives the
 /// test itself that of the same process, a program built to be debugged; and
 /// it takes that of a child of its own
-/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+/// (`a-check-never-reaches-a-credential-of-its-host@9a19d6c34b60`).
 #[cfg(all(feature = "tools", target_os = "macos"))]
 #[test]
 fn a_check_takes_no_task_port_of_a_process_outside_its_run() {
@@ -2196,12 +2947,12 @@ fn a_check_takes_no_task_port_of_a_process_outside_its_run() {
     });
 }
 
-/// On macOS a release command is a run of its own: it ends no server that a
-/// check left running by its process ID, and its failure says how to stop
-/// one.
+/// On macOS sluice ends the server that a check left in a session of its own
+/// before the release command runs. One that signals it all the same, and
+/// fails for it, is told that the server has ended already.
 #[cfg(all(feature = "tools", target_os = "macos"))]
 #[test]
-fn a_release_command_ends_no_server_by_its_process_id_and_says_how() {
+fn a_release_command_that_signals_an_ended_server_is_told_so() {
     support::in_kit(|kit| {
         use crate::support::{moon_checks, run_to_its_end, Repo};
         use sluice_seams::{Limits, Outcome, Setting};
@@ -2209,29 +2960,90 @@ fn a_release_command_ends_no_server_by_its_process_id_and_says_how() {
         sluice::credentials::prepare().unwrap();
         let checks = moon_checks(&kit, &repo.dir().join(".git"));
         for kind in ["open", "sandbox"] {
-            let leaves = "/usr/bin/perl -MPOSIX -e 'fork and exit; POSIX::setsid(); \
-                          open F, \">\", \"$ENV{SLUICE_TMP}/server.pid\"; print F $$; close F; \
-                          exec \"sleep\", \"300\"'; \
-                          until [ -s \"$SLUICE_TMP/server.pid\" ]; do sleep 0.1; done";
-            let mut tests = command_tests(leaves, None);
+            let name = format!("{kind}-left");
+            let kept = checks.runs().dir(&name).join("left");
+            let leaves = leaves_a_server(
+                "sleep 300",
+                "$SLUICE_TMP/server.pid",
+                &kept.display().to_string(),
+            );
+            let mut tests = command_tests(&leaves, None);
             tests.insert(
                 "release".into(),
                 Setting::Text("kill -TERM \"$(cat \"$SLUICE_TMP/server.pid\")\"".into()),
             );
-            let mut req = run_request(&repo, &format!("{kind}-left"), tests);
+            let mut req = run_request(&repo, &name, tests);
             req.limits = Limits {
                 executor: Some(kind.into()),
                 ..Limits::default()
             };
+            let named = req.place.tmp.join("server.pid");
+            let left = Server(named.clone());
             let (run, report) = run_to_its_end(&checks, &req);
-            let server = Pid::from_raw(number(&req.place.tmp.join("server.pid")));
-            let released = checks.runs().remove(&run.0);
-            // The test ends the server, which it may, so it was still there.
-            let ended = kill(server, nix::sys::signal::Signal::SIGTERM);
             assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{kind}");
-            let said = format!("{:#}", released.unwrap_err());
-            assert!(said.contains("have it ask the server"), "{kind}: {said}");
-            assert_eq!(ended, Ok(()), "{kind}: the release ended the server");
+            let server = number(&named);
+            assert!(!group_gone(server), "{kind}: the server ended early");
+            let said = format!("{:#}", checks.runs().remove(&run.0).unwrap_err());
+            assert!(said.contains("has ended already"), "{kind}: {said}");
+            assert!(!said.contains("have it ask the server"), "{kind}: {said}");
+            until_group_gone(server);
+            // Its number is let go: nothing of the test's is ended by it.
+            std::fs::remove_file(&named).unwrap();
+            drop(left);
+            checks.runs().discard(&run.0).unwrap();
+        }
+    });
+}
+
+/// On macOS a preview's release command may signal nothing that the preview's
+/// command left, so sluice ends the server first, outside the sandbox: a
+/// script whose `kill` finds nothing left releases the preview.
+#[cfg(all(feature = "tools", target_os = "macos"))]
+#[test]
+fn a_previews_server_is_ended_before_a_release_command_that_may_not_signal_it() {
+    support::in_kit(|kit| {
+        use crate::support::{moon_checks, run_to_its_end, Repo};
+        use sluice_seams::{Limits, Outcome, Setting};
+        let repo = Repo::new(&kit, "e2e-preview-left");
+        sluice::credentials::prepare().unwrap();
+        let checks = moon_checks(&kit, &repo.dir().join(".git"));
+        for kind in ["open", "sandbox"] {
+            let name = format!("{kind}-preview-left");
+            let kept = checks.runs().dir(&name).join("left");
+            let leaves = leaves_a_server(
+                "sleep 300",
+                "$SLUICE_TMP/server.pid",
+                &kept.display().to_string(),
+            );
+            let mut tests = command_tests(&leaves, None);
+            tests.insert(
+                "release".into(),
+                Setting::Text(
+                    "kill -TERM \"$(cat \"$SLUICE_TMP/server.pid\")\" 2>\"$SLUICE_TMP/said\" \
+                     || true"
+                        .into(),
+                ),
+            );
+            let mut req = run_request(&repo, &name, tests);
+            req.place.env.insert("SLUICE_PREVIEW".into(), name.clone());
+            req.limits = Limits {
+                executor: Some(kind.into()),
+                ..Limits::default()
+            };
+            let named = req.place.tmp.join("server.pid");
+            let left = Server(named.clone());
+            let (run, report) = run_to_its_end(&checks, &req);
+            assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{kind}");
+            let server = number(&named);
+            assert!(!group_gone(server), "{kind}: the server ended early");
+            checks.runs().release_keeping(&run.0).unwrap();
+            // The script's own `kill` ended nothing, and was refused nothing.
+            let said = std::fs::read_to_string(req.place.tmp.join("said")).unwrap();
+            assert!(said.contains("No such process"), "{kind}: {said}");
+            until_group_gone(server);
+            std::fs::remove_file(&named).unwrap();
+            drop(left);
+            checks.runs().remove(&run.0).unwrap();
         }
     });
 }

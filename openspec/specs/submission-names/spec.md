@@ -12,8 +12,8 @@ or `sluice` with no command knows what each number is (26).
 
 Wherever the text of `sluice status`, `sluice overview` or `sluice` with
 no command shows a submission, it SHALL show its number and, after it,
-its subject as its submit gave it, or the branch it was submitted from,
-as its record's `from.worktree` names it, where the submit gave none
+its subject as its record keeps it, or the branch it was submitted from,
+as its record's `from.worktree` names it, where the record has none
 (26). A line SHALL name a submission so the first time it shows it; the
 same number shown again on that line SHALL stand alone.
 
@@ -24,8 +24,8 @@ same number shown again on that line SHALL stand alone.
 
 #### Scenario: No subject given
 
-- **WHEN** an agent on `unit/forecast` submitted #13 to `main` with no subject
-- **THEN** `sluice status main` shows #13's row beginning `#13 unit/forecast`
+- **WHEN** an agent on `unit/forecast`, whose last commit is `Forecast a unit's landing`, submitted #13 to `main` with no subject
+- **THEN** `sluice status main` shows #13's row beginning `#13 Forecast a unit's landing`; where that commit has no first line, it begins `#13 unit/forecast`
 
 #### Scenario: A row's own number again in its detail
 
@@ -95,8 +95,8 @@ or finished.
 
 `sluice` with no command, in a worktree with a submission, SHALL name
 it as `#<id> <subject or branch> to <branch> · <state>`. Under `--json`
-its `submission` SHALL carry `subject`, the submit's words as written,
-or null where it gave none; its other fields SHALL be as before.
+its `submission` SHALL carry `subject`, as its record keeps it, or null
+where the record has none; its other fields SHALL be as before.
 
 #### Scenario: A submission with a subject
 
@@ -105,5 +105,5 @@ or null where it gave none; its other fields SHALL be as before.
 
 #### Scenario: A submission with none
 
-- **WHEN** `unit/forecast` submitted #14 with no subject
+- **WHEN** `unit/forecast` submitted #14 with no subject, and its last commit's message has no first line
 - **THEN** `sluice` there shows `#14 unit/forecast to bolt/concurrent-units · testing`, and `sluice --json` gives `submission.subject` as null

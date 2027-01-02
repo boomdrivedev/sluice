@@ -97,12 +97,18 @@ GitHub's words, and SHALL make no call to GitHub under that allowance
 A round of `sluice run` or `sluice step` that meets a pause SHALL NOT
 wait for it: it SHALL pass by intake of the branch's pull requests and
 the posts on them, say so once for that pause, and go on with the rest
-of its work, landing what has passed. When the pause ends, the next
-round SHALL take the pull requests in again (133, 134).
+of its work, landing what has passed, but for a pull request whose landing
+rests on approvals, which waits for GitHub's answer
+(`a-ready-pull-request-is-its-persons-standing-offer@5b5666c28e93`). When the
+pause ends, the next round SHALL take the pull requests in again (133, 134).
 
 #### Scenario: A landing during the pause
-- **WHEN** a pause stands and a combination of main has passed
+- **WHEN** a pause stands and a combination of main has passed, whose pull request a submit offered, with `reviews = 0`
 - **THEN** `sluice run` lands it, and says once that GitHub's allowance is spent until the time GitHub named
+
+#### Scenario: A landing that rests on an approval
+- **WHEN** a pause stands and a combination of main has passed, whose pull request an approval offered
+- **THEN** it stays in the queue, nothing of it lands, and it lands once the pause ends and the approval still counts
 
 #### Scenario: Said once
 - **WHEN** a pause stands across twenty passes of `sluice run`

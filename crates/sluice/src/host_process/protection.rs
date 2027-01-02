@@ -52,8 +52,11 @@ enum Put {
 /// whose subscription installed the hook asks, waits on nothing for it.
 fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
     match request {
-        Request::Submit { submit, .. } if submit.status => Vec::new(),
+        Request::Submit { submit, .. } | Request::SubmitCommit { submit, .. } if submit.status => {
+            Vec::new()
+        }
         Request::Submit { folder, .. }
+        | Request::SubmitCommit { folder, .. }
         | Request::Wait { folder, .. }
         | Request::Step { folder, .. } => vec![(folder.clone(), Put::Install)],
         Request::Status { .. }
@@ -121,7 +124,7 @@ pub(crate) async fn renew(hosting: &Hosting, last: Option<PathBuf>) {
     let service = match service(hosting) {
         Ok(service) => service,
         Err(e) => {
-            super::log(&format!("sluice host: branch protection: {e:#}"));
+            super::log_again(&format!("sluice host: branch protection: {e:#}"));
             return;
         }
     };
@@ -139,7 +142,7 @@ pub(crate) async fn renew(hosting: &Hosting, last: Option<PathBuf>) {
                         hooks.display()
                     )),
                     Ok(false) => {}
-                    Err(e) => super::log(&format!(
+                    Err(e) => super::log_again(&format!(
                         "sluice host: {}: branch protection's hook not written: {e:#}",
                         hooks.display()
                     )),
@@ -148,7 +151,7 @@ pub(crate) async fn renew(hosting: &Hosting, last: Option<PathBuf>) {
         })
         .await;
     if let Err(panicked) = renewed {
-        super::log(&format!(
+        super::log_again(&format!(
             "sluice host: branch protection: writing the hooks: {panicked}"
         ));
     }
@@ -166,7 +169,7 @@ pub(crate) async fn put(hosting: &Hosting, request: &Request) {
     let service = match service(hosting) {
         Ok(service) => service,
         Err(e) => {
-            super::log(&format!("sluice host: branch protection: {e:#}"));
+            super::log_again(&format!("sluice host: branch protection: {e:#}"));
             return;
         }
     };
@@ -184,7 +187,7 @@ pub(crate) async fn put(hosting: &Hosting, request: &Request) {
             // again at the next request, since either may change.
             Err(e) => {
                 if put == Put::Install {
-                    super::log(&format!(
+                    super::log_again(&format!(
                         "sluice host: {}: branch protection not installed: {e:#}",
                         folder.display()
                     ));
@@ -208,7 +211,7 @@ pub(crate) async fn put(hosting: &Hosting, request: &Request) {
                 service.program().display()
             )),
             Ok(false) => {}
-            Err(e) => super::log(&format!(
+            Err(e) => super::log_again(&format!(
                 "sluice host: {}: branch protection's hook not written: {e:#}",
                 hooks.display()
             )),

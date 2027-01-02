@@ -280,6 +280,7 @@ pub trait Rig {
                 trace: None,
                 drive: None,
                 launch: None,
+                expects: Vec::new(),
             })
             .expect("submit runs")
     }

@@ -727,7 +727,7 @@ impl LocalRefs {
             }
         }
         match name == revision && is_hex(revision) {
-            true => self.shortened(&revision.to_ascii_lowercase()),
+            true => self.begins_with(&revision.to_ascii_lowercase()),
             false => Ok(Named::Nothing),
         }
     }
@@ -745,7 +745,7 @@ impl LocalRefs {
 
     /// The one commit that begins with `short`, as git reads a shortened
     /// commit: an object of another kind that does is passed over.
-    fn shortened(&self, short: &str) -> Result<Named> {
+    fn begins_with(&self, short: &str) -> Result<Named> {
         let Ok(prefix) = gix::hash::Prefix::from_hex(short) else {
             return Ok(Named::Nothing);
         };
@@ -1117,6 +1117,10 @@ impl Branch for LocalRefs {
         self.named(branch, revision)
     }
 
+    fn shortened(&self, short: &str) -> Result<Named> {
+        self.begins_with(&short.to_ascii_lowercase())
+    }
+
     /// The host's ref is the branch here: it has no copy apart from it.
     fn copy(&self, _branch: &str) -> Result<HostCopy> {
         Ok(HostCopy::Itself)
@@ -1270,6 +1274,42 @@ impl Branch for LocalRefs {
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>> {
         let (a, b) = (self.id(a)?, self.id(b)?);
         Ok(self.base(a, b)?.map(|id| Rev::new(id.to_string())))
+    }
+
+    /// The two trees of the folder alone are compared, with no git; a file
+    /// that moved is its two paths.
+    fn changed_in(&self, from: &Rev, to: &Rev, folder: &str) -> Result<Vec<String>> {
+        let failed = |e: &dyn std::fmt::Display| {
+            anyhow!("the files of {folder} that differ between {from} and {to}: {e}")
+        };
+        let repo = self.repo();
+        let tree = |rev: &Rev| -> Result<gix::Tree<'_>> {
+            let object = repo.find_object(self.id(rev)?).map_err(|e| failed(&e))?;
+            let tree = object.peel_to_tree().map_err(|e| failed(&e))?;
+            let entry = tree.lookup_entry_by_path(folder).map_err(|e| failed(&e))?;
+            Ok(match entry.filter(|e| e.mode().is_tree()) {
+                Some(entry) => entry.object().map_err(|e| failed(&e))?.into_tree(),
+                None => repo.empty_tree(),
+            })
+        };
+        let (old, new) = (tree(from)?, tree(to)?);
+        let mut options = gix::diff::Options::default();
+        options.track_path().track_rewrites(None);
+        let changes = repo
+            .diff_tree_to_tree(&old, &new, options)
+            .map_err(|e| failed(&e))?;
+        let mut files: Vec<String> = changes
+            .iter()
+            .filter(|c| !c.entry_mode().is_tree())
+            .map(|c| format!("{folder}/{}", c.location()))
+            .collect();
+        files.sort();
+        Ok(files)
+    }
+
+    /// No forge judges a move of the host's own refs.
+    fn may_write_workflows(&self, _: &str) -> Result<Option<bool>> {
+        Ok(Some(true))
     }
 
     /// The oldest commit of `tip`'s first-parent line that descends from
@@ -1689,6 +1729,38 @@ mod tests {
                 Some(&b"on the branch\n"[..])
             );
             assert_eq!(r.read_file(&on_branch, ".config/none.toml").unwrap(), None);
+        })
+    }
+
+    /// Each file of the folder that was added, changed or removed, and none
+    /// beside it; a tree without the folder has none.
+    #[test]
+    fn changed_in_names_the_files_of_the_folder_that_differ() {
+        crate::in_kit(|kit, _| {
+            let repo = ScratchRepo::new(kit.state(), "changed-in");
+            let bare = repo.commit(&[], &[("a", "1")]);
+            let old = [
+                ("a", "1"),
+                (".github/workflows/kept.yml", "1"),
+                (".github/workflows/gone.yml", "1"),
+                (".github/workflows/ci.yml", "1"),
+            ];
+            let new = [
+                ("a", "2"),
+                (".github/dependabot.yml", "1"),
+                (".github/workflows/kept.yml", "1"),
+                (".github/workflows/ci.yml", "2"),
+                (".github/workflows/made.yml", "1"),
+            ];
+            let (old, new) = (repo.commit(&[], &old), repo.commit(&[], &new));
+            let r = LocalRefs::open(repo.path()).unwrap();
+            let changed = |from, to| r.changed_in(from, to, sluice_seams::WORKFLOWS).unwrap();
+            assert_eq!(
+                changed(&old, &new),
+                ["ci.yml", "gone.yml", "made.yml"].map(|f| format!(".github/workflows/{f}"))
+            );
+            assert_eq!(changed(&bare, &old).len(), 3);
+            assert!(changed(&new, &new).is_empty());
         })
     }
 

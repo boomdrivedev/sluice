@@ -357,6 +357,14 @@ impl<C: Checkout> Checkout for Previewed<C> {
         })
     }
 
+    fn ended_within(&self, name: &str, within: std::time::Duration) -> Result<bool> {
+        self.checkout.ended_within(name, within)
+    }
+
+    fn ending(&self) -> Result<Vec<String>> {
+        self.checkout.ending()
+    }
+
     fn gone(&self, name: &str) -> Result<bool> {
         self.checkout.gone(name)
     }
