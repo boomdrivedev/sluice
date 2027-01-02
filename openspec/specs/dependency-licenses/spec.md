@@ -36,7 +36,7 @@ The gate's read of the license of each crate that sluice's build takes, so that 
 
 ### Requirement: deny.toml allows only licenses that leave sluice free
 
-`deny.toml` SHALL list only permissive licenses, which leave sluice free to be MIT OR Apache-2.0. It SHALL allow MPL-2.0, a copyleft on its own files alone, only for each crate it names. It SHALL name each crate whose license it clarifies and the file it reads the license from.
+`deny.toml` SHALL list only permissive licenses, which leave sluice free to be MIT OR Apache-2.0. It SHALL allow MPL-2.0, a copyleft on its own files alone, only for each crate it names, with the reason beside it (`a-license-check-passes-a-license-off-its-list-only-for-a-dependency-it-names`). It SHALL name each crate whose license it clarifies and the file it reads the license from.
 
 #### Scenario: A crate under MPL-2.0 that deny.toml does not name
 

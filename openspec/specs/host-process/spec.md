@@ -1,8 +1,8 @@
 # host-process Specification
 
 ## Purpose
-sluice's one host process for each user on a host: how a command reaches
-it or starts it, how it moves every repository's queues apart and holds
+sluice's one host process for each state folder, and so one for each user
+by default: how a command reaches it or starts it, how it moves every repository's queues apart and holds
 the host's bound, how it finds its repositories again, when it ends, and
 how a newer sluice takes over, with nothing installed and nothing lost
 when it stops, and how every read of a queue follows it (135, 129, 71,
@@ -43,14 +43,15 @@ does (135).
 - **THEN** each exits 0 with its own number, and exactly one host process
   runs on the host
 
-### Requirement: One host process for each user on a host
+### Requirement: One host process for each state folder
 
-A host SHALL run at most one sluice host process for each user, whatever
-repositories that user's commands run in. A second `sluice host` started
-while the first lives SHALL end at once and move nothing, and a `sluice
-daemon` SHALL take the first's place or wait for it (host-daemon).
-Several users on a host SHALL each have their own, each with its own
-bound (135).
+Each state folder, `$XDG_STATE_HOME/sluice`, SHALL have at most one sluice
+host process, whatever repositories its commands run in, and so each user
+on a host has one by default, with its own bound (135;
+`sluice-never-limits-a-host-to-one-host-process`). A second `sluice host`
+started for a folder whose first lives SHALL end at once and move nothing,
+and a `sluice daemon` SHALL take the first's place or wait for it
+(host-daemon).
 
 #### Scenario: Two repositories, one process
 
@@ -60,8 +61,23 @@ bound (135).
 
 #### Scenario: A second host process
 
-- **WHEN** a host process runs and `sluice host` is started by hand
+- **WHEN** a host process runs and `sluice host` is started by hand with
+  the same state folder
 - **THEN** the second exits at once, and the first goes on
+
+### Requirement: No sluice host is refused for another state folder's
+
+No lock, check or setting SHALL refuse a `sluice host` because another
+runs for another state folder
+(`sluice-never-limits-a-host-to-one-host-process`).
+
+#### Scenario: Two state folders
+
+- **WHEN** two installs on one computer have two state folders, and the
+  service of each runs
+- **THEN** both go on, each answering for its own folder
+  (`a_branch_deleted_from_another_installs_shell_leaves_that_install_as_it_was`
+  in `crates/sluice/tests/end_to_end/git.rs`)
 
 ### Requirement: Each repository's queues are moved apart
 

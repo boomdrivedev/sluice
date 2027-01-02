@@ -24,6 +24,45 @@ the combination affects (36). A task whose project marks it
 - **WHEN** a combination changes files only under `app/`
 - **THEN** the run runs the required checks of `app` and of what depends on it, and no other
 
+### Requirement: A project's own settings affect that project's checks
+
+The moon runner SHALL read a changed `moon.yml` of a project as
+affecting every task of that project and what depends on them, and no
+other task (36; `a-projects-own-moon-yml-affects-that-projects-checks`).
+It SHALL read a change to `.moon/`, to the toolchain's files
+or to the branch's policy, `.config/sluice.toml`, as affecting every
+required check. One reading SHALL serve a combination's run and the
+reading that lands work beside the chain (140).
+
+#### Scenario: No moon.yml changed
+
+- **WHEN** a combination changes no `moon.yml`
+- **THEN** the runner does not ask moon for its projects
+
+#### Scenario: A project's moon.yml
+
+- **WHEN** a combination changes `b/moon.yml` alone, and `c:test`
+  depends on `b:test`
+- **THEN** the run runs `b:test` and `c:test`, and does not run `a:test`
+  (`a_projects_moon_yml_runs_its_project_and_its_dependents` in
+  `crates/sluice/src/profiles/moon.rs`)
+
+#### Scenario: The workspace's settings or the branch's policy
+
+- **WHEN** a combination changes `.moon/workspace.yml` or
+  `.config/sluice.toml`
+- **THEN** the run runs every required check
+  (`the_workspaces_settings_and_the_policy_run_every_check` in
+  `crates/sluice/src/profiles/moon.rs`)
+
+#### Scenario: Work beside the chain
+
+- **WHEN** a submission changes `docs/moon.yml`, a project whose tasks
+  no required check names or depends on
+- **THEN** it lands beside the chain with nothing run
+  (`a_moon_yml_no_check_reads_lands_beside` in
+  `crates/sluice/src/profiles/moon.rs`)
+
 ### Requirement: sluice warns of a required check moon keeps out of CI
 
 When a branch's required checks include a task marked
@@ -116,6 +155,19 @@ check could not be made.
 - **THEN** the submission is taken, and the submit's answer warns that
   it could not check which required tasks moon keeps out of CI, with the
   toolchain's error
+
+### Requirement: Work with no worktree to ask is taken unasked
+
+A runner that is a command SHALL keep no required check out. A pull
+request opened by hand, with no worktree to ask, SHALL be taken with no
+question of the runner, and a forecast SHALL ask none
+(`a-submit-is-refused-while-its-gate-requires-a-check-the-runner-never-runs`).
+
+#### Scenario: A pull request opened by hand
+
+- **WHEN** a person opens a pull request into `main` on the forge, and its
+  tree keeps a required task out of CI
+- **THEN** it is taken in, and its combination is tested as any other
 
 ### Requirement: A run's report names the tasks its runner never caches
 

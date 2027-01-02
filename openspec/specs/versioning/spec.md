@@ -38,6 +38,20 @@ no release commit.
   tags the version, and no other line of a workflow makes a tag or a
   release
 
+### Requirement: A breaking change bumps the minor version while the major is 0
+
+`.config/timber.toml` SHALL hold `breaking_always_bump_major = false` in
+its one `[version]` table, for sluice and its site, so that while a
+component's major version is 0 a breaking change is published as its next
+minor version
+(`a-breaking-change-bumps-the-minor-version-while-the-major-is-0`).
+
+#### Scenario: A breaking change at 0.x
+
+- **WHEN** sluice's last version is `0.4.2`, and a landing of `main` holds
+  a commit `feat(cli)!: …`
+- **THEN** timber publishes `0.5.0`, and not `1.0.0`
+
 ### Requirement: sluice --version names its revision and its build
 
 `sluice --version` SHALL print `sluice revision <revision>, built by

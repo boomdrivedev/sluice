@@ -57,6 +57,19 @@ submissions, or which pull requests and files it conflicts with.
 - **WHEN** a waiting pull request changes a file that a queued pull request changes in a way git cannot merge
 - **THEN** its `sluice` check names the queued pull request and the file, and no check of the branch's gate runs for it
 
+### Requirement: sluice keeps no forecast
+
+The branch's records and `sluice overview` SHALL hold no forecast. The host
+SHALL keep what it last posted on each request, and SHALL post again only
+when that changes
+(`a-forecast-goes-to-the-reader-that-can-act-and-sluice-keeps-none`).
+
+#### Scenario: The same forecast in two rounds
+
+- **WHEN** two rounds forecast one waiting pull request alike
+- **THEN** the second posts nothing on it, and the branch's records hold no
+  forecast
+
 ### Requirement: A pull request sluice cannot read gets no forecast
 A waiting pull request whose head sluice cannot fetch SHALL get no
 forecast: a draft's check SHALL read `waiting: a draft`, and an

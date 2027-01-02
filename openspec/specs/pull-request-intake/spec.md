@@ -392,6 +392,24 @@ trust SHALL count for nothing.
   (`a_head_run_by_an_untrusted_signer_counts_for_nothing` in
   `crates/sluice-conformance/tests/conformance/peers.rs`)
 
+### Requirement: A pull request's submission is the worktree's on the branch it was opened from
+
+A pull request's submission SHALL record the request, `pull/<n>`, as its
+work and the branch that the request was opened from as its `from.head`,
+and no path and no session of a worktree. The home view, `sluice` with no
+command, SHALL show it as the submission of the worktree on that branch,
+where sluice lands on that branch nowhere, and of no other worktree
+(`a-pull-requests-submission-is-the-worktrees-on-the-branch-it-was-opened-from`).
+
+#### Scenario: The home view on the request's branch
+
+- **WHEN** submission 1 is a pull request's opened from `unit/a`, and
+  `sluice` runs in the worktree on `unit/a` and in the one on `unit/b`
+- **THEN** the first shows submission 1 as its own, and the second shows
+  none
+  (`home_shows_a_pull_requests_submission_to_the_worktree_it_was_opened_from`
+  in `crates/sluice/tests/in_process/cli.rs`)
+
 ### Requirement: A pull request table in a policy with no signers refuses its branch alone
 
 A branch's `pull_requests` table SHALL refuse that branch alone, naming

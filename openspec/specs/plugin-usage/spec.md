@@ -47,6 +47,19 @@ a change (`a-check-runs-at-the-gates-that-require-it@6b0f8a630062`).
   changed, and never `sluice exec <branch>` with no command after it unless its
   task is to verify a change
 
+### Requirement: The merge queue runs every check, and a formatter runs by itself
+
+The session-start note and the using-sluice skill SHALL say that the merge
+queue runs every check that the merge requires, and that a formatter, which
+builds and tests nothing, runs by itself with no `sluice exec`
+(`a-check-runs-at-the-gates-that-require-it`).
+
+#### Scenario: An agent formats its work
+
+- **WHEN** an agent that read the skill formats the files that it changed
+- **THEN** it runs the formatter by itself, and its other checks through
+  `sluice exec <branch> -- <command>`
+
 ### Requirement: An agent with a capped tool call waits with sluice wait
 
 An agent whose tool calls cannot outlast a verdict SHALL submit with
